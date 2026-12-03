@@ -1,6 +1,7 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
+    id("maven-publish")
 }
 
 android {
@@ -9,6 +10,12 @@ android {
 
     defaultConfig {
         minSdk = 21
+    }
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
     }
 
     compileOptions {
@@ -22,4 +29,17 @@ android {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            create<MavenPublication>("release") {
+                groupId = "com.adbcom"
+                artifactId = "adbcom-sdk-no-op"
+                version = "0.1.0"
+                from(components["release"])
+            }
+        }
+    }
 }

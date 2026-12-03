@@ -261,4 +261,81 @@ class SessionManagerTest {
 
         session.stop()
     }
+
+    @Test
+    fun postDropsOfflineDeliversFifoOnlineSubscriptionCancelsAndRemoveTransportWorks() = runBlocking {
+        val conn = InMemoryConnection(TransportKind.ADB)
+        val session = SessionManager(
+            identity = testIdentity,
+            config = testConfig,
+            initialTransports = listOf(ScriptedTransport(TransportKind.ADB, mutableListOf(conn))),
+        )
+
+        // Offline post drops and returns false immediately.
+        assertEquals(false, session.post(ProtocolConstants.PEER_PC, "log", "dropped".toByteArray()))
+
+        val received = mutableListOf<String>()
+        val msgSub = session.onMessage("log") { received.add(it.payloadAsText()) }
+        val reqSub = session.onRequest("ping") { "pong".toByteArray() }
+
+        session.start()
+        completeHandshake(conn)
+        withTimeout(2_000L) { session.connectionState.first { it is ConnectionState.Connected } }
+
+        // Online post returns true and preserves FIFO order.
+        assertTrue(session.post(ProtocolConstants.PEER_PC, "log", "first".toByteArray()))
+        assertTrue(session.post(ProtocolConstants.PEER_PC, "log", "second".toByteArray()))
+        assertEquals("first", conn.pollSentToHub().payload.toString(Charsets.UTF_8))
+        assertEquals("second", conn.pollSentToHub().payload.toString(Charsets.UTF_8))
+
+        // Subscription.cancel() cleanly unregisters both message and request handlers.
+        msgSub.cancel()
+        reqSub.cancel()
+        conn.pushFromHub(
+            Frame.withJsonHeader(
+                FrameType.DATA,
+                """{"src":"pc","dst":"abcd1234/com.test.app","ch":"log"}""",
+                "after-cancel".toByteArray(),
+            ),
+        )
+        conn.pushFromHub(
+            Frame.withJsonHeader(
+                FrameType.REQ,
+                """{"src":"pc","dst":"abcd1234/com.test.app","ch":"ping"}""",
+                reqId = 31,
+            ),
+        )
+        val errResp = conn.pollSentToHub()
+        assertTrue(errResp.isError)
+        assertEquals(ErrorCode.NO_HANDLER, RouteHeader.fromJsonString(errResp.headerAsString()).errCode)
+        assertTrue(received.isEmpty())
+
+        // Callback-based requestAsync delivers response cleanly.
+        val asyncResult = CompletableDeferred<String>()
+        session.requestAsync(
+            dst = ProtocolConstants.PEER_PC,
+            channel = "cmd",
+            payload = "go".toByteArray(),
+            onSuccess = { asyncResult.complete(it.toString(Charsets.UTF_8)) },
+            onError = { asyncResult.completeExceptionally(it) },
+        )
+        val outReq = conn.pollSentToHub()
+        assertEquals(FrameType.REQ, outReq.type)
+        conn.pushFromHub(
+            Frame.withJsonHeader(
+                FrameType.RESP,
+                """{"src":"pc","dst":"abcd1234/com.test.app","ch":"cmd"}""",
+                "done".toByteArray(),
+                reqId = outReq.reqId,
+            ),
+        )
+        assertEquals("done", withTimeout(2_000L) { asyncResult.await() })
+
+        // removeTransport disconnects and transitions back to Connecting/offline.
+        session.removeTransport(TransportKind.ADB)
+        assertEquals(false, session.isConnected)
+        assertEquals(false, session.post(ProtocolConstants.PEER_PC, "log", "offline-again".toByteArray()))
+
+        session.stop()
+    }
 }

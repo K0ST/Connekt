@@ -35,6 +35,9 @@ adbcom/
 ├── pc/                      # Rust Workspace (Phase 1 & Phase 3)
 │   ├── adbcom-core/         # 核心库：Transport 抽象、协议编解码、PeerRegistry、HubRouter
 │   └── adbcom-daemon/       # Sidecar 守护进程 + Control API + 内置极简 Web 调试台
+├── clients/                 # 跨语言零依赖 PC 薄客户端 SDK
+│   ├── ts/                  # TypeScript / Node.js / Electron / Browser 客户端 + Sidecar 托管
+│   └── python/              # Python 3.9+ 纯标准库客户端 + Sidecar 托管
 └── android/                 # Kotlin Gradle 工程 (Phase 2 & Phase 4)
     ├── adbcom-sdk/          # Android 正式 SDK
     ├── adbcom-sdk-no-op/    # Release 空实现模块
@@ -48,20 +51,54 @@ adbcom/
 
 ## 快速开始
 
-### 1. 启动 PC Sidecar 守护进程与 Web 调试台
-```bash
-cd pc
-cargo run -p adbcom-daemon -- --listen 0.0.0.0:9527
+### 1. Android 侧极简接入（零代码自动初始化）
+```kotlin
+dependencies {
+    debugImplementation("com.adbcom:adbcom-sdk:0.1.0")
+    releaseImplementation("com.adbcom:adbcom-sdk-no-op:0.1.0")
+}
 ```
-启动后访问 `http://127.0.0.1:9527/` 即可打开内置 Web 调试台；外部 PC 项目（Electron / Python / Go 等）可直接对接 `http://127.0.0.1:9527/api/v1` 与 `ws://127.0.0.1:9527/api/v1/control`。
+引入依赖后即自动通过 ADB 连接 PC（如需自定义可在 `Application.onCreate()` 调用 `Adbcom.init(this) { ... }`），在任意业务模块一行即可收发：
+```kotlin
+val net = Adbcom.channel("network")
+net.postToPc("""{"url":"/api/user","status":200}""") // 非阻塞，离线直接返回 false
 
-### 2. 运行双端单元测试与集成测试
+val sub = net.onRequest { req -> dumpLayoutBytes() }
+sub.cancel() // 随时干净反注册
+```
+
+### 2. PC 侧跨语言 Sidecar 集成（零端口冲突）
+- **TypeScript / Node / Electron**（参见 [clients/ts/README.md](clients/ts/README.md)）：
+  ```ts
+  import { spawnDaemon } from "@adbcom/client/sidecar";
+  const daemon = await spawnDaemon({ binaryPath: "./adbcom-daemon" });
+  const reply = await daemon.client.channel("echo").requestText(peerId, "hello");
+  ```
+- **Python 3.9+**（参见 [clients/python/README.md](clients/python/README.md)）：
+  ```python
+  from adbcom import spawn_daemon
+  with spawn_daemon(binary_path="./adbcom-daemon") as daemon:
+      print(daemon.client.channel("echo").request_text(peer_id, "hello"))
+  ```
+- **独立启动守护进程与 Web 调试台**：
+  ```bash
+  cargo run --manifest-path pc/Cargo.toml -p adbcom-daemon -- --listen 0.0.0.0:9527
+  ```
+  浏览器打开 `http://127.0.0.1:9527/` 即可体验调试台。
+
+### 3. 运行全栈测试
 ```bash
 # Rust 核心库 + Daemon 全量测试
 cargo test --manifest-path pc/Cargo.toml --workspace
 
-# Android SDK 单元测试 + Release no-op 校验
-./android/gradlew -p android :adbcom-sdk:testDebugUnitTest :demo-app:assembleAppADebug :demo-app:assembleAppBDebug :demo-app:assembleAppARelease
+# Android SDK 单元测试 + Release no-op + mavenLocal 发布校验
+./android/gradlew -p android :adbcom-sdk:testDebugUnitTest :demo-app:assembleAppARelease :adbcom-sdk:publishToMavenLocal :adbcom-sdk-no-op:publishToMavenLocal
+
+# TypeScript / Node Sidecar 集成测试
+node --test clients/ts/test/client.test.ts
+
+# Python Sidecar 集成测试
+PYTHONPATH=clients/python python3 -m unittest discover -s clients/python/tests -v
 ```
 
 ## 开发路线图

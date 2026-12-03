@@ -4,6 +4,7 @@ use adbcom_core::transport::{
 use adbcom_core::{AdbConfig, AdbcomHub, HubConfig};
 use adbcom_daemon::{serve, ControlServerConfig, DaemonState};
 use clap::Parser;
+use std::io::Write;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -52,18 +53,29 @@ struct Cli {
     /// Tracing log filter (e.g. info, debug, adbcom_core=debug).
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     log_level: String,
+
+    /// Emit a single structured JSON readiness line to stdout (logs go to stderr) for Sidecar integration.
+    #[arg(long, default_value_t = false)]
+    ready_json: bool,
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(cli.log_level.clone())),
-        )
-        .init();
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(cli.log_level.clone()));
+    if cli.ready_json {
+        // Keep stdout clean for machine-readable JSON readiness output.
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_env_filter(env_filter)
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .init();
+    }
 
     let mut builder = AdbcomHub::builder().with_config(HubConfig::default());
     if !cli.no_adb {
@@ -92,6 +104,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(&cli.listen).await?;
     let bound_addr = listener.local_addr()?;
 
+    let local_host = if bound_addr.ip().is_unspecified() {
+        "127.0.0.1".to_string()
+    } else {
+        bound_addr.ip().to_string()
+    };
+    let local_base = format!("{local_host}:{}", bound_addr.port());
+
     let shutdown = CancellationToken::new();
     if lan_enabled && !cli.no_udp_discovery {
         spawn_udp_discovery_broadcaster(
@@ -103,10 +122,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    if cli.ready_json {
+        let ready = serde_json::json!({
+            "event": "ready",
+            "version": env!("CARGO_PKG_VERSION"),
+            "addr": bound_addr.to_string(),
+            "http_url": format!("http://{local_base}"),
+            "api_url": format!("http://{local_base}/api/v1"),
+            "control_ws_url": format!("ws://{local_base}/api/v1/control"),
+            "device_ws_url": format!("ws://{local_base}/ws"),
+            "adb_enabled": !cli.no_adb,
+            "lan_ws_enabled": lan_enabled,
+        });
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{ready}")?;
+        stdout.flush()?;
+    }
+
     info!(
-        control_api = %format!("http://{bound_addr}/api/v1"),
-        web_ui = %format!("http://{bound_addr}/"),
-        lan_ws = %format!("ws://{bound_addr}/ws"),
+        control_api = %format!("http://{local_base}/api/v1"),
+        web_ui = %format!("http://{local_base}/"),
+        lan_ws = %format!("ws://{local_base}/ws"),
         adb_enabled = !cli.no_adb,
         lan_ws_enabled = lan_enabled,
         adb_reverse_port = cli.adb_reverse_port,

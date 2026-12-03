@@ -1,0 +1,427 @@
+"""High-level Python client for adbcom-daemon combining REST and real-time WebSocket Control API."""
+
+import base64
+import json
+import threading
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+
+from ._ws import OPCODE_TEXT, SimpleWebSocket
+
+PayloadInput = Union[str, bytes]
+
+
+class AdbcomError(Exception):
+    """Error raised when a daemon or remote peer operation fails."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"[{code}] {message}")
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class PeerInfo:
+    peer_id: str
+    device_id: str
+    serial: Optional[str]
+    package_name: str
+    app_name: str
+    process_name: str
+    pid: int
+    platform: str
+    model: str
+    manufacturer: str
+    os_version: str
+    sdk_version: str
+    transports: List[str]
+    active_transport: str
+    connected_at_ms: int
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PeerInfo":
+        return cls(
+            peer_id=data["peer_id"],
+            device_id=data.get("device_id", ""),
+            serial=data.get("serial"),
+            package_name=data.get("package_name", ""),
+            app_name=data.get("app_name", ""),
+            process_name=data.get("process_name", ""),
+            pid=int(data.get("pid", 0)),
+            platform=data.get("platform", "android"),
+            model=data.get("model", ""),
+            manufacturer=data.get("manufacturer", ""),
+            os_version=data.get("os_version", ""),
+            sdk_version=data.get("sdk_version", ""),
+            transports=list(data.get("transports", [])),
+            active_transport=data.get("active_transport", "adb"),
+            connected_at_ms=int(data.get("connected_at_ms", 0)),
+        )
+
+
+@dataclass
+class IncomingMessage:
+    src: str
+    dst: str
+    ch: str
+    payload_encoding: str
+    raw_payload: str
+    text: str
+    data: bytes
+    ts_ms: int
+
+
+@dataclass
+class IncomingRequest:
+    req_id: int
+    src: str
+    ch: str
+    payload_encoding: str
+    raw_payload: str
+    text: str
+    data: bytes
+    ts_ms: int
+
+
+class Subscription:
+    """Cancellable subscription handle."""
+
+    def __init__(self, cancel_fn: Callable[[], None]) -> None:
+        self._cancel_fn = cancel_fn
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        if not self._cancelled:
+            self._cancelled = True
+            self._cancel_fn()
+
+
+def _encode_outbound(payload: PayloadInput) -> Tuple[str, str]:
+    if isinstance(payload, bytes):
+        return ("base64", base64.b64encode(payload).decode("ascii"))
+    return ("utf8", payload)
+
+
+def _decode_inbound(raw: str, encoding: str) -> Tuple[bytes, str]:
+    if encoding == "base64":
+        raw_bytes = base64.b64decode(raw)
+        return (raw_bytes, raw_bytes.decode("utf-8", errors="replace"))
+    return (raw.encode("utf-8"), raw)
+
+
+class AdbcomChannel:
+    """Channel-scoped helper returned by `client.channel(name)`."""
+
+    def __init__(self, client: "AdbcomClient", name: str) -> None:
+        self._client = client
+        self.name = name
+
+    def send(self, dst: str, payload: PayloadInput) -> int:
+        return self._client.send(dst, self.name, payload)
+
+    def broadcast(self, payload: PayloadInput) -> int:
+        return self._client.broadcast(self.name, payload)
+
+    def request(self, dst: str, payload: PayloadInput, timeout_ms: int = 5000) -> bytes:
+        return self._client.request(dst, self.name, payload, timeout_ms=timeout_ms)
+
+    def request_text(self, dst: str, payload: PayloadInput, timeout_ms: int = 5000) -> str:
+        return self._client.request_text(dst, self.name, payload, timeout_ms=timeout_ms)
+
+    def on_message(self, listener: Callable[[IncomingMessage], None]) -> Subscription:
+        return self._client.on_message(self.name, listener)
+
+    def on_request(self, handler: Callable[[IncomingRequest], PayloadInput]) -> Subscription:
+        return self._client.on_request(self.name, handler)
+
+
+class AdbcomClient:
+    """Zero-dependency client for `adbcom-daemon` (HTTP REST + background Control WebSocket)."""
+
+    def __init__(self, base_url: str = "http://127.0.0.1:9527", default_timeout_ms: int = 5000) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.default_timeout_ms = default_timeout_ms
+
+        self._lock = threading.Lock()
+        self._ws: Optional[SimpleWebSocket] = None
+        self._reader_thread: Optional[threading.Thread] = None
+        self._peers: List[PeerInfo] = []
+        self._msg_listeners: Dict[str, List[Callable[[IncomingMessage], None]]] = {}
+        self._any_msg_listeners: List[Callable[[IncomingMessage], None]] = []
+        self._req_handlers: Dict[str, Callable[[IncomingRequest], PayloadInput]] = {}
+        self._peers_listeners: List[Callable[[List[PeerInfo]], None]] = []
+
+    @property
+    def peers(self) -> List[PeerInfo]:
+        with self._lock:
+            return list(self._peers)
+
+    def channel(self, name: str) -> AdbcomChannel:
+        return AdbcomChannel(self, name)
+
+    def connect(self, timeout: float = 5.0) -> None:
+        """Connects the real-time `/api/v1/control` WebSocket and waits for initial peer_list."""
+        ws_url = self.base_url.replace("https://", "wss://").replace("http://", "ws://") + "/api/v1/control"
+        ws = SimpleWebSocket.connect(ws_url, timeout=timeout)
+        ready_event = threading.Event()
+        with self._lock:
+            self._ws = ws
+
+        def _read_loop() -> None:
+            try:
+                while True:
+                    item = ws.recv()
+                    if item is None:
+                        break
+                    opcode, raw = item
+                    if opcode != OPCODE_TEXT:
+                        continue
+                    msg = json.loads(raw.decode("utf-8"))
+                    if msg.get("event") == "peer_list":
+                        parsed = [PeerInfo.from_dict(p) for p in msg.get("peers", [])]
+                        with self._lock:
+                            self._peers = parsed
+                        ready_event.set()
+                        self._emit_peers(parsed)
+                    else:
+                        self._handle_event(msg)
+            finally:
+                ready_event.set()
+                with self._lock:
+                    if self._ws is ws:
+                        self._ws = None
+
+        thread = threading.Thread(target=_read_loop, name="adbcom-control-ws", daemon=True)
+        self._reader_thread = thread
+        thread.start()
+        if not ready_event.wait(timeout=timeout):
+            ws.close()
+            raise AdbcomError("TIMEOUT", "Timed out waiting for initial peer_list from daemon")
+
+    def close(self) -> None:
+        with self._lock:
+            ws = self._ws
+            self._ws = None
+        if ws is not None:
+            ws.close()
+
+    def health(self) -> Dict[str, Any]:
+        return self._http_json("GET", "/api/v1/health")
+
+    def list_peers(self) -> List[PeerInfo]:
+        resp = self._http_json("GET", "/api/v1/peers")
+        peers = [PeerInfo.from_dict(p) for p in resp.get("peers", [])]
+        with self._lock:
+            self._peers = peers
+        return peers
+
+    def send(self, dst: str, ch: str, payload: PayloadInput) -> int:
+        enc, raw = _encode_outbound(payload)
+        resp = self._http_json(
+            "POST",
+            "/api/v1/send",
+            {"dst": dst, "ch": ch, "payload_encoding": enc, "payload": raw},
+        )
+        if not resp.get("ok"):
+            raise AdbcomError(resp.get("err_code", "INTERNAL_ERROR"), resp.get("err_msg", "send failed"))
+        return int(resp.get("delivered_count", 0))
+
+    def broadcast(self, ch: str, payload: PayloadInput) -> int:
+        return self.send("*", ch, payload)
+
+    def request(self, dst: str, ch: str, payload: PayloadInput, timeout_ms: Optional[int] = None) -> bytes:
+        enc, raw = _encode_outbound(payload)
+        effective_timeout = timeout_ms if timeout_ms is not None else self.default_timeout_ms
+        resp = self._http_json(
+            "POST",
+            "/api/v1/request",
+            {
+                "dst": dst,
+                "ch": ch,
+                "payload_encoding": enc,
+                "payload": raw,
+                "timeout_ms": effective_timeout,
+            },
+            http_timeout=(effective_timeout / 1000.0) + 2.0,
+        )
+        if not resp.get("ok"):
+            raise AdbcomError(resp.get("err_code", "INTERNAL_ERROR"), resp.get("err_msg", "request failed"))
+        data, _ = _decode_inbound(resp.get("payload", ""), resp.get("payload_encoding", "utf8"))
+        return data
+
+    def request_text(self, dst: str, ch: str, payload: PayloadInput, timeout_ms: Optional[int] = None) -> str:
+        return self.request(dst, ch, payload, timeout_ms=timeout_ms).decode("utf-8")
+
+    def on_peers_changed(self, listener: Callable[[List[PeerInfo]], None]) -> Subscription:
+        with self._lock:
+            self._peers_listeners.append(listener)
+
+        def _cancel() -> None:
+            with self._lock:
+                if listener in self._peers_listeners:
+                    self._peers_listeners.remove(listener)
+
+        return Subscription(_cancel)
+
+    def on_message(self, ch: str, listener: Callable[[IncomingMessage], None]) -> Subscription:
+        with self._lock:
+            self._msg_listeners.setdefault(ch, []).append(listener)
+
+        def _cancel() -> None:
+            with self._lock:
+                items = self._msg_listeners.get(ch)
+                if items and listener in items:
+                    items.remove(listener)
+
+        return Subscription(_cancel)
+
+    def on_any_message(self, listener: Callable[[IncomingMessage], None]) -> Subscription:
+        with self._lock:
+            self._any_msg_listeners.append(listener)
+
+        def _cancel() -> None:
+            with self._lock:
+                if listener in self._any_msg_listeners:
+                    self._any_msg_listeners.remove(listener)
+
+        return Subscription(_cancel)
+
+    def on_request(self, ch: str, handler: Callable[[IncomingRequest], PayloadInput]) -> Subscription:
+        with self._lock:
+            self._req_handlers[ch] = handler
+
+        def _cancel() -> None:
+            with self._lock:
+                if self._req_handlers.get(ch) is handler:
+                    del self._req_handlers[ch]
+
+        return Subscription(_cancel)
+
+    def _http_json(
+        self,
+        method: str,
+        path: str,
+        body: Optional[Dict[str, Any]] = None,
+        http_timeout: float = 10.0,
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}{path}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=http_timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                raise AdbcomError("INTERNAL_ERROR", f"HTTP {e.code}: {raw}") from e
+
+    def _emit_peers(self, snapshot: List[PeerInfo]) -> None:
+        with self._lock:
+            listeners = list(self._peers_listeners)
+        for fn in listeners:
+            fn(list(snapshot))
+
+    def _handle_event(self, msg: Dict[str, Any]) -> None:
+        event = msg.get("event")
+        if event == "peer_online":
+            peer = PeerInfo.from_dict(msg["peer"])
+            with self._lock:
+                self._peers = [p for p in self._peers if p.peer_id != peer.peer_id] + [peer]
+                snapshot = list(self._peers)
+            self._emit_peers(snapshot)
+        elif event == "peer_updated":
+            peer = PeerInfo.from_dict(msg["peer"])
+            with self._lock:
+                self._peers = [peer if p.peer_id == peer.peer_id else p for p in self._peers]
+                snapshot = list(self._peers)
+            self._emit_peers(snapshot)
+        elif event == "peer_offline":
+            peer_id = str(msg.get("peer_id", ""))
+            with self._lock:
+                self._peers = [p for p in self._peers if p.peer_id != peer_id]
+                snapshot = list(self._peers)
+            self._emit_peers(snapshot)
+        elif event == "message":
+            enc = str(msg.get("payload_encoding", "utf8"))
+            raw = str(msg.get("payload", ""))
+            data, text = _decode_inbound(raw, enc)
+            incoming = IncomingMessage(
+                src=str(msg.get("src", "")),
+                dst=str(msg.get("dst", "")),
+                ch=str(msg.get("ch", "")),
+                payload_encoding=enc,
+                raw_payload=raw,
+                text=text,
+                data=data,
+                ts_ms=int(msg.get("ts_ms", 0)),
+            )
+            with self._lock:
+                listeners = list(self._any_msg_listeners) + list(self._msg_listeners.get(incoming.ch, []))
+            for fn in listeners:
+                fn(incoming)
+        elif event == "request":
+            enc = str(msg.get("payload_encoding", "utf8"))
+            raw = str(msg.get("payload", ""))
+            data, text = _decode_inbound(raw, enc)
+            incoming_req = IncomingRequest(
+                req_id=int(msg.get("req_id", 0)),
+                src=str(msg.get("src", "")),
+                ch=str(msg.get("ch", "")),
+                payload_encoding=enc,
+                raw_payload=raw,
+                text=text,
+                data=data,
+                ts_ms=int(msg.get("ts_ms", 0)),
+            )
+            with self._lock:
+                handler = self._req_handlers.get(incoming_req.ch)
+                ws = self._ws
+            if handler is not None and ws is not None:
+                threading.Thread(
+                    target=self._run_request_handler,
+                    args=(ws, handler, incoming_req),
+                    daemon=True,
+                ).start()
+
+    def _run_request_handler(
+        self,
+        ws: SimpleWebSocket,
+        handler: Callable[[IncomingRequest], PayloadInput],
+        req: IncomingRequest,
+    ) -> None:
+        try:
+            result = handler(req)
+            enc, raw = _encode_outbound(result)
+            ws.send_text(
+                json.dumps(
+                    {
+                        "action": "respond",
+                        "req_id": req.req_id,
+                        "dst": req.src,
+                        "ch": req.ch,
+                        "ok": True,
+                        "payload_encoding": enc,
+                        "payload": raw,
+                    }
+                )
+            )
+        except Exception as exc:
+            code = exc.code if isinstance(exc, AdbcomError) else "HANDLER_ERROR"
+            ws.send_text(
+                json.dumps(
+                    {
+                        "action": "respond",
+                        "req_id": req.req_id,
+                        "dst": req.src,
+                        "ch": req.ch,
+                        "ok": False,
+                        "err_code": code,
+                        "err_msg": str(exc),
+                    }
+                )
+            )

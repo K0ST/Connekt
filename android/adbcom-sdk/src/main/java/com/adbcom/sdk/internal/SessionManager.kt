@@ -3,6 +3,7 @@ package com.adbcom.sdk.internal
 import com.adbcom.sdk.AdbcomConfig
 import com.adbcom.sdk.AdbcomException
 import com.adbcom.sdk.ErrorCode
+import com.adbcom.sdk.Subscription
 import com.adbcom.sdk.protocol.ConnectionState
 import com.adbcom.sdk.protocol.Frame
 import com.adbcom.sdk.protocol.FrameType
@@ -23,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,7 +47,11 @@ internal class SessionManager(
 
     private val running = AtomicBoolean(false)
     private var scope: CoroutineScope? = null
-    private val transports = CopyOnWriteArrayList<TransportClient>(initialTransports)
+    private var postQueue: Channel<Frame>? = null
+    private val transports = ConcurrentHashMap<TransportKind, TransportClient>().apply {
+        initialTransports.forEach { put(it.kind, it) }
+    }
+    private val transportJobs = ConcurrentHashMap<TransportKind, Job>()
 
     private val activeConnections = ConcurrentHashMap<TransportKind, FrameConnection>()
     private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<ByteArray>>()
@@ -67,25 +73,62 @@ internal class SessionManager(
         scope = newScope
         _connectionState.value = ConnectionState.Connecting
 
-        for (transport in transports) {
-            newScope.launch {
-                runTransportLoop(transport)
+        val queue = Channel<Frame>(capacity = 256)
+        postQueue = queue
+        newScope.launch {
+            for (frame in queue) {
+                val conn = selectActiveConnection() ?: continue
+                runCatching { conn.writeFrame(frame) }
             }
+        }
+
+        for (transport in transports.values.toList()) {
+            launchTransportJob(newScope, transport)
         }
     }
 
-    /** Registers an additional transport at runtime and launches its loop if already started. */
-    fun addTransport(transport: TransportClient) {
-        transports.add(transport)
-        if (running.get()) {
-            scope?.launch {
-                runTransportLoop(transport)
-            }
+    /** Registers or replaces a transport of [transport.kind] at runtime without leaving stale loops. */
+    fun replaceTransport(transport: TransportClient) {
+        val kind = transport.kind
+        transports[kind] = transport
+        transportJobs.remove(kind)?.cancel()
+        activeConnections.remove(kind)?.close()
+        refreshConnectionState()
+
+        val activeScope = scope
+        if (running.get() && activeScope != null) {
+            launchTransportJob(activeScope, transport)
         }
+    }
+
+    /** Stops and removes any transport matching [kind] at runtime. */
+    fun removeTransport(kind: TransportKind) {
+        transports.remove(kind)
+        transportJobs.remove(kind)?.cancel()
+        activeConnections.remove(kind)?.close()
+        refreshConnectionState()
+        if (activeConnections.isEmpty()) {
+            _peers.value = emptyList()
+            failAllPending("Transport '${kind.wireName}' removed")
+        }
+    }
+
+    /** Backwards-compatible alias for [replaceTransport]. */
+    fun addTransport(transport: TransportClient) = replaceTransport(transport)
+
+    private fun launchTransportJob(targetScope: CoroutineScope, transport: TransportClient) {
+        val job = targetScope.launch {
+            runTransportLoop(transport)
+        }
+        transportJobs[transport.kind] = job
     }
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        postQueue?.close()
+        postQueue = null
+        transportJobs.values.forEach { it.cancel() }
+        transportJobs.clear()
         scope?.cancel()
         scope = null
 
@@ -103,28 +146,70 @@ internal class SessionManager(
         _connectionState.value = ConnectionState.Disconnected
     }
 
-    fun onMessage(channel: String, listener: (IncomingMessage) -> Unit) {
+    val isConnected: Boolean
+        get() = activeConnections.isNotEmpty()
+
+    fun onMessage(channel: String, listener: (IncomingMessage) -> Unit): Subscription {
         messageListeners.computeIfAbsent(channel) { CopyOnWriteArrayList() }.add(listener)
+        return Subscription { removeMessageListener(channel, listener) }
     }
 
     fun removeMessageListener(channel: String, listener: (IncomingMessage) -> Unit) {
         messageListeners[channel]?.remove(listener)
     }
 
-    fun onAnyMessage(listener: (IncomingMessage) -> Unit) {
+    fun onAnyMessage(listener: (IncomingMessage) -> Unit): Subscription {
         globalMessageListeners.add(listener)
+        return Subscription { removeAnyMessageListener(listener) }
     }
 
     fun removeAnyMessageListener(listener: (IncomingMessage) -> Unit) {
         globalMessageListeners.remove(listener)
     }
 
-    fun onRequest(channel: String, handler: suspend (IncomingRequest) -> ByteArray) {
+    fun onRequest(channel: String, handler: suspend (IncomingRequest) -> ByteArray): Subscription {
         requestHandlers[channel] = handler
+        return Subscription { requestHandlers.remove(channel, handler) }
     }
 
     fun removeRequestHandler(channel: String): Boolean {
         return requestHandlers.remove(channel) != null
+    }
+
+    /**
+     * Non-blocking fire-and-forget send. Immediately drops and returns `false` if offline
+     * or if the outbound queue is full.
+     */
+    fun post(dst: String, channel: String, payload: ByteArray): Boolean {
+        if (!running.get() || activeConnections.isEmpty()) return false
+        val queue = postQueue ?: return false
+        val header = RouteHeader(src = identity.peerId, dst = dst, ch = channel)
+        val frame = Frame.withJsonHeader(FrameType.DATA, header.toJsonString(), payload)
+        return queue.trySend(frame).isSuccess
+    }
+
+    /** Callback-based async request for Java or non-coroutine callers. */
+    fun requestAsync(
+        dst: String,
+        channel: String,
+        payload: ByteArray,
+        timeoutMs: Long = config.defaultRequestTimeoutMs,
+        onSuccess: (ByteArray) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        val activeScope = scope
+        if (!running.get() || activeScope == null) {
+            onError(AdbcomException(ErrorCode.PEER_OFFLINE, "SDK is not started"))
+            return
+        }
+        activeScope.launch {
+            try {
+                val resp = request(dst, channel, payload, timeoutMs)
+                onSuccess(resp)
+            } catch (t: Throwable) {
+                onError(t)
+            }
+        }
     }
 
     suspend fun send(dst: String, channel: String, payload: ByteArray) {

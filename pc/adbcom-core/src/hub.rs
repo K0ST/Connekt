@@ -550,6 +550,93 @@ impl AdbcomHub {
     pub fn shutdown(&self) {
         self.inner.shutdown.cancel();
     }
+
+    /// Returns a channel-scoped helper for modular business plugins (e.g. `"network"`, `"log"`).
+    pub fn channel(&self, name: impl Into<String>) -> ChannelHandle {
+        ChannelHandle {
+            hub: self.clone(),
+            name: name.into(),
+        }
+    }
+
+    /// Convenience helper sending UTF-8 text to `dst` (or `"*"` broadcast).
+    pub async fn send_text(&self, dst: &str, channel: &str, text: &str) -> Result<usize> {
+        self.send(dst, channel, Bytes::copy_from_slice(text.as_bytes()))
+            .await
+    }
+
+    /// Convenience helper sending UTF-8 text and decoding the response as UTF-8.
+    pub async fn request_text(
+        &self,
+        dst: &str,
+        channel: &str,
+        text: &str,
+        timeout: Duration,
+    ) -> Result<String> {
+        let bytes = self
+            .request(
+                dst,
+                channel,
+                Bytes::copy_from_slice(text.as_bytes()),
+                timeout,
+            )
+            .await?;
+        String::from_utf8(bytes.to_vec())
+            .map_err(|e| AdbcomError::Protocol(format!("response payload is not valid UTF-8: {e}")))
+    }
+}
+
+/// Channel-scoped facade returned by [`AdbcomHub::channel`].
+#[derive(Clone)]
+pub struct ChannelHandle {
+    hub: AdbcomHub,
+    name: String,
+}
+
+impl ChannelHandle {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub async fn send(&self, dst: &str, payload: impl Into<Bytes>) -> Result<usize> {
+        self.hub.send(dst, &self.name, payload).await
+    }
+
+    pub async fn send_text(&self, dst: &str, text: &str) -> Result<usize> {
+        self.hub.send_text(dst, &self.name, text).await
+    }
+
+    pub async fn broadcast(&self, payload: impl Into<Bytes>) -> Result<usize> {
+        self.hub.send(PEER_BROADCAST, &self.name, payload).await
+    }
+
+    pub async fn request(
+        &self,
+        dst: &str,
+        payload: impl Into<Bytes>,
+        timeout: Duration,
+    ) -> Result<Bytes> {
+        self.hub.request(dst, &self.name, payload, timeout).await
+    }
+
+    pub async fn request_text(&self, dst: &str, text: &str, timeout: Duration) -> Result<String> {
+        self.hub.request_text(dst, &self.name, text, timeout).await
+    }
+
+    pub async fn on_message<F>(&self, handler: F)
+    where
+        F: Fn(IncomingMessage) + Send + Sync + 'static,
+    {
+        self.hub.on_message(self.name.clone(), handler).await;
+    }
+
+    pub async fn on_request<F, Fut>(&self, handler: F)
+    where
+        F: Fn(IncomingRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<Bytes, (ErrorCode, String)>> + Send + 'static,
+    {
+        self.hub.on_request(self.name.clone(), handler).await;
+    }
 }
 
 async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {

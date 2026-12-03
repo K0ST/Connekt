@@ -1,0 +1,17 @@
+{
+  "name": "@adbcom/client",
+  "version": "0.1.0",
+  "description": "Zero-dependency TypeScript/Node/Electron/Browser client SDK for adbcom-daemon",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./sidecar": "./src/sidecar.ts"
+  },
+  "scripts": {
+    "test": "node --test test/client.test.ts"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  }
+}
