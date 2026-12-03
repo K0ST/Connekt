@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnDaemon } from "../src/sidecar.ts";
+import { Payload, Target, spawnDaemon } from "../src/sidecar.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_BIN = path.resolve(__dirname, "../../../pc/target/debug/adbcom-daemon");
@@ -120,10 +120,14 @@ test("TypeScript Sidecar client spawns adbcom-daemon on ephemeral port and runs 
     const peerId = await peerOnlinePromise;
     assert.equal(peerId, "tsdev/com.demo");
 
-    // 1. PC -> Device RPC via channel handle.
+    // 1. PC -> Device RPC via channel handle returns unified Payload.
     const echoCh = client.channel("echo");
-    const replyText = await echoCh.requestText(peerId, "hello-from-ts");
-    assert.equal(replyText, "device-echo:hello-from-ts");
+    const reply = await echoCh.request(peerId, "hello-from-ts");
+    assert.equal(reply.text, "device-echo:hello-from-ts");
+
+    // 1b. PC -> Target.ALL broadcast via channel handle.
+    const delivered = await client.channel("notice").send(Target.ALL, Payload.of("hello-all"));
+    assert.equal(delivered, 1);
 
     // 2. Device -> PC unidirectional DATA via channel handle.
     const logCh = client.channel("log");

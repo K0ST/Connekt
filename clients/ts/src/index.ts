@@ -1,9 +1,111 @@
 /**
  * Zero-dependency TypeScript client SDK for `adbcom-daemon`.
- * Works identically in Node.js 22+, Electron, and modern browsers.
+ *
+ * Orthogonal API surface mirroring the Android SDK:
+ * - Root `AdbcomClient`: `connect`, `close`, `health`, `peers`, `refreshPeers`, `onPeersChanged`,
+ *   `subscribeFilter`, `channel(name)`, and `onAnyMessage`
+ * - Channel `AdbcomChannel`: `send`, `request`, `onMessage`, `onRequest`
+ * - Unified `Payload` (`.bytes`, `.text`, `.json()`), `Target.ALL`, and `Subscription.cancel()`
  */
 
 export type PayloadEncoding = "utf8" | "base64";
+
+/** Well-known routing destinations. */
+export const Target = {
+  /** Broadcast destination for unidirectional `DATA` messages to all online peers. */
+  ALL: "*",
+} as const;
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("base64");
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  if (typeof Buffer !== "undefined") {
+    return new Uint8Array(Buffer.from(b64, "base64"));
+  }
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+/** Unified immutable data carrier wrapping raw bytes with UTF-8 and JSON helpers. */
+export class Payload {
+  readonly bytes: Uint8Array;
+  readonly encoding: PayloadEncoding;
+  private cachedText: string | null;
+
+  constructor(bytes: Uint8Array, encoding: PayloadEncoding = "base64", text?: string) {
+    this.bytes = bytes;
+    this.encoding = encoding;
+    this.cachedText = text ?? null;
+  }
+
+  /** Decodes the payload as UTF-8 text. */
+  get text(): string {
+    if (this.cachedText === null) {
+      this.cachedText = textDecoder.decode(this.bytes);
+    }
+    return this.cachedText;
+  }
+
+  get size(): number {
+    return this.bytes.byteLength;
+  }
+
+  /** Parses the UTF-8 payload as JSON. */
+  json<T = unknown>(): T {
+    return JSON.parse(this.text) as T;
+  }
+
+  static of(input: string | Uint8Array | Payload): Payload {
+    if (input instanceof Payload) return input;
+    if (typeof input === "string") {
+      return new Payload(textEncoder.encode(input), "utf8", input);
+    }
+    return new Payload(input, "base64");
+  }
+
+  static readonly EMPTY = new Payload(new Uint8Array(0), "utf8", "");
+}
+
+export type PayloadInput = string | Uint8Array | Payload;
+
+function encodeOutbound(input: PayloadInput): {
+  payload_encoding: PayloadEncoding;
+  payload: string;
+} {
+  if (input instanceof Payload) {
+    if (input.encoding === "utf8") {
+      return { payload_encoding: "utf8", payload: input.text };
+    }
+    return { payload_encoding: "base64", payload: bytesToBase64(input.bytes) };
+  }
+  if (typeof input === "string") {
+    return { payload_encoding: "utf8", payload: input };
+  }
+  return { payload_encoding: "base64", payload: bytesToBase64(input) };
+}
+
+function decodeInbound(raw: string, encoding: PayloadEncoding): Payload {
+  if (encoding === "base64") {
+    return new Payload(base64ToBytes(raw), "base64");
+  }
+  return new Payload(textEncoder.encode(raw), "utf8", raw);
+}
 
 export interface PeerInfo {
   peer_id: string;
@@ -37,9 +139,8 @@ export interface HealthInfo {
 export interface IncomingMessage {
   src: string;
   dst: string;
-  ch: string;
-  payloadEncoding: PayloadEncoding;
-  rawPayload: string;
+  channel: string;
+  payload: Payload;
   text: string;
   bytes: Uint8Array;
   tsMs: number;
@@ -48,9 +149,8 @@ export interface IncomingMessage {
 export interface IncomingRequest {
   reqId: number;
   src: string;
-  ch: string;
-  payloadEncoding: PayloadEncoding;
-  rawPayload: string;
+  channel: string;
+  payload: Payload;
   text: string;
   bytes: Uint8Array;
   tsMs: number;
@@ -78,59 +178,13 @@ export interface AdbcomClientOptions {
 }
 
 type MessageListener = (msg: IncomingMessage) => void;
-type RequestHandler = (
-  req: IncomingRequest,
-) => string | Uint8Array | Promise<string | Uint8Array>;
+type RequestHandler = (req: IncomingRequest) => PayloadInput | Promise<PayloadInput>;
 type PeersListener = (peers: PeerInfo[]) => void;
 
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
-function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64");
-  }
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  if (typeof Buffer !== "undefined") {
-    return new Uint8Array(Buffer.from(b64, "base64"));
-  }
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
-
-function encodeOutbound(payload: string | Uint8Array): {
-  payload_encoding: PayloadEncoding;
-  payload: string;
-} {
-  if (typeof payload === "string") {
-    return { payload_encoding: "utf8", payload };
-  }
-  return { payload_encoding: "base64", payload: bytesToBase64(payload) };
-}
-
-function decodeInbound(
-  raw: string,
-  encoding: PayloadEncoding,
-): { bytes: Uint8Array; text: string } {
-  if (encoding === "base64") {
-    const bytes = base64ToBytes(raw);
-    return { bytes, text: textDecoder.decode(bytes) };
-  }
-  return { bytes: textEncoder.encode(raw), text: raw };
-}
-
-/** Channel-scoped helper returned by `client.channel(name)`. */
+/**
+ * Channel-scoped handle exposing the 4 PC-side communication verbs:
+ * `send`, `request`, `onMessage`, and `onRequest`.
+ */
 export class AdbcomChannel {
   readonly name: string;
   private readonly client: AdbcomClient;
@@ -140,37 +194,24 @@ export class AdbcomChannel {
     this.name = name;
   }
 
-  send(dst: string, payload: string | Uint8Array): Promise<number> {
-    return this.client.send(dst, this.name, payload);
+  /** Sends unidirectional `DATA` to `to` (a `peer_id` or `Target.ALL`). Returns delivered count. */
+  send(to: string, data: PayloadInput): Promise<number> {
+    return this.client._send(to, this.name, data);
   }
 
-  broadcast(payload: string | Uint8Array): Promise<number> {
-    return this.client.broadcast(this.name, payload);
+  /** Sends a `REQ` command to `to` and returns the unified [Payload] response. */
+  request(to: string, data: PayloadInput = Payload.EMPTY, timeoutMs?: number): Promise<Payload> {
+    return this.client._request(to, this.name, data, timeoutMs);
   }
 
-  request(
-    dst: string,
-    payload: string | Uint8Array,
-    timeoutMs?: number,
-  ): Promise<{ bytes: Uint8Array; text: string; encoding: PayloadEncoding }> {
-    return this.client.request(dst, this.name, payload, timeoutMs);
-  }
-
-  async requestText(
-    dst: string,
-    payload: string | Uint8Array,
-    timeoutMs?: number,
-  ): Promise<string> {
-    const res = await this.request(dst, payload, timeoutMs);
-    return res.text;
-  }
-
+  /** Subscribes to incoming `DATA` messages on this channel. Call `cancel()` to unregister. */
   onMessage(listener: MessageListener): Subscription {
-    return this.client.onMessage(this.name, listener);
+    return this.client._onMessage(this.name, listener);
   }
 
+  /** Registers an async handler for Android-initiated `REQ` frames on this channel. */
   onRequest(handler: RequestHandler): Subscription {
-    return this.client.onRequest(this.name, handler);
+    return this.client._onRequest(this.name, handler);
   }
 }
 
@@ -183,7 +224,6 @@ export class AdbcomClient {
   private ws: WebSocket | null = null;
   private peersCache: PeerInfo[] = [];
   private callSeq = 1;
-  private closed = false;
 
   private readonly messageListeners = new Map<string, Set<MessageListener>>();
   private readonly anyMessageListeners = new Set<MessageListener>();
@@ -192,7 +232,7 @@ export class AdbcomClient {
   private readonly pendingCalls = new Map<
     string,
     {
-      resolve: (v: { bytes: Uint8Array; text: string; encoding: PayloadEncoding }) => void;
+      resolve: (payload: Payload) => void;
       reject: (err: Error) => void;
       timer: ReturnType<typeof setTimeout>;
     }
@@ -203,12 +243,12 @@ export class AdbcomClient {
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 5_000;
   }
 
-  /** Latest cached list of online Android peers (updated live when connected via WebSocket). */
+  /** Latest cached list of online Android peers (updated live while connected via WebSocket). */
   get peers(): PeerInfo[] {
     return this.peersCache;
   }
 
-  /** Returns a modular channel-scoped helper for [name]. */
+  /** Returns a modular, channel-scoped handle for `name`. */
   channel(name: string): AdbcomChannel {
     return new AdbcomChannel(this, name);
   }
@@ -218,7 +258,6 @@ export class AdbcomClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       return Promise.resolve();
     }
-    this.closed = false;
     const wsUrl = this.baseUrl.replace(/^http/, "ws") + "/api/v1/control";
 
     return new Promise((resolve, reject) => {
@@ -260,7 +299,6 @@ export class AdbcomClient {
 
   /** Closes the Control WebSocket connection cleanly. */
   close(): void {
-    this.closed = true;
     if (this.ws) {
       this.ws.close();
       this.ws = null;
@@ -276,20 +314,40 @@ export class AdbcomClient {
     return (await resp.json()) as HealthInfo;
   }
 
-  /** Fetches the latest online peer snapshot via HTTP REST. */
-  async listPeers(): Promise<PeerInfo[]> {
+  /** Fetches the latest online peer snapshot via HTTP REST and updates `peers`. */
+  async refreshPeers(): Promise<PeerInfo[]> {
     const resp = await fetch(`${this.baseUrl}/api/v1/peers`);
     if (!resp.ok) {
-      throw new AdbcomError("INTERNAL_ERROR", `listPeers failed with HTTP ${resp.status}`);
+      throw new AdbcomError("INTERNAL_ERROR", `refreshPeers failed with HTTP ${resp.status}`);
     }
     const data = (await resp.json()) as { peers: PeerInfo[] };
     this.peersCache = data.peers;
     return data.peers;
   }
 
-  /** Sends a unidirectional `DATA` message to `dst` (or `"*"` broadcast). */
-  async send(dst: string, ch: string, payload: string | Uint8Array): Promise<number> {
-    const encoded = encodeOutbound(payload);
+  /** Subscribes to live peer list changes. */
+  onPeersChanged(listener: PeersListener): Subscription {
+    this.peersListeners.add(listener);
+    return { cancel: () => this.peersListeners.delete(listener) };
+  }
+
+  /** Subscribes to all incoming `DATA` messages across every channel (for global logging/inspection). */
+  onAnyMessage(listener: MessageListener): Subscription {
+    this.anyMessageListeners.add(listener);
+    return { cancel: () => this.anyMessageListeners.delete(listener) };
+  }
+
+  /** Applies an optional server-side subscription filter on the active Control WebSocket. */
+  subscribeFilter(channels: string[] = [], peers: string[] = []): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new AdbcomError("INTERNAL_ERROR", "Control WebSocket is not connected");
+    }
+    this.ws.send(JSON.stringify({ action: "subscribe", channels, peers }));
+  }
+
+  /** @internal */
+  async _send(dst: string, ch: string, input: PayloadInput): Promise<number> {
+    const encoded = encodeOutbound(input);
     const resp = await fetch(`${this.baseUrl}/api/v1/send`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -307,19 +365,14 @@ export class AdbcomClient {
     return data.delivered_count ?? 0;
   }
 
-  /** Broadcasts a unidirectional `DATA` message to all online peers (`"*"`). */
-  broadcast(ch: string, payload: string | Uint8Array): Promise<number> {
-    return this.send("*", ch, payload);
-  }
-
-  /** Sends a `REQ` command and awaits the matching `RESP`. Uses WS when connected, else HTTP REST. */
-  async request(
+  /** @internal */
+  async _request(
     dst: string,
     ch: string,
-    payload: string | Uint8Array,
+    input: PayloadInput,
     timeoutMs: number = this.defaultTimeoutMs,
-  ): Promise<{ bytes: Uint8Array; text: string; encoding: PayloadEncoding }> {
-    const encoded = encodeOutbound(payload);
+  ): Promise<Payload> {
+    const encoded = encodeOutbound(input);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       const callId = `ts-${this.callSeq++}`;
       return new Promise((resolve, reject) => {
@@ -357,30 +410,11 @@ export class AdbcomClient {
     if (!data.ok) {
       throw new AdbcomError(data.err_code ?? "INTERNAL_ERROR", data.err_msg ?? "request failed");
     }
-    const encoding: PayloadEncoding = data.payload_encoding ?? "utf8";
-    const decoded = decodeInbound(data.payload ?? "", encoding);
-    return { ...decoded, encoding };
+    return decodeInbound(data.payload ?? "", data.payload_encoding ?? "utf8");
   }
 
-  /** Convenience helper returning the decoded UTF-8 response string. */
-  async requestText(
-    dst: string,
-    ch: string,
-    payload: string | Uint8Array,
-    timeoutMs?: number,
-  ): Promise<string> {
-    const res = await this.request(dst, ch, payload, timeoutMs);
-    return res.text;
-  }
-
-  /** Subscribes to live peer list changes. */
-  onPeersChanged(listener: PeersListener): Subscription {
-    this.peersListeners.add(listener);
-    return { cancel: () => this.peersListeners.delete(listener) };
-  }
-
-  /** Subscribes to incoming `DATA` messages on `channel`. */
-  onMessage(channel: string, listener: MessageListener): Subscription {
+  /** @internal */
+  _onMessage(channel: string, listener: MessageListener): Subscription {
     let set = this.messageListeners.get(channel);
     if (!set) {
       set = new Set();
@@ -390,14 +424,8 @@ export class AdbcomClient {
     return { cancel: () => set!.delete(listener) };
   }
 
-  /** Subscribes to all incoming `DATA` messages regardless of channel. */
-  onAnyMessage(listener: MessageListener): Subscription {
-    this.anyMessageListeners.add(listener);
-    return { cancel: () => this.anyMessageListeners.delete(listener) };
-  }
-
-  /** Registers an async handler for Android-initiated `REQ` frames on `channel`. */
-  onRequest(channel: string, handler: RequestHandler): Subscription {
+  /** @internal */
+  _onRequest(channel: string, handler: RequestHandler): Subscription {
     this.requestHandlers.set(channel, handler);
     return {
       cancel: () => {
@@ -406,14 +434,6 @@ export class AdbcomClient {
         }
       },
     };
-  }
-
-  /** Optional server-side subscription filter on the active Control WebSocket. */
-  subscribeFilter(channels: string[] = [], peers: string[] = []): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new AdbcomError("INTERNAL_ERROR", "Control WebSocket is not connected");
-    }
-    this.ws.send(JSON.stringify({ action: "subscribe", channels, peers }));
   }
 
   private emitPeers(): void {
@@ -447,20 +467,18 @@ export class AdbcomClient {
       }
       case "message": {
         const encoding = (msg.payload_encoding as PayloadEncoding) ?? "utf8";
-        const raw = String(msg.payload ?? "");
-        const decoded = decodeInbound(raw, encoding);
+        const payload = decodeInbound(String(msg.payload ?? ""), encoding);
         const incoming: IncomingMessage = {
           src: String(msg.src),
           dst: String(msg.dst),
-          ch: String(msg.ch),
-          payloadEncoding: encoding,
-          rawPayload: raw,
-          text: decoded.text,
-          bytes: decoded.bytes,
+          channel: String(msg.ch),
+          payload,
+          text: payload.text,
+          bytes: payload.bytes,
           tsMs: Number(msg.ts_ms ?? 0),
         };
         for (const l of this.anyMessageListeners) l(incoming);
-        const set = this.messageListeners.get(incoming.ch);
+        const set = this.messageListeners.get(incoming.channel);
         if (set) {
           for (const l of set) l(incoming);
         }
@@ -468,16 +486,14 @@ export class AdbcomClient {
       }
       case "request": {
         const encoding = (msg.payload_encoding as PayloadEncoding) ?? "utf8";
-        const raw = String(msg.payload ?? "");
-        const decoded = decodeInbound(raw, encoding);
+        const payload = decodeInbound(String(msg.payload ?? ""), encoding);
         const incoming: IncomingRequest = {
           reqId: Number(msg.req_id),
           src: String(msg.src),
-          ch: String(msg.ch),
-          payloadEncoding: encoding,
-          rawPayload: raw,
-          text: decoded.text,
-          bytes: decoded.bytes,
+          channel: String(msg.ch),
+          payload,
+          text: payload.text,
+          bytes: payload.bytes,
           tsMs: Number(msg.ts_ms ?? 0),
         };
         void this.dispatchIncomingRequest(incoming);
@@ -491,8 +507,7 @@ export class AdbcomClient {
         this.pendingCalls.delete(callId);
         if (msg.ok) {
           const encoding = (msg.payload_encoding as PayloadEncoding) ?? "utf8";
-          const decoded = decodeInbound(String(msg.payload ?? ""), encoding);
-          pending.resolve({ ...decoded, encoding });
+          pending.resolve(decodeInbound(String(msg.payload ?? ""), encoding));
         } else {
           pending.reject(
             new AdbcomError(
@@ -509,7 +524,7 @@ export class AdbcomClient {
   }
 
   private async dispatchIncomingRequest(req: IncomingRequest): Promise<void> {
-    const handler = this.requestHandlers.get(req.ch);
+    const handler = this.requestHandlers.get(req.channel);
     if (!handler || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       return;
     }
@@ -522,7 +537,7 @@ export class AdbcomClient {
             action: "respond",
             req_id: req.reqId,
             dst: req.src,
-            ch: req.ch,
+            ch: req.channel,
             ok: true,
             ...encoded,
           }),
@@ -537,7 +552,7 @@ export class AdbcomClient {
             action: "respond",
             req_id: req.reqId,
             dst: req.src,
-            ch: req.ch,
+            ch: req.channel,
             ok: false,
             err_code: code,
             err_msg: message,

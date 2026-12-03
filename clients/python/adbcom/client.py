@@ -1,4 +1,10 @@
-"""High-level Python client for adbcom-daemon combining REST and real-time WebSocket Control API."""
+"""High-level Python client for adbcom-daemon with the same orthogonal API as Android and TS SDKs.
+
+- Root `AdbcomClient`: `connect`, `close`, `health`, `peers`, `refresh_peers`, `on_peers_changed`,
+  `subscribe_filter`, `channel(name)`, and `on_any_message`
+- Channel `AdbcomChannel`: `send`, `request`, `on_message`, `on_request`
+- Unified `Payload` (`.bytes`, `.text`, `.json()`), `Target.ALL`, and `Subscription.cancel()`
+"""
 
 import base64
 import json
@@ -10,7 +16,55 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from ._ws import OPCODE_TEXT, SimpleWebSocket
 
-PayloadInput = Union[str, bytes]
+
+class Target:
+    """Well-known routing destinations."""
+
+    ALL: str = "*"
+
+
+class Payload:
+    """Unified immutable data carrier wrapping raw bytes with UTF-8 and JSON helpers."""
+
+    def __init__(self, data: bytes, encoding: str = "base64", text: Optional[str] = None) -> None:
+        self._bytes = data
+        self.encoding = encoding
+        self._text = text
+
+    @property
+    def bytes(self) -> bytes:
+        return self._bytes
+
+    @property
+    def text(self) -> str:
+        if self._text is None:
+            self._text = self._bytes.decode("utf-8", errors="replace")
+        return self._text
+
+    def json(self) -> Any:
+        return json.loads(self.text)
+
+    def __len__(self) -> int:
+        return len(self._bytes)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Payload) and self._bytes == other._bytes
+
+    def __repr__(self) -> str:
+        return f"Payload(size={len(self._bytes)}, encoding={self.encoding!r})"
+
+    @classmethod
+    def of(cls, value: "PayloadInput") -> "Payload":
+        if isinstance(value, Payload):
+            return value
+        if isinstance(value, str):
+            return cls(value.encode("utf-8"), encoding="utf8", text=value)
+        return cls(value, encoding="base64")
+
+
+Payload.EMPTY = Payload(b"", encoding="utf8", text="")  # type: ignore[attr-defined]
+
+PayloadInput = Union[str, bytes, Payload]
 
 
 class AdbcomError(Exception):
@@ -65,24 +119,34 @@ class PeerInfo:
 class IncomingMessage:
     src: str
     dst: str
-    ch: str
-    payload_encoding: str
-    raw_payload: str
-    text: str
-    data: bytes
+    channel: str
+    payload: Payload
     ts_ms: int
+
+    @property
+    def text(self) -> str:
+        return self.payload.text
+
+    @property
+    def bytes(self) -> bytes:
+        return self.payload.bytes
 
 
 @dataclass
 class IncomingRequest:
     req_id: int
     src: str
-    ch: str
-    payload_encoding: str
-    raw_payload: str
-    text: str
-    data: bytes
+    channel: str
+    payload: Payload
     ts_ms: int
+
+    @property
+    def text(self) -> str:
+        return self.payload.text
+
+    @property
+    def bytes(self) -> bytes:
+        return self.payload.bytes
 
 
 class Subscription:
@@ -98,43 +162,49 @@ class Subscription:
             self._cancel_fn()
 
 
-def _encode_outbound(payload: PayloadInput) -> Tuple[str, str]:
-    if isinstance(payload, bytes):
-        return ("base64", base64.b64encode(payload).decode("ascii"))
-    return ("utf8", payload)
+def _encode_outbound(value: PayloadInput) -> Tuple[str, str]:
+    if isinstance(value, Payload):
+        if value.encoding == "utf8":
+            return ("utf8", value.text)
+        return ("base64", base64.b64encode(value.bytes).decode("ascii"))
+    if isinstance(value, bytes):
+        return ("base64", base64.b64encode(value).decode("ascii"))
+    return ("utf8", value)
 
 
-def _decode_inbound(raw: str, encoding: str) -> Tuple[bytes, str]:
+def _decode_inbound(raw: str, encoding: str) -> Payload:
     if encoding == "base64":
-        raw_bytes = base64.b64decode(raw)
-        return (raw_bytes, raw_bytes.decode("utf-8", errors="replace"))
-    return (raw.encode("utf-8"), raw)
+        return Payload(base64.b64decode(raw), encoding="base64")
+    return Payload(raw.encode("utf-8"), encoding="utf8", text=raw)
 
 
 class AdbcomChannel:
-    """Channel-scoped helper returned by `client.channel(name)`."""
+    """Channel-scoped handle exposing the 4 PC-side verbs: send, request, on_message, on_request."""
 
     def __init__(self, client: "AdbcomClient", name: str) -> None:
         self._client = client
         self.name = name
 
-    def send(self, dst: str, payload: PayloadInput) -> int:
-        return self._client.send(dst, self.name, payload)
+    def send(self, to: str, data: PayloadInput) -> int:
+        """Sends unidirectional DATA to `to` (a `peer_id` or `Target.ALL`). Returns delivered count."""
+        return self._client._send(to, self.name, data)
 
-    def broadcast(self, payload: PayloadInput) -> int:
-        return self._client.broadcast(self.name, payload)
-
-    def request(self, dst: str, payload: PayloadInput, timeout_ms: int = 5000) -> bytes:
-        return self._client.request(dst, self.name, payload, timeout_ms=timeout_ms)
-
-    def request_text(self, dst: str, payload: PayloadInput, timeout_ms: int = 5000) -> str:
-        return self._client.request_text(dst, self.name, payload, timeout_ms=timeout_ms)
+    def request(
+        self,
+        to: str,
+        data: PayloadInput = "",
+        timeout_ms: Optional[int] = None,
+    ) -> Payload:
+        """Sends a REQ command to `to` and returns a unified `Payload` response."""
+        return self._client._request(to, self.name, data, timeout_ms=timeout_ms)
 
     def on_message(self, listener: Callable[[IncomingMessage], None]) -> Subscription:
-        return self._client.on_message(self.name, listener)
+        """Subscribes to incoming DATA messages on this channel. Call `cancel()` to unregister."""
+        return self._client._on_message(self.name, listener)
 
     def on_request(self, handler: Callable[[IncomingRequest], PayloadInput]) -> Subscription:
-        return self._client.on_request(self.name, handler)
+        """Registers a handler for Android-initiated REQ frames on this channel."""
+        return self._client._on_request(self.name, handler)
 
 
 class AdbcomClient:
@@ -152,6 +222,13 @@ class AdbcomClient:
         self._any_msg_listeners: List[Callable[[IncomingMessage], None]] = []
         self._req_handlers: Dict[str, Callable[[IncomingRequest], PayloadInput]] = {}
         self._peers_listeners: List[Callable[[List[PeerInfo]], None]] = []
+
+    def __enter__(self) -> "AdbcomClient":
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
     @property
     def peers(self) -> List[PeerInfo]:
@@ -210,15 +287,58 @@ class AdbcomClient:
     def health(self) -> Dict[str, Any]:
         return self._http_json("GET", "/api/v1/health")
 
-    def list_peers(self) -> List[PeerInfo]:
+    def refresh_peers(self) -> List[PeerInfo]:
+        """Fetches the latest online peer snapshot via HTTP REST and updates `peers`."""
         resp = self._http_json("GET", "/api/v1/peers")
         peers = [PeerInfo.from_dict(p) for p in resp.get("peers", [])]
         with self._lock:
             self._peers = peers
         return peers
 
-    def send(self, dst: str, ch: str, payload: PayloadInput) -> int:
-        enc, raw = _encode_outbound(payload)
+    def on_peers_changed(self, listener: Callable[[List[PeerInfo]], None]) -> Subscription:
+        with self._lock:
+            self._peers_listeners.append(listener)
+
+        def _cancel() -> None:
+            with self._lock:
+                if listener in self._peers_listeners:
+                    self._peers_listeners.remove(listener)
+
+        return Subscription(_cancel)
+
+    def on_any_message(self, listener: Callable[[IncomingMessage], None]) -> Subscription:
+        with self._lock:
+            self._any_msg_listeners.append(listener)
+
+        def _cancel() -> None:
+            with self._lock:
+                if listener in self._any_msg_listeners:
+                    self._any_msg_listeners.remove(listener)
+
+        return Subscription(_cancel)
+
+    def subscribe_filter(
+        self,
+        channels: Optional[List[str]] = None,
+        peers: Optional[List[str]] = None,
+    ) -> None:
+        """Applies an optional server-side subscription filter on the active Control WebSocket."""
+        with self._lock:
+            ws = self._ws
+        if ws is None:
+            raise AdbcomError("INTERNAL_ERROR", "Control WebSocket is not connected")
+        ws.send_text(
+            json.dumps(
+                {
+                    "action": "subscribe",
+                    "channels": channels or [],
+                    "peers": peers or [],
+                }
+            )
+        )
+
+    def _send(self, dst: str, ch: str, value: PayloadInput) -> int:
+        enc, raw = _encode_outbound(value)
         resp = self._http_json(
             "POST",
             "/api/v1/send",
@@ -228,11 +348,14 @@ class AdbcomClient:
             raise AdbcomError(resp.get("err_code", "INTERNAL_ERROR"), resp.get("err_msg", "send failed"))
         return int(resp.get("delivered_count", 0))
 
-    def broadcast(self, ch: str, payload: PayloadInput) -> int:
-        return self.send("*", ch, payload)
-
-    def request(self, dst: str, ch: str, payload: PayloadInput, timeout_ms: Optional[int] = None) -> bytes:
-        enc, raw = _encode_outbound(payload)
+    def _request(
+        self,
+        dst: str,
+        ch: str,
+        value: PayloadInput,
+        timeout_ms: Optional[int] = None,
+    ) -> Payload:
+        enc, raw = _encode_outbound(value)
         effective_timeout = timeout_ms if timeout_ms is not None else self.default_timeout_ms
         resp = self._http_json(
             "POST",
@@ -248,24 +371,9 @@ class AdbcomClient:
         )
         if not resp.get("ok"):
             raise AdbcomError(resp.get("err_code", "INTERNAL_ERROR"), resp.get("err_msg", "request failed"))
-        data, _ = _decode_inbound(resp.get("payload", ""), resp.get("payload_encoding", "utf8"))
-        return data
+        return _decode_inbound(resp.get("payload", ""), resp.get("payload_encoding", "utf8"))
 
-    def request_text(self, dst: str, ch: str, payload: PayloadInput, timeout_ms: Optional[int] = None) -> str:
-        return self.request(dst, ch, payload, timeout_ms=timeout_ms).decode("utf-8")
-
-    def on_peers_changed(self, listener: Callable[[List[PeerInfo]], None]) -> Subscription:
-        with self._lock:
-            self._peers_listeners.append(listener)
-
-        def _cancel() -> None:
-            with self._lock:
-                if listener in self._peers_listeners:
-                    self._peers_listeners.remove(listener)
-
-        return Subscription(_cancel)
-
-    def on_message(self, ch: str, listener: Callable[[IncomingMessage], None]) -> Subscription:
+    def _on_message(self, ch: str, listener: Callable[[IncomingMessage], None]) -> Subscription:
         with self._lock:
             self._msg_listeners.setdefault(ch, []).append(listener)
 
@@ -277,18 +385,7 @@ class AdbcomClient:
 
         return Subscription(_cancel)
 
-    def on_any_message(self, listener: Callable[[IncomingMessage], None]) -> Subscription:
-        with self._lock:
-            self._any_msg_listeners.append(listener)
-
-        def _cancel() -> None:
-            with self._lock:
-                if listener in self._any_msg_listeners:
-                    self._any_msg_listeners.remove(listener)
-
-        return Subscription(_cancel)
-
-    def on_request(self, ch: str, handler: Callable[[IncomingRequest], PayloadInput]) -> Subscription:
+    def _on_request(self, ch: str, handler: Callable[[IncomingRequest], PayloadInput]) -> Subscription:
         with self._lock:
             self._req_handlers[ch] = handler
 
@@ -348,38 +445,32 @@ class AdbcomClient:
             self._emit_peers(snapshot)
         elif event == "message":
             enc = str(msg.get("payload_encoding", "utf8"))
-            raw = str(msg.get("payload", ""))
-            data, text = _decode_inbound(raw, enc)
+            payload = _decode_inbound(str(msg.get("payload", "")), enc)
             incoming = IncomingMessage(
                 src=str(msg.get("src", "")),
                 dst=str(msg.get("dst", "")),
-                ch=str(msg.get("ch", "")),
-                payload_encoding=enc,
-                raw_payload=raw,
-                text=text,
-                data=data,
+                channel=str(msg.get("ch", "")),
+                payload=payload,
                 ts_ms=int(msg.get("ts_ms", 0)),
             )
             with self._lock:
-                listeners = list(self._any_msg_listeners) + list(self._msg_listeners.get(incoming.ch, []))
+                listeners = list(self._any_msg_listeners) + list(
+                    self._msg_listeners.get(incoming.channel, [])
+                )
             for fn in listeners:
                 fn(incoming)
         elif event == "request":
             enc = str(msg.get("payload_encoding", "utf8"))
-            raw = str(msg.get("payload", ""))
-            data, text = _decode_inbound(raw, enc)
+            payload = _decode_inbound(str(msg.get("payload", "")), enc)
             incoming_req = IncomingRequest(
                 req_id=int(msg.get("req_id", 0)),
                 src=str(msg.get("src", "")),
-                ch=str(msg.get("ch", "")),
-                payload_encoding=enc,
-                raw_payload=raw,
-                text=text,
-                data=data,
+                channel=str(msg.get("ch", "")),
+                payload=payload,
                 ts_ms=int(msg.get("ts_ms", 0)),
             )
             with self._lock:
-                handler = self._req_handlers.get(incoming_req.ch)
+                handler = self._req_handlers.get(incoming_req.channel)
                 ws = self._ws
             if handler is not None and ws is not None:
                 threading.Thread(
@@ -403,7 +494,7 @@ class AdbcomClient:
                         "action": "respond",
                         "req_id": req.req_id,
                         "dst": req.src,
-                        "ch": req.ch,
+                        "ch": req.channel,
                         "ok": True,
                         "payload_encoding": enc,
                         "payload": raw,
@@ -418,7 +509,7 @@ class AdbcomClient:
                         "action": "respond",
                         "req_id": req.req_id,
                         "dst": req.src,
-                        "ch": req.ch,
+                        "ch": req.channel,
                         "ok": False,
                         "err_code": code,
                         "err_msg": str(exc),

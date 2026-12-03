@@ -6,7 +6,7 @@ import struct
 import threading
 import unittest
 
-from adbcom import AdbcomError, spawn_daemon
+from adbcom import AdbcomError, Payload, Target, spawn_daemon
 from adbcom._ws import OPCODE_BINARY, SimpleWebSocket
 
 DAEMON_BIN = str(
@@ -104,11 +104,14 @@ class PythonClientIntegrationTest(unittest.TestCase):
             peer_id = client.peers[0].peer_id
             self.assertEqual(peer_id, "pydev/com.demo")
 
-            # 1. PC -> Device RPC via channel handle (text + non-UTF-8 binary).
+            # 1. PC -> Device RPC via channel handle returns unified Payload (text & non-UTF-8 binary).
             echo_ch = client.channel("echo")
-            self.assertEqual(echo_ch.request_text(peer_id, "hello-py"), "py-device:hello-py")
+            self.assertEqual(echo_ch.request(peer_id, "hello-py").text, "py-device:hello-py")
             raw_bin = b"\x00\xff\xfe\x42"
-            self.assertEqual(echo_ch.request(peer_id, raw_bin), b"py-device:" + raw_bin)
+            self.assertEqual(echo_ch.request(peer_id, raw_bin).bytes, b"py-device:" + raw_bin)
+
+            # 1b. Broadcast via Target.ALL.
+            self.assertEqual(client.channel("notice").send(Target.ALL, Payload.of("hi-all")), 1)
 
             # 2. Device -> PC unidirectional DATA via channel handle.
             got_log = threading.Event()
@@ -124,7 +127,7 @@ class PythonClientIntegrationTest(unittest.TestCase):
             log_sub.cancel()
 
             # 3. Device -> PC RPC handled by Python client `on_request`.
-            req_sub = client.channel("mock").on_request(lambda req: f"py-mock:{req.text}")
+            req_sub = client.channel("mock").on_request(lambda req: Payload.of(f"py-mock:{req.text}"))
             dev_ws.send_binary(
                 encode_frame(
                     0x11, {"src": peer_id, "dst": "pc", "ch": "mock"}, b"/v1/health", req_id=91
@@ -136,7 +139,7 @@ class PythonClientIntegrationTest(unittest.TestCase):
 
             # 4. Offline peer raises structured AdbcomError.
             with self.assertRaises(AdbcomError) as ctx:
-                client.send("missing/app", "log", "hi")
+                client.channel("log").send("missing/app", "hi")
             self.assertEqual(ctx.exception.code, "PEER_OFFLINE")
 
             dev_ws.close()

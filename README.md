@@ -73,15 +73,17 @@ Adbcom.transports.connectLan("ws://192.168.1.10:9527/ws")
 ### 2. PC 侧跨语言 Sidecar 集成（零端口冲突）
 - **TypeScript / Node / Electron**（参见 [clients/ts/README.md](clients/ts/README.md)）：
   ```ts
-  import { spawnDaemon } from "@adbcom/client/sidecar";
+  import { spawnDaemon, Target } from "@adbcom/client/sidecar";
   const daemon = await spawnDaemon({ binaryPath: "./adbcom-daemon" });
-  const reply = await daemon.client.channel("echo").requestText(peerId, "hello");
+  const resp = await daemon.client.channel("echo").request(peerId, "hello");
+  console.log(resp.text); // 或 resp.bytes / resp.json()
   ```
 - **Python 3.9+**（参见 [clients/python/README.md](clients/python/README.md)）：
   ```python
-  from adbcom import spawn_daemon
+  from adbcom import Target, spawn_daemon
   with spawn_daemon(binary_path="./adbcom-daemon") as daemon:
-      print(daemon.client.channel("echo").request_text(peer_id, "hello"))
+      resp = daemon.client.channel("echo").request(peer_id, "hello")
+      print(resp.text)
   ```
 - **独立启动守护进程与 Web 调试台**：
   ```bash

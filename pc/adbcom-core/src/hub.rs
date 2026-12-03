@@ -551,38 +551,12 @@ impl AdbcomHub {
         self.inner.shutdown.cancel();
     }
 
-    /// Returns a channel-scoped helper for modular business plugins (e.g. `"network"`, `"log"`).
+    /// Returns a channel-scoped helper exposing `send`, `request`, `on_message`, and `on_request`.
     pub fn channel(&self, name: impl Into<String>) -> ChannelHandle {
         ChannelHandle {
             hub: self.clone(),
             name: name.into(),
         }
-    }
-
-    /// Convenience helper sending UTF-8 text to `dst` (or `"*"` broadcast).
-    pub async fn send_text(&self, dst: &str, channel: &str, text: &str) -> Result<usize> {
-        self.send(dst, channel, Bytes::copy_from_slice(text.as_bytes()))
-            .await
-    }
-
-    /// Convenience helper sending UTF-8 text and decoding the response as UTF-8.
-    pub async fn request_text(
-        &self,
-        dst: &str,
-        channel: &str,
-        text: &str,
-        timeout: Duration,
-    ) -> Result<String> {
-        let bytes = self
-            .request(
-                dst,
-                channel,
-                Bytes::copy_from_slice(text.as_bytes()),
-                timeout,
-            )
-            .await?;
-        String::from_utf8(bytes.to_vec())
-            .map_err(|e| AdbcomError::Protocol(format!("response payload is not valid UTF-8: {e}")))
     }
 }
 
@@ -598,18 +572,12 @@ impl ChannelHandle {
         &self.name
     }
 
+    /// Sends unidirectional `DATA` to `dst` (a `peer_id` or `PEER_BROADCAST` `"*"`).
     pub async fn send(&self, dst: &str, payload: impl Into<Bytes>) -> Result<usize> {
         self.hub.send(dst, &self.name, payload).await
     }
 
-    pub async fn send_text(&self, dst: &str, text: &str) -> Result<usize> {
-        self.hub.send_text(dst, &self.name, text).await
-    }
-
-    pub async fn broadcast(&self, payload: impl Into<Bytes>) -> Result<usize> {
-        self.hub.send(PEER_BROADCAST, &self.name, payload).await
-    }
-
+    /// Sends a `REQ` command to `dst` and awaits the response bytes.
     pub async fn request(
         &self,
         dst: &str,
@@ -619,10 +587,7 @@ impl ChannelHandle {
         self.hub.request(dst, &self.name, payload, timeout).await
     }
 
-    pub async fn request_text(&self, dst: &str, text: &str, timeout: Duration) -> Result<String> {
-        self.hub.request_text(dst, &self.name, text, timeout).await
-    }
-
+    /// Registers a handler for unidirectional `DATA` messages on this channel.
     pub async fn on_message<F>(&self, handler: F)
     where
         F: Fn(IncomingMessage) + Send + Sync + 'static,
@@ -630,6 +595,7 @@ impl ChannelHandle {
         self.hub.on_message(self.name.clone(), handler).await;
     }
 
+    /// Registers an async handler for `REQ` commands on this channel.
     pub async fn on_request<F, Fut>(&self, handler: F)
     where
         F: Fn(IncomingRequest) -> Fut + Send + Sync + 'static,

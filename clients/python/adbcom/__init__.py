@@ -6,8 +6,10 @@ from .client import (
     AdbcomError,
     IncomingMessage,
     IncomingRequest,
+    Payload,
     PeerInfo,
     Subscription,
+    Target,
 )
 from .sidecar import ManagedDaemon, spawn_daemon
 
@@ -18,7 +20,9 @@ __all__ = [
     "IncomingMessage",
     "IncomingRequest",
     "ManagedDaemon",
+    "Payload",
     "PeerInfo",
     "Subscription",
+    "Target",
     "spawn_daemon",
 ]
