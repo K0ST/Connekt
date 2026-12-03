@@ -3,6 +3,7 @@ pub mod ws_control;
 pub mod ws_device;
 
 use adbcom_core::{AdbcomHub, ErrorCode};
+use axum::extract::DefaultBodyLimit;
 use axum::response::Html;
 use axum::routing::{get, post};
 use axum::Router;
@@ -108,6 +109,9 @@ impl DaemonState {
     }
 }
 
+/// Maximum HTTP body and WebSocket message size (32 MiB, accommodates 16 MiB base64-encoded frames).
+pub const MAX_DAEMON_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+
 /// Builds the complete Axum [`Router`] with REST API, WebSocket Control API, and embedded Web UI.
 pub fn build_router(state: Arc<DaemonState>) -> Router {
     let cors = CorsLayer::new()
@@ -123,6 +127,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/api/v1/send", post(api::send_message))
         .route("/api/v1/request", post(api::send_request))
         .route("/api/v1/control", get(ws_control::ws_handler))
+        .layer(DefaultBodyLimit::max(MAX_DAEMON_MESSAGE_BYTES))
         .layer(cors)
         .with_state(state)
 }

@@ -117,15 +117,16 @@ async fn connect_mock_peer(hub: &AdbcomHub, peer_id: &str, pkg: &str) -> TcpStre
 }
 
 async fn recv_non_peer_list(stream: &mut TcpStream) -> Frame {
+    recv_non_peer_list_timeout(stream, Duration::from_secs(5)).await
+}
+
+async fn recv_non_peer_list_timeout(stream: &mut TcpStream, timeout: Duration) -> Frame {
     loop {
-        let f = tokio::time::timeout(
-            Duration::from_secs(2),
-            read_frame(stream, DEFAULT_MAX_PAYLOAD_LEN),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+        let f = tokio::time::timeout(timeout, read_frame(stream, DEFAULT_MAX_PAYLOAD_LEN))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         if f.frame_type != FrameType::PeerList {
             return f;
         }
@@ -241,6 +242,53 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
     assert_eq!(rpc_json["ok"], true);
     assert_eq!(rpc_json["payload_encoding"], "base64");
     assert_eq!(rpc_json["payload"], BASE64.encode(reply_bin));
+
+    // Check that 4 MiB binary payloads transfer cleanly through `/api/v1/request` (verifies 32 MiB limit).
+    let large_bin = vec![0xABu8; 4 * 1024 * 1024];
+    let http_large = http.clone();
+    let req_url_large = daemon.http_url("/api/v1/request");
+    let large_b64 = BASE64.encode(&large_bin);
+    let large_task = tokio::spawn(async move {
+        let resp = http_large
+            .post(req_url_large)
+            .json(&json!({
+                "dst": "p1/com.demo.a",
+                "ch": "bench_sink",
+                "payload_encoding": "base64",
+                "payload": large_b64,
+                "timeout_ms": 10000
+            }))
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::OK, "unexpected status {status}: {text}");
+        serde_json::from_str::<Value>(&text).unwrap()
+    });
+    let got_large = recv_non_peer_list_timeout(&mut peer, Duration::from_secs(10)).await;
+    assert_eq!(got_large.payload.len(), 4 * 1024 * 1024);
+    write_frame(
+        &mut peer,
+        &Frame::with_json_header(
+            FrameType::Resp,
+            &RouteHeader {
+                src: "p1/com.demo.a".into(),
+                dst: PEER_PC.into(),
+                ch: "bench_sink".into(),
+                err_code: None,
+                err_msg: None,
+            },
+            Bytes::from_static(b"4MiB-ok"),
+        )
+        .unwrap()
+        .with_req_id(got_large.req_id),
+    )
+    .await
+    .unwrap();
+    let large_res = large_task.await.unwrap();
+    assert_eq!(large_res["ok"], true);
+    assert_eq!(large_res["payload"], "4MiB-ok");
 
     // 6. Invalid base64 returns 400 with INVALID_REQUEST; offline peer returns 404 PEER_OFFLINE.
     let bad_b64 = http

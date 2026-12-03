@@ -1,4 +1,4 @@
-use crate::DaemonState;
+use crate::{DaemonState, MAX_DAEMON_MESSAGE_BYTES};
 use adbcom_core::protocol::DEFAULT_MAX_PAYLOAD_LEN;
 use adbcom_core::{
     AdbcomError, ConnectionMeta, Frame, FrameReader, FrameWriter, InboundConnection, Result,
@@ -74,7 +74,9 @@ pub async fn device_ws_handler(
         return (StatusCode::NOT_FOUND, "LAN WebSocket transport is disabled").into_response();
     }
 
-    ws.on_upgrade(move |socket| async move {
+    ws.max_message_size(MAX_DAEMON_MESSAGE_BYTES)
+        .max_frame_size(MAX_DAEMON_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
         let (sink, stream) = socket.split();
         let inbound = InboundConnection {
             meta: ConnectionMeta {

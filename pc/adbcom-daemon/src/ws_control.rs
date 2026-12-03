@@ -1,5 +1,5 @@
 use crate::api::{decode_payload, encode_payload, map_error, PayloadEncoding};
-use crate::DaemonState;
+use crate::{DaemonState, MAX_DAEMON_MESSAGE_BYTES};
 use adbcom_core::{ErrorCode, HubEvent, PeerInfo};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -132,7 +132,9 @@ pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<DaemonState>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_control_socket(socket, state))
+    ws.max_message_size(MAX_DAEMON_MESSAGE_BYTES)
+        .max_frame_size(MAX_DAEMON_MESSAGE_BYTES)
+        .on_upgrade(move |socket| handle_control_socket(socket, state))
 }
 
 async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {

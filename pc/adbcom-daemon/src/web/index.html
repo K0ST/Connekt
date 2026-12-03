@@ -1,32 +1,64 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>adbcom Debugger</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --panel: #1e293b;
-      --card: #0b1220;
-      --border: #334155;
+      --bg: #0b1120;
+      --bg-subtle: #111827;
+      --panel: #161f32;
+      --panel-hover: #1e293b;
+      --input: #0b1220;
+      --border: #263248;
       --text: #e2e8f0;
       --muted: #94a3b8;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.16);
       --blue: #3b82f6;
       --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.15);
       --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
       --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.16);
+      --shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+    [data-theme="light"] {
+      --bg: #f1f5f9;
+      --bg-subtle: #f8fafc;
+      --panel: #ffffff;
+      --panel-hover: #f1f5f9;
+      --input: #f8fafc;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #4f46e5;
+      --accent-soft: rgba(79, 70, 229, 0.1);
+      --blue: #2563eb;
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.12);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.12);
+      --shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
       height: 100vh;
       display: grid;
-      grid-template-rows: 52px 1fr;
+      grid-template-rows: 56px 1fr;
+      overflow: hidden;
     }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+    /* Top Header */
     header {
       display: flex;
       align-items: center;
@@ -34,181 +66,787 @@
       padding: 0 20px;
       background: var(--panel);
       border-bottom: 1px solid var(--border);
+      z-index: 10;
     }
-    .brand { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 10px; }
-    .pill {
-      font-size: 12px; padding: 3px 10px; border-radius: 999px;
-      background: #1d4ed8; color: #dbeafe; font-weight: 600;
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.2px;
     }
-    .pill.ok { background: #065f46; color: #d1fae5; }
-    .pill.err { background: #7f1d1d; color: #fee2e2; }
+    .logo-badge {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #6366f1, #06b6d4);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 800;
+    }
+    .header-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .status-pill.ok { background: var(--green-soft); color: var(--green); }
+    .status-pill.err { background: var(--red-soft); color: var(--red); }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    /* Main Split Layout */
     main {
       display: grid;
-      grid-template-columns: 320px 1fr;
+      grid-template-columns: 310px 1fr;
       overflow: hidden;
     }
+
+    /* Left Sidebar */
     aside {
+      background: var(--bg-subtle);
       border-right: 1px solid var(--border);
-      padding: 16px;
-      overflow-y: auto;
-      background: #131c31;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
     }
-    h3 { margin: 0 0 12px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+    .sidebar-header {
+      padding: 14px 16px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--muted);
+    }
+    .sidebar-body {
+      padding: 12px;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .device-group {
+      margin-bottom: 14px;
+    }
+    .device-group-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      padding: 0 4px 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
     .peer-card {
       padding: 10px 12px;
-      border-radius: 8px;
+      border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--panel);
       margin-bottom: 8px;
       cursor: pointer;
-      transition: border-color 0.15s;
+      transition: all 0.14s ease;
     }
-    .peer-card:hover, .peer-card.active { border-color: var(--blue); }
-    .peer-title { font-size: 13px; font-weight: 600; }
-    .peer-meta { font-size: 11px; color: var(--muted); margin-top: 4px; font-family: ui-monospace, monospace; word-break: break-all; }
+    .peer-card:hover { background: var(--panel-hover); border-color: var(--accent); }
+    .peer-card.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+      background: var(--accent-soft);
+    }
+    .peer-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .peer-name { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .peer-sub { font-size: 11px; color: var(--muted); margin-top: 4px; word-break: break-all; }
+    .badges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+    .badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+    .badge.adb { background: var(--accent-soft); color: var(--accent); }
+    .badge.lan { background: var(--green-soft); color: var(--green); }
+    .badge.neutral { background: rgba(148, 163, 184, 0.16); color: var(--muted); }
+    .badge.warn { background: var(--amber-soft); color: var(--amber); }
+    .badge.err { background: var(--red-soft); color: var(--red); }
+
+    /* Right Workspace */
     .workspace {
       display: grid;
-      grid-template-rows: auto 1fr;
+      grid-template-rows: 46px 1fr;
       overflow: hidden;
     }
-    .composer {
-      padding: 16px 20px;
-      border-bottom: 1px solid var(--border);
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 18px;
       background: var(--panel);
-      display: grid;
-      gap: 10px;
+      border-bottom: 1px solid var(--border);
     }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 12px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      border-radius: 0;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .tab-count {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .view {
+      display: none;
+      padding: 18px 20px;
+      overflow-y: auto;
+      gap: 16px;
+      flex-direction: column;
+    }
+    .view.active { display: flex; }
+
+    /* Cards & Controls */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .card-title { font-size: 13.5px; font-weight: 700; }
     .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+
     input, textarea, select {
-      background: var(--card);
+      background: var(--input);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
-      font-family: ui-monospace, monospace;
+      border-radius: 8px;
+      padding: 8px 11px;
       font-size: 12.5px;
+      outline: none;
     }
-    input.grow, textarea.grow { flex: 1; min-width: 160px; }
-    textarea { width: 100%; height: 68px; resize: vertical; }
+    input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+    .grow { flex: 1; min-width: 150px; }
+    textarea { width: 100%; min-height: 82px; resize: vertical; }
+
     button {
-      background: var(--blue);
+      background: var(--accent);
       color: #fff;
       border: none;
-      border-radius: 6px;
+      border-radius: 8px;
       padding: 8px 14px;
+      font-size: 12.5px;
       font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.14s ease, transform 0.08s ease;
+    }
+    button:hover { opacity: 0.92; }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.green { background: var(--green); }
+    button.red { background: var(--red); }
+    button.ghost {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button.ghost:hover { background: var(--panel-hover); }
+    button.chip {
+      background: var(--bg-subtle);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 5px 10px;
+      font-size: 11.5px;
+      border-radius: 999px;
+    }
+    button.chip.selected {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* Metric Boxes */
+    .metric {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .metric-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .metric-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
+
+    /* Code / Response Block */
+    pre.code-box {
+      margin: 0;
+      padding: 12px;
+      border-radius: 8px;
+      background: var(--input);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      line-height: 1.5;
+      max-height: 260px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Tables */
+    .table-wrap {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: auto;
+      background: var(--input);
+      flex: 1;
+      min-height: 220px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th {
+      position: sticky;
+      top: 0;
+      background: var(--panel);
+      color: var(--muted);
+      text-align: left;
+      padding: 8px 10px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 7px 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      vertical-align: top;
+    }
+    tr:hover td { background: var(--panel-hover); }
+
+    .method { font-weight: 700; font-size: 11px; padding: 2px 6px; border-radius: 4px; }
+    .method.GET { background: rgba(59, 130, 246, 0.18); color: var(--blue); }
+    .method.POST { background: var(--green-soft); color: var(--green); }
+    .method.PUT { background: var(--amber-soft); color: var(--amber); }
+    .method.DELETE { background: var(--red-soft); color: var(--red); }
+
+    .switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       font-size: 12.5px;
       cursor: pointer;
+      user-select: none;
     }
-    button.secondary { background: #334155; }
-    button.green { background: var(--green); }
-    button:hover { opacity: 0.9; }
-    .logs {
-      padding: 16px 20px;
-      overflow-y: auto;
-      font-family: ui-monospace, monospace;
-      font-size: 12px;
-      line-height: 1.55;
-    }
-    .log-entry { padding: 6px 8px; border-bottom: 1px solid #1e293b; white-space: pre-wrap; word-break: break-word; }
-    .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; margin-right: 6px; font-weight: 700; }
-    .tag.sys { background: #334155; color: #e2e8f0; }
-    .tag.msg { background: #065f46; color: #a7f3d0; }
-    .tag.req { background: #92400e; color: #fde68a; }
-    .tag.resp { background: #1e3a8a; color: #bfdbfe; }
-    .tag.err { background: #7f1d1d; color: #fecaca; }
+    .empty { text-align: center; padding: 28px; color: var(--muted); font-size: 12.5px; }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <span>adbcom Debugger</span>
-      <span id="wsStatus" class="pill err">WS Disconnected</span>
+      <div class="logo-badge">AC</div>
+      <span>adbcom Studio</span>
+      <span id="wsStatus" class="status-pill err"><span class="dot"></span>Disconnected</span>
     </div>
-    <div class="row">
-      <button class="secondary" onclick="clearLogs()">Clear Logs</button>
+    <div class="header-meta">
+      <span id="healthMeta" class="mono">checking daemon...</span>
+      <button class="ghost" onclick="toggleTheme()" id="themeBtn">Light Mode</button>
     </div>
   </header>
 
   <main>
+    <!-- Left Sidebar: Physical Device Grouped Peer Tree -->
     <aside>
-      <h3>Online Peers (<span id="peerCount">0</span>)</h3>
-      <div class="peer-card" onclick="selectTarget('*')">
-        <div class="peer-title">* Broadcast (All Peers)</div>
-        <div class="peer-meta">Unidirectional DATA only</div>
+      <div class="sidebar-header">
+        <span class="sidebar-title">Devices &amp; Apps (<span id="peerCount">0</span>)</span>
+        <button class="chip" onclick="refreshHealth()">Refresh</button>
       </div>
-      <div id="peerList"></div>
+      <div class="sidebar-body">
+        <div id="broadcastCard" class="peer-card active" onclick="selectTarget('*')">
+          <div class="peer-top">
+            <span class="peer-name">* Broadcast (All Peers)</span>
+            <span class="badge neutral">DATA</span>
+          </div>
+          <div class="peer-sub mono">Deliver unidirectional DATA to all connected apps</div>
+        </div>
+        <div id="peerTree"></div>
+      </div>
     </aside>
 
+    <!-- Right Main Workspace -->
     <section class="workspace">
-      <div class="composer">
-        <div class="row">
-          <input id="dst" class="grow" placeholder="Target peer_id or *" value="*" />
-          <input id="ch" style="width:160px" placeholder="channel" value="echo" />
-          <select id="encoding">
-            <option value="utf8">utf8</option>
-            <option value="base64">base64</option>
-          </select>
-          <input id="timeout" style="width:90px" type="number" value="5000" title="timeout_ms" />
+      <nav class="tabs">
+        <button class="tab-btn active" data-tab="studio" onclick="switchTab('studio')">API Studio</button>
+        <button class="tab-btn" data-tab="stream" onclick="switchTab('stream')">
+          Live Stream <span id="streamBadge" class="tab-count">0</span>
+        </button>
+        <button class="tab-btn" data-tab="bench" onclick="switchTab('bench')">Benchmark Lab</button>
+        <button class="tab-btn" data-tab="rpc" onclick="switchTab('rpc')">
+          Incoming RPC <span id="rpcBadge" class="tab-count">0</span>
+        </button>
+      </nav>
+
+      <!-- TAB 1: API Studio -->
+      <div id="tab-studio" class="view active">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Send Data / Execute Command (REQ/RESP)</span>
+            <div class="row">
+              <button class="chip" onclick="applyPreset('echo')">echo</button>
+              <button class="chip" onclick="applyPreset('device_info')">device_info</button>
+              <button class="chip" onclick="applyPreset('relay_test')">App A &harr; App B Relay</button>
+              <button class="chip" onclick="applyPreset('trigger_log')">trigger_log</button>
+              <button class="chip" onclick="applyPreset('toggle_test')">toggle_test</button>
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            <input id="dst" class="grow mono" placeholder="Target peer_id or *" value="*" />
+            <input id="ch" class="mono" style="width:150px" placeholder="channel" value="echo" />
+            <select id="encoding">
+              <option value="utf8">utf8</option>
+              <option value="base64">base64</option>
+            </select>
+            <input id="timeout" class="mono" style="width:95px" type="number" value="5000" title="timeout_ms" />
+          </div>
+          <textarea id="payload" class="mono" placeholder="Payload text or base64...">hello from adbcom studio</textarea>
+          <div class="row" style="margin-top:10px; justify-content:space-between">
+            <div class="row">
+              <button class="green" onclick="sendData()">Send (DATA)</button>
+              <button onclick="sendRequest()">Request (REQ / RESP)</button>
+            </div>
+            <span id="studioHint" class="mono" style="font-size:11.5px; color:var(--muted)"></span>
+          </div>
         </div>
-        <textarea id="payload" placeholder="Payload text or base64...">hello from web debugger</textarea>
-        <div class="row">
-          <button class="green" onclick="sendData()">Send (DATA)</button>
-          <button onclick="sendRequest()">Request (REQ/RESP)</button>
-          <button class="secondary" onclick="preset('echo','hello-adbcom')">Preset: echo</button>
-          <button class="secondary" onclick="preset('device_info','')">Preset: device_info</button>
+
+        <div class="card" style="flex:1; display:flex; flex-direction:column; min-height:200px">
+          <div class="card-head">
+            <span class="card-title">Response &amp; Activity Inspector</span>
+            <div class="row">
+              <span id="lastRespMeta" class="mono" style="font-size:11.5px; color:var(--muted)">Ready</span>
+              <button class="ghost" onclick="clearStudioLog()">Clear</button>
+            </div>
+          </div>
+          <pre id="lastResponse" class="code-box mono" style="margin-bottom:12px">Select a peer on the left and click Request or Send.</pre>
+          <div class="table-wrap" style="min-height:140px">
+            <table>
+              <thead>
+                <tr><th style="width:82px">Time</th><th style="width:74px">Kind</th><th style="width:150px">Channel</th><th>Summary</th></tr>
+              </thead>
+              <tbody id="studioLogBody"></tbody>
+            </table>
+          </div>
         </div>
       </div>
-      <div id="logs" class="logs"></div>
+
+      <!-- TAB 2: Live Stream (SSE-style real-time feed) -->
+      <div id="tab-stream" class="view">
+        <div class="grid-4">
+          <div class="metric">
+            <div class="metric-label">Total Events</div>
+            <div id="mTotalEvents" class="metric-val mono">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Rate (msgs / sec)</div>
+            <div id="mRate" class="metric-val mono">0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Bandwidth (KB / sec)</div>
+            <div id="mBandwidth" class="metric-val mono">0.0</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Target Device Stream</div>
+            <div class="row" style="margin-top:6px">
+              <button class="green" style="padding:5px 10px" onclick="controlDeviceStream('start')">Start</button>
+              <button class="red" style="padding:5px 10px" onclick="controlDeviceStream('stop')">Stop</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden">
+          <div class="card-head">
+            <div class="row">
+              <span class="card-title">Real-Time Event &amp; HTTP Capture Feed</span>
+              <select id="streamChFilter" onchange="renderStreamTable()">
+                <option value="">All Channels</option>
+                <option value="network">network (HTTP)</option>
+                <option value="log">log</option>
+              </select>
+              <input id="streamSearch" placeholder="Filter URL / text / src..." oninput="renderStreamTable()" />
+            </div>
+            <div class="row">
+              <button id="pauseStreamBtn" class="ghost" onclick="togglePauseStream()">Pause</button>
+              <button class="ghost" onclick="clearStream()">Clear</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:84px">Time</th>
+                  <th style="width:92px">Channel</th>
+                  <th style="width:160px">Source Peer</th>
+                  <th>Payload / Parsed HTTP Capture</th>
+                  <th style="width:78px">Size</th>
+                </tr>
+              </thead>
+              <tbody id="streamTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: Benchmark Lab -->
+      <div id="tab-bench" class="view">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Large Payload Throughput Benchmark (CRC32 Verified)</span>
+            <span id="benchTargetLabel" class="mono" style="font-size:12px; color:var(--muted)">Target: select a peer</span>
+          </div>
+          <div class="row" style="margin-bottom:12px">
+            <span style="font-size:12px; color:var(--muted)">Payload Size:</span>
+            <button class="chip" data-kb="64" onclick="pickBenchSize(64)">64 KB</button>
+            <button class="chip" data-kb="512" onclick="pickBenchSize(512)">512 KB</button>
+            <button class="chip selected" data-kb="1024" onclick="pickBenchSize(1024)">1 MB</button>
+            <button class="chip" data-kb="4096" onclick="pickBenchSize(4096)">4 MB</button>
+            <button class="chip" data-kb="8192" onclick="pickBenchSize(8192)">8 MB</button>
+          </div>
+          <div class="row">
+            <select id="benchMode">
+              <option value="upload">One-Way Upload -> Device (bench_sink + CRC32)</option>
+              <option value="roundtrip">Round-Trip Echo <-> Device (bench_echo + CRC32)</option>
+            </select>
+            <button id="runBenchBtn" onclick="runBenchmark()">Run Benchmark</button>
+            <span id="benchStatus" class="mono" style="font-size:12px; color:var(--muted)"></span>
+          </div>
+        </div>
+
+        <div class="grid-4">
+          <div class="metric">
+            <div class="metric-label">Throughput</div>
+            <div id="bSpeed" class="metric-val mono">-- MB/s</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Elapsed</div>
+            <div id="bElapsed" class="metric-val mono">-- ms</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Transferred</div>
+            <div id="bSize" class="metric-val mono">--</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">CRC32 Integrity</div>
+            <div id="bIntegrity" class="metric-val mono">--</div>
+          </div>
+        </div>
+
+        <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden">
+          <div class="card-head">
+            <span class="card-title">Benchmark History (Compare ADB vs LAN)</span>
+            <button class="ghost" onclick="clearBenchHistory()">Clear</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Peer</th>
+                  <th>Transport</th>
+                  <th>Mode</th>
+                  <th>Size</th>
+                  <th>Elapsed</th>
+                  <th>Throughput</th>
+                  <th>CRC32</th>
+                </tr>
+              </thead>
+              <tbody id="benchHistoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: Incoming RPC Responder -->
+      <div id="tab-rpc" class="view">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Android &rarr; PC Incoming Request Responder</span>
+            <label class="switch">
+              <input id="autoRespondToggle" type="checkbox" checked />
+              <span>Auto-Respond to <code>echo</code>, <code>bench_echo</code>, and <code>bench_sink</code></span>
+            </label>
+          </div>
+          <p style="margin:0; font-size:12.5px; color:var(--muted)">
+            When enabled, Android Demo App can run <code>request()</code> and up to 8 MB round-trip/upload benchmarks directly against this PC console. Other channels appear below for manual reply.
+          </p>
+        </div>
+
+        <div id="pendingRpcContainer"></div>
+
+        <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden">
+          <div class="card-head">
+            <span class="card-title">Handled Incoming RPC Log</span>
+            <button class="ghost" onclick="clearRpcLog()">Clear</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:84px">Time</th>
+                  <th style="width:66px">ReqID</th>
+                  <th style="width:160px">Source Peer</th>
+                  <th style="width:110px">Channel</th>
+                  <th style="width:88px">Size</th>
+                  <th>Resolution</th>
+                </tr>
+              </thead>
+              <tbody id="rpcLogBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 
   <script>
+    // Standard IEEE 802.3 CRC32 table (works on both localhost and LAN HTTP origins without crypto.subtle).
+    const CRC_TABLE = (() => {
+      const t = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c >>> 0;
+      }
+      return t;
+    })();
+
+    function crc32Hex(bytes) {
+      let crc = 0xffffffff;
+      for (let i = 0; i < bytes.length; i++) {
+        crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+      }
+      return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+    }
+
+    // Chunk-safe Uint8Array <-> Base64 helpers for multi-MB buffers.
+    function bytesToBase64(bytes) {
+      const chunkSize = 0x8000;
+      const parts = [];
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+      }
+      return btoa(parts.join(''));
+    }
+
+    function base64ToBytes(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    function formatBytes(n) {
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function hexPreview(bytes, maxLen = 64) {
+      const slice = bytes.subarray(0, maxLen);
+      const hex = Array.from(slice, b => b.toString(16).padStart(2, '0')).join(' ');
+      return bytes.length > maxLen ? `${hex} ... (${bytes.length} bytes total)` : hex;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    }
+
     let ws = null;
     let peers = [];
+    let selectedTarget = '*';
     let callSeq = 1;
+    const pendingCalls = new Map();
+
+    // Live Stream metrics state.
+    let streamItems = [];
+    let streamPaused = false;
+    let totalStreamEvents = 0;
+    let windowEvents = []; // { ts, bytes }
+
+    // Benchmark state.
+    let benchKb = 1024;
+    let benchHistory = [];
+
+    // Incoming RPC state.
+    let pendingIncomingRpcs = new Map();
+    let rpcHandledCount = 0;
+
+    function toggleTheme() {
+      const html = document.documentElement;
+      const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      html.setAttribute('data-theme', next);
+      document.getElementById('themeBtn').textContent = next === 'dark' ? 'Light Mode' : 'Dark Mode';
+    }
+
+    function switchTab(name) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+      document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'tab-' + name));
+    }
 
     function selectTarget(id) {
+      selectedTarget = id;
       document.getElementById('dst').value = id;
       renderPeers();
+      updateBenchTargetLabel();
     }
 
-    function preset(ch, payload) {
-      document.getElementById('ch').value = ch;
-      document.getElementById('payload').value = payload;
-    }
-
-    function clearLogs() {
-      document.getElementById('logs').innerHTML = '';
-    }
-
-    function appendLog(kind, label, text) {
-      const box = document.getElementById('logs');
-      const div = document.createElement('div');
-      div.className = 'log-entry';
-      const ts = new Date().toLocaleTimeString();
-      div.innerHTML = `<span style="color:#64748b">[${ts}]</span> <span class="tag ${kind}">${label}</span>`;
-      div.appendChild(document.createTextNode(text));
-      box.appendChild(div);
-      box.scrollTop = box.scrollHeight;
+    function updateBenchTargetLabel() {
+      const label = document.getElementById('benchTargetLabel');
+      const peer = peers.find(p => p.peer_id === selectedTarget);
+      if (peer) {
+        label.textContent = `Target: ${peer.app_name || peer.package_name} (${peer.active_transport.toUpperCase()})`;
+      } else {
+        label.textContent = 'Target: select a specific peer on the left';
+      }
     }
 
     function renderPeers() {
-      const selected = document.getElementById('dst').value;
       document.getElementById('peerCount').textContent = peers.length;
-      const list = document.getElementById('peerList');
-      list.innerHTML = '';
-      for (const p of peers) {
-        const card = document.createElement('div');
-        card.className = 'peer-card' + (selected === p.peer_id ? ' active' : '');
-        card.onclick = () => selectTarget(p.peer_id);
-        card.innerHTML = `
-          <div class="peer-title">${p.app_name || p.package_name}</div>
-          <div class="peer-meta">${p.peer_id}</div>
-          <div class="peer-meta">serial=${p.serial || '-'} · ${p.model || ''} Android ${p.os_version || ''} · [${(p.transports || []).join(', ')}]</div>
-        `;
-        list.appendChild(card);
+      document.getElementById('broadcastCard').classList.toggle('active', selectedTarget === '*');
+
+      const tree = document.getElementById('peerTree');
+      if (peers.length === 0) {
+        tree.innerHTML = '<div class="empty">No Android apps connected yet.<br/>Plug in USB or connect via LAN WebSocket.</div>';
+        return;
       }
+
+      const groups = new Map();
+      for (const p of peers) {
+        const key = p.serial || p.device_id || 'unknown';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(p);
+      }
+
+      tree.innerHTML = '';
+      for (const [groupKey, list] of groups.entries()) {
+        const first = list[0];
+        const groupEl = document.createElement('div');
+        groupEl.className = 'device-group';
+        const deviceTitle = `${first.model || 'Android'} · Android ${first.os_version || '?'}`;
+        groupEl.innerHTML = `
+          <div class="device-group-label">
+            <span>${escapeHtml(deviceTitle)}</span>
+            <span class="mono">${escapeHtml(groupKey.slice(0, 14))}</span>
+          </div>
+        `;
+        for (const p of list) {
+          const card = document.createElement('div');
+          card.className = 'peer-card' + (selectedTarget === p.peer_id ? ' active' : '');
+          card.onclick = () => selectTarget(p.peer_id);
+          const transportBadges = (p.transports || [p.active_transport]).map(t => {
+            const cls = t === 'adb' ? 'adb' : (t === 'lan' ? 'lan' : 'neutral');
+            const activeStar = t === p.active_transport ? ' *' : '';
+            return `<span class="badge ${cls}">${escapeHtml(t)}${activeStar}</span>`;
+          }).join('');
+          card.innerHTML = `
+            <div class="peer-top">
+              <span class="peer-name">${escapeHtml(p.app_name || p.package_name)}</span>
+              <button class="chip" style="padding:2px 7px; font-size:10px" onclick="event.stopPropagation(); copyText('${escapeHtml(p.peer_id)}')">Copy ID</button>
+            </div>
+            <div class="peer-sub mono">${escapeHtml(p.peer_id)}</div>
+            <div class="badges">${transportBadges}<span class="badge neutral">pid ${p.pid || 0}</span></div>
+          `;
+          groupEl.appendChild(card);
+        }
+        tree.appendChild(groupEl);
+      }
+      updateBenchTargetLabel();
+    }
+
+    function copyText(text) {
+      navigator.clipboard?.writeText(text);
+      document.getElementById('studioHint').textContent = `Copied ${text}`;
+    }
+
+    function applyPreset(kind) {
+      const ch = document.getElementById('ch');
+      const payload = document.getElementById('payload');
+      document.getElementById('encoding').value = 'utf8';
+      if (kind === 'echo') {
+        ch.value = 'echo';
+        payload.value = 'hello from adbcom studio';
+      } else if (kind === 'device_info') {
+        ch.value = 'device_info';
+        payload.value = '';
+      } else if (kind === 'relay_test') {
+        ch.value = 'relay_test';
+        const other = peers.find(p => p.peer_id !== selectedTarget) || peers[0];
+        payload.value = JSON.stringify({ target: other ? other.peer_id : 'OTHER_PEER_ID', text: 'cross-app-ping' }, null, 2);
+      } else if (kind === 'trigger_log') {
+        ch.value = 'trigger_log';
+        payload.value = 'pushed-on-demand-from-studio';
+      } else if (kind === 'toggle_test') {
+        ch.value = 'toggle_test';
+        payload.value = 'ping-dynamic-subscription';
+      }
+    }
+
+    function addStudioLog(kind, channel, summary) {
+      const tbody = document.getElementById('studioLogBody');
+      const tr = document.createElement('tr');
+      const cls = kind === 'ERR' ? 'err' : (kind === 'RESP' ? 'adb' : (kind === 'DATA' ? 'lan' : 'neutral'));
+      tr.innerHTML = `
+        <td class="mono" style="color:var(--muted)">${new Date().toLocaleTimeString()}</td>
+        <td><span class="badge ${cls}">${kind}</span></td>
+        <td class="mono">${escapeHtml(channel)}</td>
+        <td class="mono">${escapeHtml(summary)}</td>
+      `;
+      tbody.prepend(tr);
+      while (tbody.children.length > 80) tbody.removeChild(tbody.lastChild);
+    }
+
+    function clearStudioLog() {
+      document.getElementById('studioLogBody').innerHTML = '';
     }
 
     function sendData() {
@@ -218,19 +856,348 @@
       const payload_encoding = document.getElementById('encoding').value;
       const payload = document.getElementById('payload').value;
       ws.send(JSON.stringify({ action: 'send', dst, ch, payload_encoding, payload }));
-      appendLog('sys', 'SEND', `-> ${dst} [${ch}] ${payload}`);
+      addStudioLog('SEND', ch, `-> ${dst} (${payload_encoding}, ${payload.length} chars)`);
     }
 
-    function sendRequest() {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      const call_id = 'web-' + (callSeq++);
+    function callWsRequest(dst, ch, payload, payload_encoding = 'utf8', timeout_ms = 5000) {
+      return new Promise((resolve, reject) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+          reject(new Error('Control WebSocket is disconnected'));
+          return;
+        }
+        const call_id = 'studio-' + (callSeq++);
+        const startedAt = performance.now();
+        pendingCalls.set(call_id, { resolve, reject, startedAt });
+        ws.send(JSON.stringify({ action: 'request', call_id, dst, ch, payload_encoding, payload, timeout_ms }));
+      });
+    }
+
+    async function sendRequest() {
       const dst = document.getElementById('dst').value.trim();
       const ch = document.getElementById('ch').value.trim();
-      const payload_encoding = document.getElementById('encoding').value;
+      const enc = document.getElementById('encoding').value;
       const payload = document.getElementById('payload').value;
-      const timeout_ms = Number(document.getElementById('timeout').value) || 5000;
-      ws.send(JSON.stringify({ action: 'request', call_id, dst, ch, payload_encoding, payload, timeout_ms }));
-      appendLog('req', 'REQ', `(${call_id}) -> ${dst} [${ch}] ${payload}`);
+      const timeout = Number(document.getElementById('timeout').value) || 5000;
+      document.getElementById('lastRespMeta').textContent = `Calling ${dst} [${ch}]...`;
+      try {
+        const res = await callWsRequest(dst, ch, payload, enc, timeout);
+        const rtt = res.elapsedMs.toFixed(1);
+        let display = res.payload || '';
+        let byteLen = display.length;
+        if (res.payload_encoding === 'base64') {
+          const bytes = base64ToBytes(display);
+          byteLen = bytes.length;
+          display = `Binary (${formatBytes(bytes.length)})\nHex: ${hexPreview(bytes)}\nBase64: ${display.slice(0, 200)}${display.length > 200 ? '...' : ''}`;
+        } else {
+          try { display = JSON.stringify(JSON.parse(display), null, 2); } catch {}
+        }
+        document.getElementById('lastRespMeta').textContent = `OK · ${rtt} ms · ${formatBytes(byteLen)} (${res.payload_encoding})`;
+        document.getElementById('lastResponse').textContent = display;
+        addStudioLog('RESP', ch, `${dst} replied in ${rtt} ms (${formatBytes(byteLen)})`);
+      } catch (err) {
+        document.getElementById('lastRespMeta').textContent = `ERROR · ${err.message}`;
+        document.getElementById('lastResponse').textContent = err.message;
+        addStudioLog('ERR', ch, `${dst}: ${err.message}`);
+      }
+    }
+
+    // --- Live Stream (SSE-style feed) ---
+    function recordStreamEvent(msg) {
+      totalStreamEvents++;
+      const byteSize = msg.payload_encoding === 'base64'
+        ? Math.floor((msg.payload || '').length * 0.75)
+        : new TextEncoder().encode(msg.payload || '').length;
+      const now = Date.now();
+      windowEvents.push({ ts: now, bytes: byteSize });
+
+      streamItems.unshift({
+        time: new Date(msg.ts_ms || now).toLocaleTimeString(),
+        ch: msg.ch,
+        src: msg.src,
+        enc: msg.payload_encoding,
+        payload: msg.payload || '',
+        size: byteSize,
+      });
+      if (streamItems.length > 300) streamItems.pop();
+
+      document.getElementById('mTotalEvents').textContent = totalStreamEvents;
+      document.getElementById('streamBadge').textContent = totalStreamEvents;
+      if (!streamPaused) renderStreamTable();
+    }
+
+    function renderStreamTable() {
+      const chFilter = document.getElementById('streamChFilter').value;
+      const q = document.getElementById('streamSearch').value.trim().toLowerCase();
+      const tbody = document.getElementById('streamTableBody');
+      const filtered = streamItems.filter(item => {
+        if (chFilter && item.ch !== chFilter) return false;
+        if (q && !(item.payload.toLowerCase().includes(q) || item.src.toLowerCase().includes(q) || item.ch.toLowerCase().includes(q))) return false;
+        return true;
+      }).slice(0, 120);
+
+      tbody.innerHTML = filtered.map(item => {
+        let cellHtml = `<span class="mono">${escapeHtml(item.payload.slice(0, 240))}</span>`;
+        if (item.ch === 'network' && item.enc === 'utf8') {
+          try {
+            const obj = JSON.parse(item.payload);
+            const status = Number(obj.status || 200);
+            const sCls = status >= 500 ? 'err' : (status >= 400 ? 'warn' : 'lan');
+            cellHtml = `
+              <span class="method ${escapeHtml(obj.method || 'GET')}">${escapeHtml(obj.method || 'GET')}</span>
+              <span class="badge ${sCls}" style="margin:0 6px">${status}</span>
+              <span class="mono">${escapeHtml(obj.url || '')}</span>
+              <span class="mono" style="color:var(--muted); margin-left:8px">${obj.duration_ms ?? '?'} ms</span>
+            `;
+          } catch {}
+        }
+        return `
+          <tr>
+            <td class="mono" style="color:var(--muted)">${item.time}</td>
+            <td><span class="badge ${item.ch === 'network' ? 'adb' : 'neutral'}">${escapeHtml(item.ch)}</span></td>
+            <td class="mono">${escapeHtml(item.src)}</td>
+            <td>${cellHtml}</td>
+            <td class="mono" style="color:var(--muted)">${formatBytes(item.size)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function togglePauseStream() {
+      streamPaused = !streamPaused;
+      document.getElementById('pauseStreamBtn').textContent = streamPaused ? 'Resume' : 'Pause';
+      if (!streamPaused) renderStreamTable();
+    }
+
+    function clearStream() {
+      streamItems = [];
+      totalStreamEvents = 0;
+      document.getElementById('mTotalEvents').textContent = '0';
+      document.getElementById('streamBadge').textContent = '0';
+      renderStreamTable();
+    }
+
+    async function controlDeviceStream(action) {
+      const peer = peers.find(p => p.peer_id === selectedTarget) || peers[0];
+      if (!peer) {
+        alert('Connect an Android app first.');
+        return;
+      }
+      try {
+        await callWsRequest(peer.peer_id, 'stream_ctl', action, 'utf8', 4000);
+        addStudioLog('RESP', 'stream_ctl', `${peer.peer_id}: stream ${action}ed`);
+      } catch (err) {
+        addStudioLog('ERR', 'stream_ctl', err.message);
+      }
+    }
+
+    setInterval(() => {
+      const cutoff = Date.now() - 2000;
+      windowEvents = windowEvents.filter(e => e.ts >= cutoff);
+      const rate = (windowEvents.length / 2).toFixed(1);
+      const kb = (windowEvents.reduce((acc, e) => acc + e.bytes, 0) / 2 / 1024).toFixed(1);
+      document.getElementById('mRate').textContent = rate;
+      document.getElementById('mBandwidth').textContent = kb;
+    }, 500);
+
+    // --- Benchmark Lab ---
+    function pickBenchSize(kb) {
+      benchKb = kb;
+      document.querySelectorAll('#tab-bench .chip[data-kb]').forEach(b => {
+        b.classList.toggle('selected', Number(b.dataset.kb) === kb);
+      });
+    }
+
+    async function runBenchmark() {
+      const peer = peers.find(p => p.peer_id === selectedTarget);
+      if (!peer) {
+        alert('Select a specific Android peer on the left sidebar before running a benchmark.');
+        return;
+      }
+      const mode = document.getElementById('benchMode').value;
+      const btn = document.getElementById('runBenchBtn');
+      const status = document.getElementById('benchStatus');
+      btn.disabled = true;
+      status.textContent = `Generating ${formatBytes(benchKb * 1024)} random payload...`;
+
+      try {
+        const sizeBytes = benchKb * 1024;
+        const raw = new Uint8Array(sizeBytes);
+        for (let i = 0; i < sizeBytes; i++) raw[i] = (i * 31 + 17) & 0xff;
+        const expectedCrc = crc32Hex(raw);
+        const b64 = bytesToBase64(raw);
+
+        status.textContent = `Transferring ${formatBytes(sizeBytes)} (${mode})...`;
+        const ch = mode === 'upload' ? 'bench_sink' : 'bench_echo';
+        const res = await callWsRequest(peer.peer_id, ch, b64, 'base64', 30000);
+
+        let verified = false;
+        let totalTransferred = sizeBytes;
+        if (mode === 'upload') {
+          const info = JSON.parse(res.payload || '{}');
+          verified = info.bytes === sizeBytes && info.crc32 === expectedCrc;
+        } else {
+          const echoed = res.payload_encoding === 'base64'
+            ? base64ToBytes(res.payload || '')
+            : new TextEncoder().encode(res.payload || '');
+          verified = echoed.length === sizeBytes && crc32Hex(echoed) === expectedCrc;
+          totalTransferred = sizeBytes * 2;
+        }
+
+        const sec = Math.max(res.elapsedMs / 1000, 0.001);
+        const mbps = (totalTransferred / (1024 * 1024)) / sec;
+
+        document.getElementById('bSpeed').textContent = `${mbps.toFixed(2)} MB/s`;
+        document.getElementById('bElapsed').textContent = `${res.elapsedMs.toFixed(1)} ms`;
+        document.getElementById('bSize').textContent = formatBytes(totalTransferred);
+        document.getElementById('bIntegrity').textContent = verified ? `MATCH (${expectedCrc})` : 'MISMATCH';
+        document.getElementById('bIntegrity').style.color = verified ? 'var(--green)' : 'var(--red)';
+        status.textContent = verified ? 'Completed cleanly' : 'Checksum mismatch!';
+
+        benchHistory.unshift({
+          time: new Date().toLocaleTimeString(),
+          peer: peer.app_name || peer.peer_id,
+          transport: peer.active_transport,
+          mode,
+          size: formatBytes(sizeBytes),
+          elapsed: `${res.elapsedMs.toFixed(1)} ms`,
+          speed: `${mbps.toFixed(2)} MB/s`,
+          verified,
+        });
+        renderBenchHistory();
+      } catch (err) {
+        status.textContent = `Failed: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function renderBenchHistory() {
+      const tbody = document.getElementById('benchHistoryBody');
+      tbody.innerHTML = benchHistory.map(r => `
+        <tr>
+          <td class="mono" style="color:var(--muted)">${r.time}</td>
+          <td>${escapeHtml(r.peer)}</td>
+          <td><span class="badge ${r.transport === 'adb' ? 'adb' : 'lan'}">${escapeHtml(r.transport)}</span></td>
+          <td class="mono">${r.mode}</td>
+          <td class="mono">${r.size}</td>
+          <td class="mono">${r.elapsed}</td>
+          <td class="mono" style="font-weight:700">${r.speed}</td>
+          <td><span class="badge ${r.verified ? 'lan' : 'err'}">${r.verified ? 'MATCH' : 'FAIL'}</span></td>
+        </tr>
+      `).join('');
+    }
+
+    function clearBenchHistory() {
+      benchHistory = [];
+      renderBenchHistory();
+    }
+
+    // --- Incoming Android -> PC RPC Responder ---
+    function handleIncomingAndroidRequest(msg) {
+      const auto = document.getElementById('autoRespondToggle').checked;
+      const enc = msg.payload_encoding || 'utf8';
+      const rawBytes = enc === 'base64'
+        ? base64ToBytes(msg.payload || '')
+        : new TextEncoder().encode(msg.payload || '');
+
+      if (auto && (msg.ch === 'echo' || msg.ch === 'bench_echo' || msg.ch === 'bench_sink')) {
+        if (msg.ch === 'bench_sink') {
+          const reply = JSON.stringify({ bytes: rawBytes.length, crc32: crc32Hex(rawBytes) });
+          ws.send(JSON.stringify({
+            action: 'respond', req_id: msg.req_id, dst: msg.src, ch: msg.ch,
+            ok: true, payload_encoding: 'utf8', payload: reply,
+          }));
+          recordRpcLog(msg.req_id, msg.src, msg.ch, rawBytes.length, `Auto-CRC32 (${reply})`);
+        } else {
+          const outPayload = msg.ch === 'echo' && enc === 'utf8' ? `pc-echo:${msg.payload}` : (msg.payload || '');
+          ws.send(JSON.stringify({
+            action: 'respond', req_id: msg.req_id, dst: msg.src, ch: msg.ch,
+            ok: true, payload_encoding: enc, payload: outPayload,
+          }));
+          recordRpcLog(msg.req_id, msg.src, msg.ch, rawBytes.length, `Auto-Echoed (${enc})`);
+        }
+        return;
+      }
+
+      const key = `${msg.src}#${msg.req_id}`;
+      pendingIncomingRpcs.set(key, { ...msg, byteLen: rawBytes.length });
+      renderPendingRpcs();
+    }
+
+    function renderPendingRpcs() {
+      const box = document.getElementById('pendingRpcContainer');
+      if (pendingIncomingRpcs.size === 0) {
+        box.innerHTML = '';
+        return;
+      }
+      box.innerHTML = Array.from(pendingIncomingRpcs.entries()).map(([key, r]) => `
+        <div class="card" style="border-color:var(--amber); margin-bottom:10px">
+          <div class="card-head">
+            <span class="card-title">Pending REQ #${r.req_id} from <span class="mono">${escapeHtml(r.src)}</span> [${escapeHtml(r.ch)}]</span>
+            <span class="badge warn">${formatBytes(r.byteLen)}</span>
+          </div>
+          <pre class="code-box mono" style="margin-bottom:10px">${escapeHtml((r.payload || '').slice(0, 400))}</pre>
+          <div class="row">
+            <input id="reply-${escapeHtml(key)}" class="grow mono" value="ok-from-pc" />
+            <button class="green" onclick="manualReply('${escapeHtml(key)}', true)">Reply OK</button>
+            <button class="red" onclick="manualReply('${escapeHtml(key)}', false)">Reply Error</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function manualReply(key, ok) {
+      const r = pendingIncomingRpcs.get(key);
+      if (!r || !ws || ws.readyState !== WebSocket.OPEN) return;
+      const val = document.getElementById('reply-' + key)?.value || '';
+      ws.send(JSON.stringify({
+        action: 'respond',
+        req_id: r.req_id,
+        dst: r.src,
+        ch: r.ch,
+        ok,
+        payload_encoding: 'utf8',
+        payload: ok ? val : '',
+        err_code: ok ? undefined : 'HANDLER_ERROR',
+        err_msg: ok ? undefined : (val || 'Rejected manually'),
+      }));
+      pendingIncomingRpcs.delete(key);
+      renderPendingRpcs();
+      recordRpcLog(r.req_id, r.src, r.ch, r.byteLen, ok ? `Manual OK: ${val}` : `Manual ERR: ${val}`);
+    }
+
+    function recordRpcLog(reqId, src, ch, size, resolution) {
+      rpcHandledCount++;
+      document.getElementById('rpcBadge').textContent = rpcHandledCount;
+      const tbody = document.getElementById('rpcLogBody');
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td class="mono" style="color:var(--muted)">${new Date().toLocaleTimeString()}</td>
+        <td class="mono">#${reqId}</td>
+        <td class="mono">${escapeHtml(src)}</td>
+        <td><span class="badge adb">${escapeHtml(ch)}</span></td>
+        <td class="mono">${formatBytes(size)}</td>
+        <td class="mono">${escapeHtml(resolution)}</td>
+      `;
+      tbody.prepend(tr);
+      while (tbody.children.length > 100) tbody.removeChild(tbody.lastChild);
+    }
+
+    function clearRpcLog() {
+      rpcHandledCount = 0;
+      document.getElementById('rpcBadge').textContent = '0';
+      document.getElementById('rpcLogBody').innerHTML = '';
+    }
+
+    async function refreshHealth() {
+      try {
+        const h = await (await fetch('/api/v1/health')).json();
+        const upSec = Math.floor((h.uptime_ms || 0) / 1000);
+        document.getElementById('healthMeta').textContent =
+          `v${h.version} · up ${upSec}s · ADB:${h.transports?.adb?.enabled ? 'on' : 'off'} · LAN:${h.transports?.lan_ws?.enabled ? 'on' : 'off'}`;
+      } catch {
+        document.getElementById('healthMeta').textContent = 'daemon unreachable';
+      }
     }
 
     function connect() {
@@ -239,14 +1206,16 @@
       const badge = document.getElementById('wsStatus');
 
       ws.onopen = () => {
-        badge.textContent = 'WS Connected';
-        badge.className = 'pill ok';
-        appendLog('sys', 'SYS', 'Connected to /api/v1/control');
+        badge.className = 'status-pill ok';
+        badge.innerHTML = '<span class="dot"></span>Connected';
+        refreshHealth();
       };
 
       ws.onclose = () => {
-        badge.textContent = 'WS Reconnecting...';
-        badge.className = 'pill err';
+        badge.className = 'status-pill err';
+        badge.innerHTML = '<span class="dot"></span>Reconnecting...';
+        for (const [, p] of pendingCalls) p.reject(new Error('Control WebSocket closed'));
+        pendingCalls.clear();
         setTimeout(connect, 1500);
       };
 
@@ -255,43 +1224,57 @@
         switch (msg.event) {
           case 'peer_list':
             peers = msg.peers || [];
-            renderPeers();
+            if (selectedTarget === '*' && peers.length > 0) selectTarget(peers[0].peer_id);
+            else renderPeers();
             break;
           case 'peer_online':
             peers = peers.filter(p => p.peer_id !== msg.peer.peer_id).concat([msg.peer]);
-            renderPeers();
-            appendLog('sys', 'ONLINE', `${msg.peer.peer_id} (${msg.peer.active_transport})`);
+            if (selectedTarget === '*') selectTarget(msg.peer.peer_id);
+            else renderPeers();
+            addStudioLog('ONLINE', msg.peer.active_transport, `${msg.peer.app_name || msg.peer.peer_id} (${msg.peer.peer_id})`);
             break;
           case 'peer_updated':
             peers = peers.map(p => p.peer_id === msg.peer.peer_id ? msg.peer : p);
             renderPeers();
-            appendLog('sys', 'UPDATE', `${msg.peer.peer_id} active=${msg.peer.active_transport}`);
+            addStudioLog('UPDATE', msg.peer.active_transport, `${msg.peer.peer_id} links=[${(msg.peer.transports || []).join(', ')}]`);
             break;
           case 'peer_offline':
             peers = peers.filter(p => p.peer_id !== msg.peer_id);
+            if (selectedTarget === msg.peer_id) selectedTarget = peers[0]?.peer_id || '*';
+            document.getElementById('dst').value = selectedTarget;
             renderPeers();
-            appendLog('sys', 'OFFLINE', msg.peer_id);
+            addStudioLog('OFFLINE', '-', msg.peer_id);
             break;
           case 'message':
-            appendLog('msg', 'DATA', `from=${msg.src} [${msg.ch}] (${msg.payload_encoding}) ${msg.payload}`);
-            break;
-          case 'request':
-            appendLog('req', 'IN-REQ', `req_id=${msg.req_id} from=${msg.src} [${msg.ch}] ${msg.payload}`);
-            break;
-          case 'request_result':
-            if (msg.ok) {
-              appendLog('resp', 'RESP', `(${msg.call_id}) (${msg.payload_encoding}) ${msg.payload}`);
-            } else {
-              appendLog('err', 'ERR', `(${msg.call_id}) ${msg.err_code}: ${msg.err_msg}`);
+            recordStreamEvent(msg);
+            if (msg.ch !== 'network') {
+              addStudioLog('DATA', msg.ch, `from=${msg.src}: ${(msg.payload || '').slice(0, 120)}`);
             }
             break;
+          case 'request':
+            handleIncomingAndroidRequest(msg);
+            break;
+          case 'request_result': {
+            const p = pendingCalls.get(msg.call_id);
+            if (!p) break;
+            pendingCalls.delete(msg.call_id);
+            const elapsedMs = performance.now() - p.startedAt;
+            if (msg.ok) {
+              p.resolve({ ...msg, elapsedMs });
+            } else {
+              p.reject(new Error(`[${msg.err_code}] ${msg.err_msg}`));
+            }
+            break;
+          }
           case 'error':
-            appendLog('err', 'ERR', `${msg.err_code}: ${msg.err_msg}`);
+            addStudioLog('ERR', '-', `[${msg.err_code}] ${msg.err_msg}`);
             break;
         }
       };
     }
 
+    refreshHealth();
+    setInterval(refreshHealth, 5000);
     connect();
   </script>
 </body>
