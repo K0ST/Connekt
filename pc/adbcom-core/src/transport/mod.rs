@@ -1,0 +1,64 @@
+pub mod adb;
+pub mod tcp;
+
+use crate::error::Result;
+use crate::protocol::{Frame, TransportKind};
+use async_trait::async_trait;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+pub use adb::{AdbClient, AdbConfig, AdbDevice, AdbTransport};
+pub use tcp::{into_tcp_frame_connection, TcpFrameReader, TcpFrameWriter};
+
+/// Metadata attached by a `Transport` to every newly accepted connection.
+#[derive(Debug, Clone)]
+pub struct ConnectionMeta {
+    pub transport: TransportKind,
+    /// Known physical USB serial when the connection arrived through an ADB reverse bridge.
+    pub serial: Option<String>,
+    /// Optional human-readable remote endpoint address for diagnostics.
+    pub remote_addr: Option<String>,
+}
+
+/// Async reader half of a transport-agnostic frame connection.
+#[async_trait]
+pub trait FrameReader: Send + 'static {
+    /// Reads the next complete frame. Returns `Ok(None)` on clean EOF.
+    async fn read_frame(&mut self) -> Result<Option<Frame>>;
+}
+
+/// Async writer half of a transport-agnostic frame connection.
+#[async_trait]
+pub trait FrameWriter: Send + 'static {
+    /// Writes a complete frame and flushes the underlying channel.
+    async fn write_frame(&mut self, frame: &Frame) -> Result<()>;
+
+    /// Gracefully shuts down the writer half.
+    async fn close(&mut self) -> Result<()>;
+}
+
+/// A newly accepted full-duplex connection handed off from a `Transport` to `AdbcomHub`.
+pub struct InboundConnection {
+    pub meta: ConnectionMeta,
+    pub reader: Box<dyn FrameReader>,
+    pub writer: Box<dyn FrameWriter>,
+    /// Optional cancellation token triggered by the transport when the physical medium disappears
+    /// (for example, when a USB device is unplugged from ADB).
+    pub disconnect: CancellationToken,
+}
+
+/// Pluggable transport backend interface (e.g., ADB, LAN WebSocket, Relay WSS, Bluetooth).
+///
+/// Third-party crates can implement this trait and register it via `AdbcomHubBuilder::with_transport`.
+#[async_trait]
+pub trait Transport: Send + Sync + 'static {
+    /// Human-readable transport name for logging and diagnostics.
+    fn name(&self) -> &str;
+
+    /// Runs the transport discovery/listener loop until `shutdown` is cancelled.
+    async fn run(
+        self: Box<Self>,
+        inbound_tx: mpsc::Sender<InboundConnection>,
+        shutdown: CancellationToken,
+    ) -> Result<()>;
+}

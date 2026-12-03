@@ -1,0 +1,132 @@
+use crate::error::ErrorCode;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Reserved routing address for the PC Hub itself.
+pub const PEER_PC: &str = "pc";
+/// Reserved routing address for broadcasting `DATA` frames to all online peers.
+pub const PEER_BROADCAST: &str = "*";
+
+/// Underlying physical/network transport kind.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TransportKind {
+    Adb,
+    Lan,
+    Relay,
+    Custom(String),
+}
+
+impl TransportKind {
+    /// Link priority for automatic multi-link selection (`adb > lan > custom > relay`).
+    pub fn priority(&self) -> u8 {
+        match self {
+            Self::Adb => 100,
+            Self::Lan => 50,
+            Self::Custom(_) => 25,
+            Self::Relay => 10,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Adb => "adb",
+            Self::Lan => "lan",
+            Self::Relay => "relay",
+            Self::Custom(name) => name.as_str(),
+        }
+    }
+}
+
+impl Serialize for TransportKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for TransportKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(match s.as_str() {
+            "adb" => Self::Adb,
+            "lan" => Self::Lan,
+            "relay" => Self::Relay,
+            _ => Self::Custom(s),
+        })
+    }
+}
+
+/// JSON header for `HELLO` (Client -> PC).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloHeader {
+    pub peer_id: String,
+    pub device_id: String,
+    pub package_name: String,
+    #[serde(default)]
+    pub app_name: String,
+    #[serde(default)]
+    pub process_name: String,
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default = "default_platform")]
+    pub platform: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub manufacturer: String,
+    #[serde(default)]
+    pub os_version: String,
+    pub transport: TransportKind,
+    #[serde(default)]
+    pub sdk_version: String,
+}
+
+fn default_platform() -> String {
+    "android".to_string()
+}
+
+/// JSON header for `HELLO_ACK` (PC -> Client).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloAckHeader {
+    pub hub_id: String,
+    pub hub_version: String,
+    pub accepted_peer_id: String,
+    pub heartbeat_interval_ms: u64,
+}
+
+/// Public snapshot describing an online peer (an Android App instance).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerInfo {
+    pub peer_id: String,
+    pub device_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial: Option<String>,
+    pub package_name: String,
+    pub app_name: String,
+    pub process_name: String,
+    pub pid: u32,
+    pub platform: String,
+    pub model: String,
+    pub manufacturer: String,
+    pub os_version: String,
+    pub sdk_version: String,
+    pub transports: Vec<TransportKind>,
+    pub active_transport: TransportKind,
+    pub connected_at_ms: u64,
+}
+
+/// JSON header for `PEER_LIST` (PC -> Client).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerListHeader {
+    pub peers: Vec<PeerInfo>,
+}
+
+/// JSON header for `DATA`, `REQ`, and `RESP` frames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteHeader {
+    pub src: String,
+    pub dst: String,
+    pub ch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err_code: Option<ErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub err_msg: Option<String>,
+}
