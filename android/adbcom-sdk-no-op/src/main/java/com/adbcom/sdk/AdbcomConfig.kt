@@ -7,4 +7,6 @@ data class AdbcomConfig(
     val maxReconnectDelayMs: Long = 5_000L,
     val handshakeTimeoutMs: Long = 5_000L,
     val defaultRequestTimeoutMs: Long = 5_000L,
+    val readTimeoutMs: Int = 35_000,
+    val logger: AdbcomLogger = AndroidAdbcomLogger,
 )

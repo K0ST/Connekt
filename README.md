@@ -51,7 +51,7 @@ adbcom/
 - [x] **Phase 0**：协议定稿、Control API 规范与 Monorepo 脚手架
 - [x] **Phase 1**：Rust 核心库 (`adbcom-core`) + 协议单测 + ADB 链路打通
 - [x] **Phase 2**：Android SDK (`adbcom-sdk` / `no-op`) + 多 App Demo 端到端联调
-- [ ] **Phase 3**：PC Sidecar Daemon + 本地 Control API + 内置极简 Web 调试台
+- [x] **Phase 3**：PC Sidecar Daemon + 本地 Control API + 内置极简 Web 调试台
 - [ ] **Phase 4**：局域网 WebSocket 链路 + 多链路自动合并与断线无感切换
 
 ## License

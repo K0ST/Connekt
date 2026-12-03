@@ -1,6 +1,5 @@
 package com.adbcom.sdk.internal
 
-import android.util.Log
 import com.adbcom.sdk.AdbcomConfig
 import com.adbcom.sdk.AdbcomException
 import com.adbcom.sdk.ErrorCode
@@ -97,12 +96,24 @@ internal class SessionManager(
         messageListeners.computeIfAbsent(channel) { CopyOnWriteArrayList() }.add(listener)
     }
 
+    fun removeMessageListener(channel: String, listener: (IncomingMessage) -> Unit) {
+        messageListeners[channel]?.remove(listener)
+    }
+
     fun onAnyMessage(listener: (IncomingMessage) -> Unit) {
         globalMessageListeners.add(listener)
     }
 
+    fun removeAnyMessageListener(listener: (IncomingMessage) -> Unit) {
+        globalMessageListeners.remove(listener)
+    }
+
     fun onRequest(channel: String, handler: suspend (IncomingRequest) -> ByteArray) {
         requestHandlers[channel] = handler
+    }
+
+    fun removeRequestHandler(channel: String): Boolean {
+        return requestHandlers.remove(channel) != null
     }
 
     suspend fun send(dst: String, channel: String, payload: ByteArray) {
@@ -190,7 +201,10 @@ internal class SessionManager(
                 val old = activeConnections.put(transport.kind, conn)
                 old?.close()
                 refreshConnectionState()
-                Log.i(tag, "Connected via ${transport.kind.wireName} as ${ack.acceptedPeerId}")
+                config.logger.info(
+                    tag,
+                    "Connected via ${transport.kind.wireName} as ${ack.acceptedPeerId}",
+                )
 
                 val activeConn = conn
                 pingJob = scope?.launch {
@@ -212,7 +226,10 @@ internal class SessionManager(
                 }
             } catch (e: Exception) {
                 if (running.get()) {
-                    Log.d(tag, "Transport ${transport.kind.wireName} disconnected: ${e.message}")
+                    config.logger.debug(
+                        tag,
+                        "Transport ${transport.kind.wireName} disconnected: ${e.message}",
+                    )
                 }
             } finally {
                 pingJob?.cancel()
@@ -223,6 +240,7 @@ internal class SessionManager(
                 refreshConnectionState()
                 if (activeConnections.isEmpty()) {
                     _peers.value = emptyList()
+                    failAllPending("Disconnected from PC Hub")
                 }
             }
 
@@ -273,7 +291,7 @@ internal class SessionManager(
                 runCatching {
                     _peers.value = PeerListCodec.parsePeers(frame.headerAsString())
                 }.onFailure {
-                    Log.w(tag, "Failed to parse PEER_LIST: ${it.message}")
+                    config.logger.warn(tag, "Failed to parse PEER_LIST: ${it.message}", it)
                 }
             }
             FrameType.DATA -> {
@@ -383,5 +401,14 @@ internal class SessionManager(
             flags = ProtocolConstants.FLAG_IS_ERROR,
         )
         runCatching { conn.writeFrame(frame) }
+    }
+
+    private fun failAllPending(reason: String) {
+        val snapshot = pendingRequests.keys.toList()
+        for (reqId in snapshot) {
+            pendingRequests.remove(reqId)?.completeExceptionally(
+                AdbcomException(ErrorCode.PEER_OFFLINE, reason),
+            )
+        }
     }
 }

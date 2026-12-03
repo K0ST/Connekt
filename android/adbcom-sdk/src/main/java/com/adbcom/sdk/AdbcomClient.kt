@@ -40,13 +40,25 @@ class AdbcomClient private constructor(
     fun onMessage(channel: String, listener: (IncomingMessage) -> Unit) =
         session.onMessage(channel, listener)
 
+    /** Unregisters a previously registered message callback for [channel]. */
+    fun removeMessageListener(channel: String, listener: (IncomingMessage) -> Unit) =
+        session.removeMessageListener(channel, listener)
+
     /** Registers a callback for all incoming `DATA` messages regardless of channel. */
     fun onAnyMessage(listener: (IncomingMessage) -> Unit) =
         session.onAnyMessage(listener)
 
+    /** Unregisters a previously registered global message callback. */
+    fun removeAnyMessageListener(listener: (IncomingMessage) -> Unit) =
+        session.removeAnyMessageListener(listener)
+
     /** Registers a suspend handler for `REQ` commands arriving on [channel]. */
     fun onRequest(channel: String, handler: suspend (IncomingRequest) -> ByteArray) =
         session.onRequest(channel, handler)
+
+    /** Unregisters the request handler for [channel], returning `true` if one existed. */
+    fun removeRequestHandler(channel: String): Boolean =
+        session.removeRequestHandler(channel)
 
     /** Sends a unidirectional `DATA` frame to [dst] (`"pc"`, another `peerId`, or `"*"`). */
     suspend fun send(dst: String, channel: String, payload: ByteArray) =
@@ -107,7 +119,12 @@ class AdbcomClient private constructor(
             val identity = IdentityStore.load(context, config.appName)
             val transports = buildList {
                 if (config.enableAdb) {
-                    add(AdbTransportClient(port = config.adbReversePort))
+                    add(
+                        AdbTransportClient(
+                            port = config.adbReversePort,
+                            readTimeoutMs = config.readTimeoutMs,
+                        ),
+                    )
                 }
                 addAll(extraTransports)
             }

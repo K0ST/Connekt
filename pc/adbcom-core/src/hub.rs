@@ -11,7 +11,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -83,20 +83,28 @@ pub type BoxRequestFuture =
     Pin<Box<dyn Future<Output = std::result::Result<Bytes, (ErrorCode, String)>> + Send + 'static>>;
 pub type RequestHandler = Arc<dyn Fn(IncomingRequest) -> BoxRequestFuture + Send + Sync + 'static>;
 
+struct PcPending {
+    dst_peer_id: String,
+    tx: oneshot::Sender<Result<Bytes>>,
+}
+
 struct ForwardPending {
     orig_src: String,
+    dst_peer_id: String,
     orig_req_id: u32,
     channel: String,
 }
 
 struct HubInner {
     config: HubConfig,
+    started_at: Instant,
+    transport_names: Vec<String>,
     registry: RwLock<PeerRegistry>,
     events_tx: broadcast::Sender<HubEvent>,
     message_handlers: RwLock<HashMap<String, Vec<MessageHandler>>>,
     request_handlers: RwLock<HashMap<String, RequestHandler>>,
     fallback_request_handler: RwLock<Option<RequestHandler>>,
-    pc_pending: Mutex<HashMap<u32, oneshot::Sender<Result<Bytes>>>>,
+    pc_pending: Mutex<HashMap<u32, PcPending>>,
     forward_pending: Mutex<HashMap<u32, ForwardPending>>,
     next_req_id: AtomicU32,
     next_link_id: AtomicU64,
@@ -173,6 +181,44 @@ impl HubInner {
             let _ = self.send_frame_to_peer(dst_peer_id, frame).await;
         }
     }
+
+    /// Fails all in-flight PC and forwarded requests targeting a peer that just went offline.
+    async fn fail_pending_for_peer(&self, offline_peer_id: &str) {
+        let pc_failed: Vec<PcPending> = {
+            let mut map = self.pc_pending.lock().await;
+            let keys: Vec<u32> = map
+                .iter()
+                .filter(|(_, p)| p.dst_peer_id == offline_peer_id)
+                .map(|(k, _)| *k)
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        for pending in pc_failed {
+            let _ = pending
+                .tx
+                .send(Err(AdbcomError::PeerOffline(offline_peer_id.to_string())));
+        }
+
+        let fwd_failed: Vec<ForwardPending> = {
+            let mut map = self.forward_pending.lock().await;
+            let keys: Vec<u32> = map
+                .iter()
+                .filter(|(_, p)| p.dst_peer_id == offline_peer_id)
+                .map(|(k, _)| *k)
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        for pending in fwd_failed {
+            self.send_error_resp(
+                &pending.orig_src,
+                pending.orig_req_id,
+                &pending.channel,
+                ErrorCode::PeerOffline,
+                format!("target peer '{offline_peer_id}' went offline"),
+            )
+            .await;
+        }
+    }
 }
 
 /// Builder for configuring and starting an [`AdbcomHub`].
@@ -215,9 +261,13 @@ impl AdbcomHubBuilder {
     pub async fn start(self) -> Result<AdbcomHub> {
         let (events_tx, _) = broadcast::channel(self.config.event_channel_capacity);
         let shutdown = CancellationToken::new();
+        let transport_names: Vec<String> =
+            self.transports.iter().map(|t| t.name().to_string()).collect();
 
         let inner = Arc::new(HubInner {
             config: self.config,
+            started_at: Instant::now(),
+            transport_names,
             registry: RwLock::new(PeerRegistry::new()),
             events_tx,
             message_handlers: RwLock::new(HashMap::new()),
@@ -294,6 +344,37 @@ impl AdbcomHub {
         self.inner.registry.read().await.list_peers()
     }
 
+    /// Returns metadata for a single online peer, if present.
+    pub async fn get_peer(&self, peer_id: &str) -> Option<PeerInfo> {
+        self.inner
+            .registry
+            .read()
+            .await
+            .list_peers()
+            .into_iter()
+            .find(|p| p.peer_id == peer_id)
+    }
+
+    /// Returns the number of currently online peers.
+    pub async fn peer_count(&self) -> usize {
+        self.inner.registry.read().await.peer_count()
+    }
+
+    /// Returns the hub uptime in milliseconds since [`AdbcomHubBuilder::start`].
+    pub fn uptime_ms(&self) -> u64 {
+        self.inner.started_at.elapsed().as_millis() as u64
+    }
+
+    /// Returns the names of transports registered on this hub.
+    pub fn transport_names(&self) -> &[String] {
+        &self.inner.transport_names
+    }
+
+    /// Returns `true` if [`AdbcomHub::shutdown`] has been triggered.
+    pub fn is_shutdown(&self) -> bool {
+        self.inner.shutdown.is_cancelled()
+    }
+
     /// Subscribes to real-time [`HubEvent`] notifications.
     pub fn subscribe_events(&self) -> broadcast::Receiver<HubEvent> {
         self.inner.events_tx.subscribe()
@@ -310,6 +391,11 @@ impl AdbcomHub {
             .push(Arc::new(handler));
     }
 
+    /// Removes all message handlers registered for `channel`.
+    pub async fn clear_message_handlers(&self, channel: &str) {
+        self.inner.message_handlers.write().await.remove(channel);
+    }
+
     /// Registers an async handler for `REQ` frames addressed to `"pc"` on `channel`.
     pub async fn on_request<F, Fut>(&self, channel: impl Into<String>, handler: F)
     where
@@ -319,6 +405,16 @@ impl AdbcomHub {
         let wrapped: RequestHandler = Arc::new(move |req| Box::pin(handler(req)));
         let mut map = self.inner.request_handlers.write().await;
         map.insert(channel.into(), wrapped);
+    }
+
+    /// Removes the request handler registered for `channel`, returning `true` if one existed.
+    pub async fn remove_request_handler(&self, channel: &str) -> bool {
+        self.inner
+            .request_handlers
+            .write()
+            .await
+            .remove(channel)
+            .is_some()
     }
 
     /// Registers a fallback async handler invoked when no channel-specific `on_request` handler exists.
@@ -390,7 +486,13 @@ impl AdbcomHub {
         let frame = Frame::with_json_header(FrameType::Req, &header, payload)?.with_req_id(req_id);
 
         let (tx, rx) = oneshot::channel();
-        self.inner.pc_pending.lock().await.insert(req_id, tx);
+        self.inner.pc_pending.lock().await.insert(
+            req_id,
+            PcPending {
+                dst_peer_id: dst.to_string(),
+                tx,
+            },
+        );
 
         if let Err(err) = self.inner.send_frame_to_peer(dst, frame).await {
             self.inner.pc_pending.lock().await.remove(&req_id);
@@ -623,6 +725,7 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
         }
         UnregisterOutcome::Offline { peer_id } => {
             info!(peer_id = %peer_id, "peer offline");
+            inner.fail_pending_for_peer(&peer_id).await;
             let _ = inner.events_tx.send(HubEvent::PeerOffline { peer_id });
             inner.broadcast_peer_list().await;
         }
@@ -703,6 +806,19 @@ async fn handle_inbound_frame(
             };
             route.src = src_peer_id.to_string();
             let orig_req_id = frame.req_id;
+
+            if orig_req_id == 0 {
+                inner
+                    .send_error_resp(
+                        src_peer_id,
+                        0,
+                        &route.ch,
+                        ErrorCode::InvalidRequest,
+                        "REQ frame must use a non-zero req_id",
+                    )
+                    .await;
+                return;
+            }
 
             if route.dst == PEER_BROADCAST {
                 inner
@@ -797,6 +913,7 @@ async fn handle_inbound_frame(
                     hub_req_id,
                     ForwardPending {
                         orig_src: src_peer_id.to_string(),
+                        dst_peer_id: route.dst.clone(),
                         orig_req_id,
                         channel: route.ch.clone(),
                     },
@@ -848,7 +965,7 @@ async fn handle_inbound_frame(
             };
 
             // 1. Check if this RESP belongs to a PC-initiated `hub.request(...)`.
-            if let Some(waiter) = inner.pc_pending.lock().await.remove(&req_id) {
+            if let Some(pending) = inner.pc_pending.lock().await.remove(&req_id) {
                 let res = if frame.is_error() {
                     Err(AdbcomError::Remote {
                         code: route.err_code.unwrap_or(ErrorCode::InternalError),
@@ -857,7 +974,7 @@ async fn handle_inbound_frame(
                 } else {
                     Ok(frame.payload)
                 };
-                let _ = waiter.send(res);
+                let _ = pending.tx.send(res);
                 return;
             }
 

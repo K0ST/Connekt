@@ -16,4 +16,8 @@ data class AdbcomConfig(
     val handshakeTimeoutMs: Long = 5_000L,
     /** Default request timeout in milliseconds. */
     val defaultRequestTimeoutMs: Long = 5_000L,
+    /** Socket read timeout in milliseconds to detect half-open connections. */
+    val readTimeoutMs: Int = 35_000,
+    /** Pluggable logger for SDK diagnostics. */
+    val logger: AdbcomLogger = AndroidAdbcomLogger,
 )

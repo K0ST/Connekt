@@ -11,17 +11,21 @@ import java.net.Socket
 
 /**
  * Default ADB transport client connecting to the local `adb reverse` loopback TCP endpoint
- * (`127.0.0.1:<deviceReversePort>`). Works on all non-rooted Android 5–15 devices.
+ * (`127.0.0.1:<deviceReversePort>`). Works on all non-rooted Android 5-15 devices.
  */
 class AdbTransportClient(
     private val port: Int = 19527,
     private val connectTimeoutMs: Int = 3_000,
+    private val readTimeoutMs: Int = 35_000,
 ) : TransportClient {
     override val kind: TransportKind = TransportKind.ADB
 
     override suspend fun connect(): FrameConnection = withContext(Dispatchers.IO) {
         val socket = Socket()
         socket.tcpNoDelay = true
+        if (readTimeoutMs > 0) {
+            socket.soTimeout = readTimeoutMs
+        }
         socket.connect(InetSocketAddress("127.0.0.1", port), connectTimeoutMs)
         TcpFrameConnection(socket, kind)
     }

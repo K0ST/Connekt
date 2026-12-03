@@ -474,3 +474,288 @@ async fn multi_link_merge_prefers_adb_and_fails_over_to_lan() {
 
     hub.shutdown();
 }
+
+#[tokio::test]
+async fn handshake_validation_timeouts_and_same_transport_replacement() {
+    let hub = AdbcomHub::builder()
+        .with_config(HubConfig {
+            handshake_timeout: Duration::from_millis(150),
+            idle_timeout: Duration::from_millis(400),
+            ..HubConfig::default()
+        })
+        .start()
+        .await
+        .unwrap();
+
+    // 1. Silent connection gets closed on handshake timeout.
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client_res, server_res) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let mut silent = client_res.unwrap();
+        let (server, _) = server_res.unwrap();
+        hub.accept_connection(into_tcp_frame_connection(
+            server,
+            ConnectionMeta {
+                transport: TransportKind::Adb,
+                serial: Some("S1".into()),
+                remote_addr: None,
+            },
+            CancellationToken::new(),
+        ))
+        .await
+        .unwrap();
+
+        let eof = tokio::time::timeout(
+            Duration::from_secs(1),
+            read_frame(&mut silent, DEFAULT_MAX_PAYLOAD_LEN),
+        )
+        .await
+        .expect("silent client should be closed promptly")
+        .unwrap();
+        assert!(eof.is_none());
+    }
+
+    // 2. Non-HELLO first frame is rejected immediately.
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client_res, server_res) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let mut bad = client_res.unwrap();
+        let (server, _) = server_res.unwrap();
+        hub.accept_connection(into_tcp_frame_connection(
+            server,
+            ConnectionMeta {
+                transport: TransportKind::Lan,
+                serial: None,
+                remote_addr: None,
+            },
+            CancellationToken::new(),
+        ))
+        .await
+        .unwrap();
+
+        write_frame(&mut bad, &Frame::new(FrameType::Ping))
+            .await
+            .unwrap();
+        let eof = tokio::time::timeout(
+            Duration::from_secs(1),
+            read_frame(&mut bad, DEFAULT_MAX_PAYLOAD_LEN),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(eof.is_none());
+    }
+
+    // 3. Reserved peer_id ("pc") is rejected on HELLO.
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client_res, server_res) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let mut bad = client_res.unwrap();
+        let (server, _) = server_res.unwrap();
+        hub.accept_connection(into_tcp_frame_connection(
+            server,
+            ConnectionMeta {
+                transport: TransportKind::Lan,
+                serial: None,
+                remote_addr: None,
+            },
+            CancellationToken::new(),
+        ))
+        .await
+        .unwrap();
+
+        let bad_hello = HelloHeader {
+            peer_id: PEER_PC.into(),
+            device_id: "d".into(),
+            package_name: "p".into(),
+            app_name: "a".into(),
+            process_name: "p".into(),
+            pid: 1,
+            platform: "android".into(),
+            model: "m".into(),
+            manufacturer: "m".into(),
+            os_version: "14".into(),
+            transport: TransportKind::Lan,
+            sdk_version: "0.1.0".into(),
+        };
+        write_frame(
+            &mut bad,
+            &Frame::with_json_header(FrameType::Hello, &bad_hello, Bytes::new()).unwrap(),
+        )
+        .await
+        .unwrap();
+        let eof = tokio::time::timeout(
+            Duration::from_secs(1),
+            read_frame(&mut bad, DEFAULT_MAX_PAYLOAD_LEN),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(eof.is_none());
+    }
+
+    // 4. Same-transport reconnect smoothly replaces the old connection without removing the new link.
+    let mut old_link =
+        MockPeerClient::connect(&hub, "p1/app", "com.app", TransportKind::Adb, Some("S1")).await;
+    let mut new_link =
+        MockPeerClient::connect(&hub, "p1/app", "com.app", TransportKind::Adb, Some("S1")).await;
+
+    // Old link should be closed by the hub.
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while read_frame(&mut old_link.stream, DEFAULT_MAX_PAYLOAD_LEN)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+        {}
+    })
+    .await;
+
+    assert_eq!(hub.peer_count().await, 1);
+    hub.send("p1/app", "ch", Bytes::from_static(b"to-new-link"))
+        .await
+        .unwrap();
+    let got = new_link.recv_non_peer_list().await;
+    assert_eq!(got.payload, Bytes::from_static(b"to-new-link"));
+
+    // 5. Idle timeout eventually drops silent peer connection.
+    let eof = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match read_frame(&mut new_link.stream, DEFAULT_MAX_PAYLOAD_LEN).await {
+                Ok(Some(_)) => continue,
+                _ => break,
+            }
+        }
+    })
+    .await;
+    assert!(eof.is_ok(), "idle peer should be disconnected after idle_timeout");
+
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn in_flight_requests_fail_fast_on_disconnect_timeout_and_invalid_req() {
+    let hub = AdbcomHub::builder().start().await.unwrap();
+
+    // Register a fallback request handler and test dynamic handler removal.
+    hub.on_request("temp", |_| async { Ok(Bytes::from_static(b"primary")) })
+        .await;
+    hub.set_fallback_request_handler(|req| async move {
+        let mut out = b"fallback:".to_vec();
+        out.extend_from_slice(req.channel.as_bytes());
+        Ok(Bytes::from(out))
+    })
+    .await;
+
+    let mut peer_a =
+        MockPeerClient::connect(&hub, "a/app", "com.a", TransportKind::Adb, Some("A")).await;
+    let mut peer_b =
+        MockPeerClient::connect(&hub, "b/app", "com.b", TransportKind::Adb, Some("B")).await;
+
+    // Primary handler works, then after removal fallback handler takes over.
+    let req1 = Frame::with_json_header(
+        FrameType::Req,
+        &RouteHeader {
+            src: peer_a.peer_id.clone(),
+            dst: PEER_PC.into(),
+            ch: "temp".into(),
+            err_code: None,
+            err_msg: None,
+        },
+        Bytes::new(),
+    )
+    .unwrap()
+    .with_req_id(1);
+    peer_a.send_frame(&req1).await;
+    assert_eq!(
+        peer_a.recv_non_peer_list().await.payload,
+        Bytes::from_static(b"primary")
+    );
+
+    assert!(hub.remove_request_handler("temp").await);
+    peer_a.send_frame(&req1.with_req_id(2)).await;
+    assert_eq!(
+        peer_a.recv_non_peer_list().await.payload,
+        Bytes::from_static(b"fallback:temp")
+    );
+
+    // REQ with req_id == 0 or dst == "*" returns INVALID_REQUEST.
+    let zero_req = Frame::with_json_header(
+        FrameType::Req,
+        &RouteHeader {
+            src: peer_a.peer_id.clone(),
+            dst: PEER_PC.into(),
+            ch: "temp".into(),
+            err_code: None,
+            err_msg: None,
+        },
+        Bytes::new(),
+    )
+    .unwrap()
+    .with_req_id(0);
+    peer_a.send_frame(&zero_req).await;
+    let zero_resp = peer_a.recv_non_peer_list().await;
+    assert!(zero_resp.is_error());
+    assert_eq!(
+        zero_resp.parse_header::<RouteHeader>().unwrap().err_code,
+        Some(ErrorCode::InvalidRequest)
+    );
+
+    // PC -> Peer request timeout returns AdbcomError::Timeout.
+    let timeout_err = hub
+        .request("b/app", "slow", Bytes::new(), Duration::from_millis(80))
+        .await
+        .unwrap_err();
+    assert!(matches!(timeout_err, AdbcomError::Timeout(_)));
+    let _ = peer_b.recv_non_peer_list().await; // drain the timed-out REQ on peer_b
+
+    // In-flight PC -> Peer B AND Peer A -> Peer B requests fail FAST when Peer B disconnects!
+    let hub_clone = hub.clone();
+    let pc_req_task = tokio::spawn(async move {
+        hub_clone
+            .request("b/app", "hang", Bytes::new(), Duration::from_secs(15))
+            .await
+    });
+
+    let fwd_req = Frame::with_json_header(
+        FrameType::Req,
+        &RouteHeader {
+            src: peer_a.peer_id.clone(),
+            dst: peer_b.peer_id.clone(),
+            ch: "hang".into(),
+            err_code: None,
+            err_msg: None,
+        },
+        Bytes::from_static(b"ping"),
+    )
+    .unwrap()
+    .with_req_id(55);
+    peer_a.send_frame(&fwd_req).await;
+
+    // Wait until Peer B has received both requests, then kill Peer B without replying.
+    let _ = peer_b.recv_non_peer_list().await;
+    let _ = peer_b.recv_non_peer_list().await;
+    peer_b.disconnect.cancel();
+    drop(peer_b);
+
+    // PC caller fails fast (< 1s, NOT 15s!) with PeerOffline.
+    let pc_res = tokio::time::timeout(Duration::from_secs(1), pc_req_task)
+        .await
+        .expect("PC request should fail fast on peer disconnect")
+        .unwrap();
+    assert!(matches!(pc_res, Err(AdbcomError::PeerOffline(_))));
+
+    // Peer A also receives immediate PEER_OFFLINE error RESP for req_id = 55.
+    let peer_a_resp = peer_a.recv_non_peer_list().await;
+    assert_eq!(peer_a_resp.req_id, 55);
+    assert!(peer_a_resp.is_error());
+    assert_eq!(
+        peer_a_resp.parse_header::<RouteHeader>().unwrap().err_code,
+        Some(ErrorCode::PeerOffline)
+    );
+
+    hub.shutdown();
+}

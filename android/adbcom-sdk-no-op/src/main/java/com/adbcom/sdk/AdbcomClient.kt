@@ -20,8 +20,11 @@ class AdbcomClient private constructor() {
     fun start() = Unit
     fun stop() = Unit
     fun onMessage(channel: String, listener: (IncomingMessage) -> Unit) = Unit
+    fun removeMessageListener(channel: String, listener: (IncomingMessage) -> Unit) = Unit
     fun onAnyMessage(listener: (IncomingMessage) -> Unit) = Unit
+    fun removeAnyMessageListener(listener: (IncomingMessage) -> Unit) = Unit
     fun onRequest(channel: String, handler: suspend (IncomingRequest) -> ByteArray) = Unit
+    fun removeRequestHandler(channel: String): Boolean = false
 
     suspend fun send(dst: String, channel: String, payload: ByteArray) = Unit
     suspend fun sendText(dst: String, channel: String, text: String) = Unit

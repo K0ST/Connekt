@@ -1,0 +1,496 @@
+use adbcom_core::protocol::{
+    read_frame, write_frame, Frame, FrameType, HelloAckHeader, HelloHeader, RouteHeader,
+    DEFAULT_MAX_PAYLOAD_LEN, PEER_PC,
+};
+use adbcom_core::transport::into_tcp_frame_connection;
+use adbcom_core::{AdbcomHub, ConnectionMeta, TransportKind};
+use adbcom_daemon::{serve, ControlServerConfig, DaemonState};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::Message as WsMsg;
+use tokio_util::sync::CancellationToken;
+
+struct TestDaemon {
+    addr: SocketAddr,
+    hub: AdbcomHub,
+    shutdown: CancellationToken,
+}
+
+impl TestDaemon {
+    async fn start() -> Self {
+        let hub = AdbcomHub::builder().start().await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let cfg = ControlServerConfig {
+            listen_addr: addr.to_string(),
+            adb_enabled: false,
+            adb_reverse_port: 19527,
+            lan_ws_enabled: false,
+            control_request_timeout: Duration::from_secs(2),
+        };
+        let state = DaemonState::new(hub.clone(), cfg).await;
+        let shutdown = CancellationToken::new();
+        let srv_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let _ = serve(listener, state, srv_shutdown).await;
+        });
+
+        Self {
+            addr,
+            hub,
+            shutdown,
+        }
+    }
+
+    fn http_url(&self, path: &str) -> String {
+        format!("http://{}{}", self.addr, path)
+    }
+
+    fn ws_url(&self) -> String {
+        format!("ws://{}/api/v1/control", self.addr)
+    }
+}
+
+impl Drop for TestDaemon {
+    fn drop(&mut self) {
+        self.hub.shutdown();
+        self.shutdown.cancel();
+    }
+}
+
+async fn connect_mock_peer(hub: &AdbcomHub, peer_id: &str, pkg: &str) -> TcpStream {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (client_res, server_res) = tokio::join!(TcpStream::connect(addr), listener.accept());
+    let mut client = client_res.unwrap();
+    let (server, remote) = server_res.unwrap();
+
+    hub.accept_connection(into_tcp_frame_connection(
+        server,
+        ConnectionMeta {
+            transport: TransportKind::Adb,
+            serial: Some("EMU-1".into()),
+            remote_addr: Some(remote.to_string()),
+        },
+        CancellationToken::new(),
+    ))
+    .await
+    .unwrap();
+
+    let hello = HelloHeader {
+        peer_id: peer_id.into(),
+        device_id: "dev-1".into(),
+        package_name: pkg.into(),
+        app_name: pkg.into(),
+        process_name: pkg.into(),
+        pid: 100,
+        platform: "android".into(),
+        model: "Pixel 9".into(),
+        manufacturer: "Google".into(),
+        os_version: "15".into(),
+        transport: TransportKind::Adb,
+        sdk_version: "0.1.0".into(),
+    };
+    write_frame(
+        &mut client,
+        &Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let ack = read_frame(&mut client, DEFAULT_MAX_PAYLOAD_LEN)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ack.frame_type, FrameType::HelloAck);
+    let parsed: HelloAckHeader = ack.parse_header().unwrap();
+    assert_eq!(parsed.accepted_peer_id, peer_id);
+
+    client
+}
+
+async fn recv_non_peer_list(stream: &mut TcpStream) -> Frame {
+    loop {
+        let f = tokio::time::timeout(
+            Duration::from_secs(2),
+            read_frame(stream, DEFAULT_MAX_PAYLOAD_LEN),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        if f.frame_type != FrameType::PeerList {
+            return f;
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_rest_health_peers_send_request_and_binary_base64() {
+    let daemon = TestDaemon::start().await;
+    let http = reqwest::Client::new();
+
+    // 1. Embedded Web UI is served on `/`.
+    let html = http
+        .get(daemon.http_url("/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("adbcom Debugger"));
+
+    // 2. Health endpoint reports status and 0 online peers initially.
+    let health: Value = http
+        .get(daemon.http_url("/api/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["online_peers"], 0);
+
+    // Connect a mock Android peer.
+    let mut peer = connect_mock_peer(&daemon.hub, "p1/com.demo.a", "com.demo.a").await;
+
+    // 3. Peers endpoint lists the connected peer.
+    let peers_resp: Value = http
+        .get(daemon.http_url("/api/v1/peers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(peers_resp["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(peers_resp["peers"][0]["peer_id"], "p1/com.demo.a");
+
+    // 4. POST /api/v1/send with UTF-8 payload.
+    let send_res: Value = http
+        .post(daemon.http_url("/api/v1/send"))
+        .json(&json!({
+            "dst": "p1/com.demo.a",
+            "ch": "cmd",
+            "payload": "hello-http"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(send_res["ok"], true);
+    assert_eq!(send_res["delivered_count"], 1);
+    let f = recv_non_peer_list(&mut peer).await;
+    assert_eq!(f.payload, Bytes::from_static(b"hello-http"));
+
+    // 5. POST /api/v1/request with non-UTF-8 binary payload encoded as base64.
+    let raw_bin: &[u8] = &[0x00, 0xFF, 0xFE, 0x10, 0x20];
+    let http_clone = http.clone();
+    let req_url = daemon.http_url("/api/v1/request");
+    let rpc_task = tokio::spawn(async move {
+        http_clone
+            .post(req_url)
+            .json(&json!({
+                "dst": "p1/com.demo.a",
+                "ch": "bin",
+                "payload_encoding": "base64",
+                "payload": BASE64.encode(raw_bin),
+                "timeout_ms": 3000
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+
+    let in_req = recv_non_peer_list(&mut peer).await;
+    assert_eq!(in_req.frame_type, FrameType::Req);
+    assert_eq!(in_req.payload.as_ref(), raw_bin);
+
+    // Reply with raw non-UTF-8 binary bytes -> HTTP API must auto-encode as base64.
+    let reply_bin: &[u8] = &[0x80, 0x81, 0x82];
+    let resp_frame = Frame::with_json_header(
+        FrameType::Resp,
+        &RouteHeader {
+            src: "p1/com.demo.a".into(),
+            dst: PEER_PC.into(),
+            ch: "bin".into(),
+            err_code: None,
+            err_msg: None,
+        },
+        Bytes::copy_from_slice(reply_bin),
+    )
+    .unwrap()
+    .with_req_id(in_req.req_id);
+    write_frame(&mut peer, &resp_frame).await.unwrap();
+
+    let rpc_json = rpc_task.await.unwrap();
+    assert_eq!(rpc_json["ok"], true);
+    assert_eq!(rpc_json["payload_encoding"], "base64");
+    assert_eq!(rpc_json["payload"], BASE64.encode(reply_bin));
+
+    // 6. Invalid base64 returns 400 with INVALID_REQUEST; offline peer returns 404 PEER_OFFLINE.
+    let bad_b64 = http
+        .post(daemon.http_url("/api/v1/send"))
+        .json(&json!({
+            "dst": "p1/com.demo.a",
+            "ch": "bin",
+            "payload_encoding": "base64",
+            "payload": "!!!not-valid-base64!!!"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_b64.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let offline = http
+        .post(daemon.http_url("/api/v1/send"))
+        .json(&json!({
+            "dst": "ghost/app",
+            "ch": "cmd",
+            "payload": "hi"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(offline.status(), reqwest::StatusCode::NOT_FOUND);
+    let offline_json: Value = offline.json().await.unwrap();
+    assert_eq!(offline_json["err_code"], "PEER_OFFLINE");
+
+    // 7. Android REQ to PC with NO control clients connected gets NO_HANDLER immediately.
+    let orphan_req = Frame::with_json_header(
+        FrameType::Req,
+        &RouteHeader {
+            src: "p1/com.demo.a".into(),
+            dst: PEER_PC.into(),
+            ch: "unhandled".into(),
+            err_code: None,
+            err_msg: None,
+        },
+        Bytes::new(),
+    )
+    .unwrap()
+    .with_req_id(77);
+    write_frame(&mut peer, &orphan_req).await.unwrap();
+    let orphan_resp = recv_non_peer_list(&mut peer).await;
+    assert!(orphan_resp.is_error());
+    assert_eq!(
+        orphan_resp.parse_header::<RouteHeader>().unwrap().err_code,
+        Some(adbcom_core::ErrorCode::NoHandler)
+    );
+}
+
+#[tokio::test]
+async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
+    let daemon = TestDaemon::start().await;
+
+    // Connect external Control API WebSocket client.
+    let (ws_stream, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+
+    // 1. Initial `peer_list` snapshot arrives immediately.
+    let first = ws_rx.next().await.unwrap().unwrap();
+    let first_json: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+    assert_eq!(first_json["event"], "peer_list");
+    assert_eq!(first_json["peers"].as_array().unwrap().len(), 0);
+
+    // 2. Subscribe only to channel `network` and `mock`.
+    ws_tx
+        .send(WsMsg::Text(
+            json!({
+                "action": "subscribe",
+                "channels": ["network", "mock"]
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    // Connect a mock Android peer -> WS receives `peer_online`.
+    let mut peer = connect_mock_peer(&daemon.hub, "p2/com.shop", "com.shop").await;
+    let online_msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let online_json: Value = serde_json::from_str(online_msg.to_text().unwrap()).unwrap();
+    assert_eq!(online_json["event"], "peer_online");
+    assert_eq!(online_json["peer"]["peer_id"], "p2/com.shop");
+
+    // 3. Peer sends DATA on `ignored_ch` (filtered out) then on `network` (delivered!).
+    write_frame(
+        &mut peer,
+        &Frame::with_json_header(
+            FrameType::Data,
+            &RouteHeader {
+                src: "p2/com.shop".into(),
+                dst: PEER_PC.into(),
+                ch: "ignored_ch".into(),
+                err_code: None,
+                err_msg: None,
+            },
+            Bytes::from_static(b"skip-me"),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut peer,
+        &Frame::with_json_header(
+            FrameType::Data,
+            &RouteHeader {
+                src: "p2/com.shop".into(),
+                dst: PEER_PC.into(),
+                ch: "network".into(),
+                err_code: None,
+                err_msg: None,
+            },
+            Bytes::from_static(b"GET /users 200"),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let ev_msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ev_json: Value = serde_json::from_str(ev_msg.to_text().unwrap()).unwrap();
+    assert_eq!(ev_json["event"], "message");
+    assert_eq!(ev_json["ch"], "network");
+    assert_eq!(ev_json["payload"], "GET /users 200");
+
+    // 4. Control client initiates `request` over WS -> Android replies -> WS gets `request_result`.
+    ws_tx
+        .send(WsMsg::Text(
+            json!({
+                "action": "request",
+                "call_id": "call-42",
+                "dst": "p2/com.shop",
+                "ch": "layout",
+                "payload": "dump",
+                "timeout_ms": 3000
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let peer_req = recv_non_peer_list(&mut peer).await;
+    assert_eq!(peer_req.frame_type, FrameType::Req);
+    write_frame(
+        &mut peer,
+        &Frame::with_json_header(
+            FrameType::Resp,
+            &RouteHeader {
+                src: "p2/com.shop".into(),
+                dst: PEER_PC.into(),
+                ch: "layout".into(),
+                err_code: None,
+                err_msg: None,
+            },
+            Bytes::from_static(b"<root/>"),
+        )
+        .unwrap()
+        .with_req_id(peer_req.req_id),
+    )
+    .await
+    .unwrap();
+
+    let res_msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let res_json: Value = serde_json::from_str(res_msg.to_text().unwrap()).unwrap();
+    assert_eq!(res_json["event"], "request_result");
+    assert_eq!(res_json["call_id"], "call-42");
+    assert_eq!(res_json["ok"], true);
+    assert_eq!(res_json["payload"], "<root/>");
+
+    // 5. Android initiates REQ to PC -> Control WS client receives `request` and answers via `respond`!
+    write_frame(
+        &mut peer,
+        &Frame::with_json_header(
+            FrameType::Req,
+            &RouteHeader {
+                src: "p2/com.shop".into(),
+                dst: PEER_PC.into(),
+                ch: "mock".into(),
+                err_code: None,
+                err_msg: None,
+            },
+            Bytes::from_static(b"/api/config"),
+        )
+        .unwrap()
+        .with_req_id(88),
+    )
+    .await
+    .unwrap();
+
+    let in_req_msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let in_req_json: Value = serde_json::from_str(in_req_msg.to_text().unwrap()).unwrap();
+    assert_eq!(in_req_json["event"], "request");
+    assert_eq!(in_req_json["req_id"], 88);
+    assert_eq!(in_req_json["payload"], "/api/config");
+
+    ws_tx
+        .send(WsMsg::Text(
+            json!({
+                "action": "respond",
+                "req_id": 88,
+                "dst": "p2/com.shop",
+                "ch": "mock",
+                "ok": true,
+                "payload": "{\"env\":\"staging\"}"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let peer_resp = recv_non_peer_list(&mut peer).await;
+    assert_eq!(peer_resp.frame_type, FrameType::Resp);
+    assert_eq!(peer_resp.req_id, 88);
+    assert!(!peer_resp.is_error());
+    assert_eq!(peer_resp.payload, Bytes::from_static(b"{\"env\":\"staging\"}"));
+
+    // 6. Invalid JSON over WS returns a structured `error` event without dropping the socket.
+    ws_tx
+        .send(WsMsg::Text("{bad-json".into()))
+        .await
+        .unwrap();
+    let err_msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let err_json: Value = serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
+    assert_eq!(err_json["event"], "error");
+    assert_eq!(err_json["err_code"], "INVALID_REQUEST");
+}

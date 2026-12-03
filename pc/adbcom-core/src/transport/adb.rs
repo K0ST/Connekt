@@ -662,4 +662,103 @@ R5CT1234567            unauthorized transport_id:2\n";
         shutdown.cancel();
         let _ = transport_handle.await;
     }
+
+    /// Verifies fallback from `host:track-devices-l` (FAIL) to `host:track-devices` and
+    /// distinct reverse bridges provisioned concurrently for two independent devices.
+    #[tokio::test]
+    async fn track_devices_fallback_and_multi_device_isolation() {
+        let mock_adb_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_adb_addr = mock_adb_listener.local_addr().unwrap();
+
+        let (ports_tx, mut ports_rx) = mpsc::channel::<(String, u16)>(8);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = mock_adb_listener.accept().await else {
+                    break;
+                };
+                let ports_tx = ports_tx.clone();
+                tokio::spawn(async move {
+                    let Some(cmd) = AdbClient::read_length_prefixed(&mut sock).await.unwrap() else {
+                        return;
+                    };
+                    if cmd == "host:track-devices-l" {
+                        // Simulate legacy ADB server rejecting `-l`.
+                        let reason = "unknown host service";
+                        let fail = format!("FAIL{:04x}{}", reason.len(), reason);
+                        let _ = sock.write_all(fail.as_bytes()).await;
+                    } else if cmd == "host:track-devices" {
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let list = "DEV-A\tdevice\nDEV-B\tdevice\n";
+                        let msg = format!("{:04x}{}", list.len(), list);
+                        sock.write_all(msg.as_bytes()).await.unwrap();
+                        sock.flush().await.unwrap();
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    } else if let Some(serial) = cmd.strip_prefix("host:transport:") {
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let Some(next_cmd) =
+                            AdbClient::read_length_prefixed(&mut sock).await.unwrap()
+                        else {
+                            return;
+                        };
+                        sock.write_all(b"OKAY").await.unwrap();
+                        if let Some(rest) = next_cmd.strip_prefix("reverse:forward:tcp:19527;tcp:")
+                        {
+                            let pc_port: u16 = rest.parse().unwrap();
+                            let _ = ports_tx.send((serial.to_string(), pc_port)).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let transport = Box::new(AdbTransport::new(AdbConfig {
+            adb_server_addr: mock_adb_addr.to_string(),
+            device_reverse_port: 19527,
+            auto_start_server: false,
+            adb_binary: "adb".into(),
+            reconnect_interval: Duration::from_millis(100),
+        }));
+
+        let (inbound_tx, mut inbound_rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+        let handle = tokio::spawn({
+            let shutdown = shutdown.clone();
+            async move {
+                let _ = transport.run(inbound_tx, shutdown).await;
+            }
+        });
+
+        let mut device_ports = HashMap::new();
+        for _ in 0..2 {
+            let (serial, port) = tokio::time::timeout(Duration::from_secs(2), ports_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            device_ports.insert(serial, port);
+        }
+
+        assert_eq!(device_ports.len(), 2);
+        let port_a = device_ports["DEV-A"];
+        let port_b = device_ports["DEV-B"];
+        assert_ne!(port_a, port_b, "each device must get a distinct PC loopback port");
+
+        // Connect one app to DEV-A and one app to DEV-B and confirm exact serial attribution.
+        let _s_a = TcpStream::connect(("127.0.0.1", port_a)).await.unwrap();
+        let conn_a = tokio::time::timeout(Duration::from_secs(2), inbound_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(conn_a.meta.serial.as_deref(), Some("DEV-A"));
+
+        let _s_b = TcpStream::connect(("127.0.0.1", port_b)).await.unwrap();
+        let conn_b = tokio::time::timeout(Duration::from_secs(2), inbound_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(conn_b.meta.serial.as_deref(), Some("DEV-B"));
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
 }
