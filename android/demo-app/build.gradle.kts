@@ -1,0 +1,57 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.adbcom.demo"
+    compileSdk = 35
+
+    defaultConfig {
+        minSdk = 21
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+
+    flavorDimensions += "instance"
+    productFlavors {
+        create("appA") {
+            dimension = "instance"
+            applicationId = "com.adbcom.demo.appa"
+            resValue("string", "app_name", "Adbcom Demo A")
+            buildConfigField("String", "DEMO_LABEL", "\"appA\"")
+        }
+        create("appB") {
+            dimension = "instance"
+            applicationId = "com.adbcom.demo.appb"
+            resValue("string", "app_name", "Adbcom Demo B")
+            buildConfigField("String", "DEMO_LABEL", "\"appB\"")
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    debugImplementation(project(":adbcom-sdk"))
+    releaseImplementation(project(":adbcom-sdk-no-op"))
+
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}

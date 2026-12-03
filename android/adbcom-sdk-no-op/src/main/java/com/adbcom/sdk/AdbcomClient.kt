@@ -1,0 +1,63 @@
+package com.adbcom.sdk
+
+import android.content.Context
+import com.adbcom.sdk.protocol.ConnectionState
+import com.adbcom.sdk.protocol.IncomingMessage
+import com.adbcom.sdk.protocol.IncomingRequest
+import com.adbcom.sdk.protocol.PeerInfo
+import com.adbcom.sdk.transport.TransportClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Release no-op drop-in replacement for `adbcom-sdk`. Performs zero networking or background work.
+ */
+class AdbcomClient private constructor() {
+    val peerId: String = "noop"
+    val connectionState: StateFlow<ConnectionState> = MutableStateFlow(ConnectionState.Disconnected)
+    val peers: StateFlow<List<PeerInfo>> = MutableStateFlow(emptyList())
+
+    fun start() = Unit
+    fun stop() = Unit
+    fun onMessage(channel: String, listener: (IncomingMessage) -> Unit) = Unit
+    fun onAnyMessage(listener: (IncomingMessage) -> Unit) = Unit
+    fun onRequest(channel: String, handler: suspend (IncomingRequest) -> ByteArray) = Unit
+
+    suspend fun send(dst: String, channel: String, payload: ByteArray) = Unit
+    suspend fun sendText(dst: String, channel: String, text: String) = Unit
+
+    suspend fun request(
+        dst: String,
+        channel: String,
+        payload: ByteArray,
+        timeoutMs: Long = 5_000L,
+    ): ByteArray = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
+
+    suspend fun requestText(
+        dst: String,
+        channel: String,
+        text: String,
+        timeoutMs: Long = 5_000L,
+    ): String = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
+
+    companion object {
+        const val PEER_PC: String = "pc"
+        const val PEER_BROADCAST: String = "*"
+
+        private val instance = AdbcomClient()
+
+        fun init(
+            context: Context,
+            config: AdbcomConfig = AdbcomConfig(),
+            extraTransports: List<TransportClient> = emptyList(),
+        ): AdbcomClient = instance
+
+        fun create(
+            context: Context,
+            config: AdbcomConfig = AdbcomConfig(),
+            extraTransports: List<TransportClient> = emptyList(),
+        ): AdbcomClient = instance
+
+        fun getInstance(): AdbcomClient = instance
+    }
+}
