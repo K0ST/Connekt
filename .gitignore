@@ -1,0 +1,32 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+
+# Rust (pc/)
+/pc/target/
+**/target/
+**/*.rs.bk
+
+# Android / Gradle (android/)
+/android/.gradle/
+/android/build/
+/android/**/build/
+/android/local.properties
+/android/captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.jks
+*.keystore
+
+# Logs & Temp
+*.log
+.env
+.env.local
