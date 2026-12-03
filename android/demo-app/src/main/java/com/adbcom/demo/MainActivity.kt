@@ -8,7 +8,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import com.adbcom.sdk.AdbcomClient
+import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.protocol.ConnectionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,11 +22,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as DemoApp
-        val client = app.client
 
         // Allow passing `--es lan_url ws://10.0.2.2:9527/ws` via `adb shell am start` for automated testing.
         intent?.getStringExtra("lan_url")?.takeIf { it.isNotBlank() }?.let { url ->
-            client.connectLan(url)
+            Adbcom.transports.connectLan(url)
             app.appendLog("Connecting LAN WS: $url")
         }
 
@@ -37,7 +36,7 @@ class MainActivity : Activity() {
 
         val identityText = TextView(this).apply {
             textSize = 14f
-            text = "Instance: ${BuildConfig.DEMO_LABEL}\nPeer ID: ${client.peerId}"
+            text = "Instance: ${BuildConfig.DEMO_LABEL}\nPeer ID: ${Adbcom.peerId}"
         }
         val stateText = TextView(this).apply {
             textSize = 14f
@@ -59,14 +58,8 @@ class MainActivity : Activity() {
             text = "Send -> PC"
             setOnClickListener {
                 val text = input.text.toString()
-                uiScope.launch {
-                    runCatching {
-                        client.sendText(AdbcomClient.PEER_PC, "log", text)
-                        app.appendLog("Sent DATA to pc: $text")
-                    }.onFailure {
-                        app.appendLog("Send failed: ${it.message}")
-                    }
-                }
+                val ok = Adbcom.channel("log").post(text)
+                app.appendLog(if (ok) "Posted DATA to pc: $text" else "Post dropped (offline)")
             }
         }
         val pingOtherBtn = Button(this).apply {
@@ -74,14 +67,14 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val text = input.text.toString()
                 uiScope.launch {
-                    val other = client.peers.value.firstOrNull { it.peerId != client.peerId }
+                    val other = Adbcom.peers.value.firstOrNull { it.peerId != Adbcom.peerId }
                     if (other == null) {
                         app.appendLog("No other peer online")
                         return@launch
                     }
                     runCatching {
-                        val reply = client.requestText(other.peerId, "echo", text)
-                        app.appendLog("RPC reply from ${other.peerId}: $reply")
+                        val reply = Adbcom.channel("echo").request(text, to = other.peerId)
+                        app.appendLog("RPC reply from ${other.peerId}: ${reply.text}")
                     }.onFailure {
                         app.appendLog("RPC failed: ${it.message}")
                     }
@@ -113,7 +106,7 @@ class MainActivity : Activity() {
         setContentView(root)
 
         uiScope.launch {
-            client.connectionState.collect { state ->
+            Adbcom.state.collect { state ->
                 stateText.text = when (state) {
                     is ConnectionState.Disconnected -> "Status: Disconnected"
                     is ConnectionState.Connecting -> "Status: Connecting (waiting for PC Hub)..."
@@ -124,12 +117,12 @@ class MainActivity : Activity() {
         }
 
         uiScope.launch {
-            client.peers.collect { peers ->
+            Adbcom.peers.collect { peers ->
                 val summary = if (peers.isEmpty()) {
                     "Online Peers: (none)"
                 } else {
                     "Online Peers (${peers.size}):\n" + peers.joinToString("\n") { p ->
-                        val selfTag = if (p.peerId == client.peerId) " [self]" else ""
+                        val selfTag = if (p.peerId == Adbcom.peerId) " [self]" else ""
                         " - ${p.appName} (${p.peerId}) via ${p.activeTransport.wireName}$selfTag"
                     }
                 }

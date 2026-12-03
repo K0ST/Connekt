@@ -115,12 +115,11 @@ class SessionManagerTest {
         )
 
         val receivedMsgs = mutableListOf<String>()
-        val listener: (com.adbcom.sdk.protocol.IncomingMessage) -> Unit = { msg ->
-            receivedMsgs.add("${msg.src}:${msg.payloadAsText()}")
+        val msgSub = session.onMessage("chat") { msg ->
+            receivedMsgs.add("${msg.src}:${msg.text}")
         }
-        session.onMessage("chat", listener)
         session.onRequest("boom") { throw IllegalStateException("expected failure") }
-        session.onRequest("echo") { req -> "ok:${req.payloadAsText()}".toByteArray() }
+        val echoSub = session.onRequest("echo") { req -> Payload.of("ok:${req.text}") }
 
         session.start()
         completeHandshake(conn)
@@ -153,7 +152,7 @@ class SessionManagerTest {
         delay(100)
         assertEquals(listOf("pc:hello"), receivedMsgs)
 
-        session.removeMessageListener("chat", listener)
+        msgSub.cancel()
         conn.pushFromHub(
             Frame.withJsonHeader(
                 FrameType.DATA,
@@ -164,7 +163,7 @@ class SessionManagerTest {
         delay(100)
         assertEquals(listOf("pc:hello"), receivedMsgs)
 
-        // 3. Incoming REQ -> success, HANDLER_ERROR, and NO_HANDLER after removal.
+        // 3. Incoming REQ -> success, HANDLER_ERROR, and NO_HANDLER after cancel.
         conn.pushFromHub(
             Frame.withJsonHeader(
                 FrameType.REQ,
@@ -189,7 +188,7 @@ class SessionManagerTest {
         assertTrue(boomResp.isError)
         assertEquals(ErrorCode.HANDLER_ERROR, RouteHeader.fromJsonString(boomResp.headerAsString()).errCode)
 
-        assertTrue(session.removeRequestHandler("echo"))
+        echoSub.cancel()
         conn.pushFromHub(
             Frame.withJsonHeader(
                 FrameType.REQ,
@@ -275,8 +274,8 @@ class SessionManagerTest {
         assertEquals(false, session.post(ProtocolConstants.PEER_PC, "log", "dropped".toByteArray()))
 
         val received = mutableListOf<String>()
-        val msgSub = session.onMessage("log") { received.add(it.payloadAsText()) }
-        val reqSub = session.onRequest("ping") { "pong".toByteArray() }
+        val msgSub = session.onMessage("log") { received.add(it.text) }
+        val reqSub = session.onRequest("ping") { Payload.of("pong") }
 
         session.start()
         completeHandshake(conn)
@@ -310,13 +309,13 @@ class SessionManagerTest {
         assertEquals(ErrorCode.NO_HANDLER, RouteHeader.fromJsonString(errResp.headerAsString()).errCode)
         assertTrue(received.isEmpty())
 
-        // Callback-based requestAsync delivers response cleanly.
+        // Callback-based requestAsync delivers Payload response cleanly.
         val asyncResult = CompletableDeferred<String>()
         session.requestAsync(
             dst = ProtocolConstants.PEER_PC,
             channel = "cmd",
             payload = "go".toByteArray(),
-            onSuccess = { asyncResult.complete(it.toString(Charsets.UTF_8)) },
+            onSuccess = { asyncResult.complete(it.text) },
             onError = { asyncResult.completeExceptionally(it) },
         )
         val outReq = conn.pollSentToHub()

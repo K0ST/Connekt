@@ -4,51 +4,59 @@ import com.adbcom.sdk.protocol.IncomingMessage
 import com.adbcom.sdk.protocol.IncomingRequest
 
 class AdbcomChannel internal constructor(val name: String) {
-    fun post(dst: String, payload: ByteArray): Boolean = false
-    fun postText(dst: String, text: String): Boolean = false
-    fun postToPc(payload: ByteArray): Boolean = false
-    fun postToPc(text: String): Boolean = false
-    fun broadcast(payload: ByteArray): Boolean = false
-    fun broadcast(text: String): Boolean = false
+    @JvmOverloads
+    fun post(data: ByteArray, to: String = Target.PC): Boolean = false
 
-    suspend fun send(dst: String, payload: ByteArray) = Unit
-    suspend fun sendText(dst: String, text: String) = Unit
-    suspend fun sendToPc(payload: ByteArray) = Unit
-    suspend fun sendToPc(text: String) = Unit
+    @JvmOverloads
+    fun post(text: String, to: String = Target.PC): Boolean = false
+
+    @JvmOverloads
+    fun post(payload: Payload, to: String = Target.PC): Boolean = false
+
+    suspend fun send(data: ByteArray, to: String = Target.PC) = Unit
+    suspend fun send(text: String, to: String = Target.PC) = Unit
+    suspend fun send(payload: Payload, to: String = Target.PC) = Unit
 
     suspend fun request(
-        dst: String,
-        payload: ByteArray,
+        data: ByteArray = ByteArray(0),
+        to: String = Target.PC,
         timeoutMs: Long = 5_000L,
-    ): ByteArray = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
+    ): Payload = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
 
-    suspend fun requestText(
-        dst: String,
+    suspend fun request(
         text: String,
+        to: String = Target.PC,
         timeoutMs: Long = 5_000L,
-    ): String = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
+    ): Payload = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
 
-    suspend fun requestPc(
-        payload: ByteArray,
+    suspend fun request(
+        payload: Payload,
+        to: String = Target.PC,
         timeoutMs: Long = 5_000L,
-    ): ByteArray = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
-
-    suspend fun requestPcText(
-        text: String,
-        timeoutMs: Long = 5_000L,
-    ): String = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
+    ): Payload = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
 
     @JvmOverloads
     fun requestAsync(
-        dst: String,
-        payload: ByteArray,
+        data: ByteArray,
+        to: String = Target.PC,
         timeoutMs: Long = 5_000L,
-        onSuccess: (ByteArray) -> Unit,
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        onError(AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op"))
+    }
+
+    @JvmOverloads
+    fun requestAsync(
+        text: String,
+        to: String = Target.PC,
+        timeoutMs: Long = 5_000L,
+        onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
         onError(AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op"))
     }
 
     fun onMessage(listener: (IncomingMessage) -> Unit): Subscription = Subscription {}
-    fun onRequest(handler: suspend (IncomingRequest) -> ByteArray): Subscription = Subscription {}
+    fun onRequest(handler: suspend (IncomingRequest) -> Payload): Subscription = Subscription {}
 }

@@ -2,8 +2,8 @@ package com.adbcom.demo
 
 import android.app.Application
 import android.os.Build
-import com.adbcom.sdk.AdbcomClient
-import com.adbcom.sdk.AdbcomConfig
+import com.adbcom.sdk.Adbcom
+import com.adbcom.sdk.Payload
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,67 +13,59 @@ import java.util.Date
 import java.util.Locale
 
 class DemoApp : Application() {
-    lateinit var client: AdbcomClient
-        private set
-
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
     override fun onCreate() {
         super.onCreate()
-        client = AdbcomClient.init(
-            context = this,
-            config = AdbcomConfig(
-                enableAdb = true,
-                adbReversePort = 19527,
-                appName = "Adbcom Demo (${BuildConfig.DEMO_LABEL})",
-            ),
-        )
+        Adbcom.init(this) {
+            enableAdb = true
+            adbReversePort = 19527
+            appName = "Adbcom Demo (${BuildConfig.DEMO_LABEL})"
+        }
 
-        appendLog("Initialized as ${client.peerId} (${BuildConfig.DEMO_LABEL})")
+        appendLog("Initialized as ${Adbcom.peerId} (${BuildConfig.DEMO_LABEL})")
 
         // Log all incoming unidirectional DATA messages.
-        client.onAnyMessage { msg ->
-            appendLog("[DATA] from=${msg.src} ch=${msg.channel} body=${msg.payloadAsText()}")
+        Adbcom.onAnyMessage { msg ->
+            appendLog("[DATA] from=${msg.src} ch=${msg.channel} body=${msg.text}")
         }
 
         // Demo RPC 1: echo back payload with this app's flavor prefix.
-        client.onRequest("echo") { req ->
-            val text = req.payloadAsText()
-            appendLog("[REQ:echo] from=${req.src} body=$text")
-            "${BuildConfig.DEMO_LABEL}-echo:$text".toByteArray(Charsets.UTF_8)
+        Adbcom.channel("echo").onRequest { req ->
+            appendLog("[REQ:echo] from=${req.src} body=${req.text}")
+            Payload.of("${BuildConfig.DEMO_LABEL}-echo:${req.text}")
         }
 
         // Demo RPC 2: return live Android device & app metadata.
-        client.onRequest("device_info") { req ->
+        Adbcom.channel("device_info").onRequest { req ->
             appendLog("[REQ:device_info] from=${req.src}")
-            JSONObject().apply {
+            val json = JSONObject().apply {
                 put("label", BuildConfig.DEMO_LABEL)
-                put("peer_id", client.peerId)
+                put("peer_id", Adbcom.peerId)
                 put("package_name", packageName)
                 put("model", Build.MODEL)
                 put("sdk_int", Build.VERSION.SDK_INT)
-            }.toString().toByteArray(Charsets.UTF_8)
+            }.toString()
+            Payload.of(json)
         }
 
-        // Demo RPC 3: peer-to-peer relay test.
-        // Receives JSON `{"target":"<other_peer_id>","text":"..."}` and calls `request` on that peer!
-        client.onRequest("relay_test") { req ->
-            val obj = JSONObject(req.payloadAsText())
+        // Demo RPC 3: peer-to-peer relay test calling `echo` on another peer through PC Hub.
+        Adbcom.channel("relay_test").onRequest { req ->
+            val obj = JSONObject(req.text)
             val target = obj.getString("target")
             val text = obj.optString("text", "ping-from-${BuildConfig.DEMO_LABEL}")
             appendLog("[REQ:relay_test] calling $target with '$text'")
-            val peerResp = client.requestText(target, "echo", text, timeoutMs = 4_000L)
-            appendLog("[REQ:relay_test] got '$peerResp' from $target")
-            peerResp.toByteArray(Charsets.UTF_8)
+            val peerResp = Adbcom.channel("echo").request(text, to = target, timeoutMs = 4_000L)
+            appendLog("[REQ:relay_test] got '${peerResp.text}' from $target")
+            peerResp
         }
 
-        // Demo RPC 4: trigger pushing a unidirectional DATA log back to PC (and verify PC receives it).
-        client.onRequest("trigger_log") { req ->
-            val text = req.payloadAsText()
-            client.sendText(AdbcomClient.PEER_PC, "log", "${BuildConfig.DEMO_LABEL}:$text")
+        // Demo RPC 4: trigger pushing a unidirectional DATA log back to PC.
+        Adbcom.channel("trigger_log").onRequest { req ->
+            Adbcom.channel("log").send("${BuildConfig.DEMO_LABEL}:${req.text}")
             appendLog("[REQ:trigger_log] pushed DATA to pc")
-            "ok".toByteArray(Charsets.UTF_8)
+            Payload.of("ok")
         }
     }
 

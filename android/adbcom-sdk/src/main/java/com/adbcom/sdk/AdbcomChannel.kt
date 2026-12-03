@@ -4,105 +4,112 @@ import com.adbcom.sdk.protocol.IncomingMessage
 import com.adbcom.sdk.protocol.IncomingRequest
 
 /**
- * Channel-scoped handle for modular business plugins (e.g. `"network"`, `"log"`, `"layout"`).
+ * Channel-scoped messaging handle providing the 5 core communication verbs:
+ * `post`, `send`, `request` (+ `requestAsync`), `onMessage`, and `onRequest`.
+ *
+ * Outbound calls default to [Target.PC]. Pass another `peerId` for peer-to-peer routing
+ * or [Target.ALL] to broadcast unidirectional data.
  */
 class AdbcomChannel internal constructor(
     val name: String,
     private val clientProvider: () -> AdbcomClient?,
 ) {
-    /** Non-blocking fire-and-forget send to [dst]. Returns `false` if offline or buffer full. */
-    fun post(dst: String, payload: ByteArray): Boolean =
-        clientProvider()?.post(dst, name, payload) ?: false
+    /**
+     * Non-blocking fire-and-forget send.
+     * Drops the message and returns `false` immediately when offline or if the queue is full.
+     */
+    @JvmOverloads
+    fun post(data: ByteArray, to: String = Target.PC): Boolean =
+        clientProvider()?.postInternal(to, name, data) ?: false
 
-    /** Non-blocking fire-and-forget UTF-8 text send to [dst]. Returns `false` if offline. */
-    fun postText(dst: String, text: String): Boolean =
-        post(dst, text.toByteArray(Charsets.UTF_8))
+    /** Non-blocking UTF-8 text overload of [post]. */
+    @JvmOverloads
+    fun post(text: String, to: String = Target.PC): Boolean =
+        post(text.toByteArray(Charsets.UTF_8), to)
 
-    /** Non-blocking fire-and-forget send to PC Hub (`"pc"`). Returns `false` if offline. */
-    fun postToPc(payload: ByteArray): Boolean = post(AdbcomClient.PEER_PC, payload)
+    /** Non-blocking [Payload] overload of [post]. */
+    @JvmOverloads
+    fun post(payload: Payload, to: String = Target.PC): Boolean =
+        post(payload.bytes, to)
 
-    /** Non-blocking fire-and-forget UTF-8 text send to PC Hub (`"pc"`). Returns `false` if offline. */
-    fun postToPc(text: String): Boolean = postText(AdbcomClient.PEER_PC, text)
-
-    /** Non-blocking broadcast to all other online peers (`"*"`). Returns `false` if offline. */
-    fun broadcast(payload: ByteArray): Boolean = post(AdbcomClient.PEER_BROADCAST, payload)
-
-    /** Non-blocking UTF-8 broadcast to all other online peers (`"*"`). Returns `false` if offline. */
-    fun broadcast(text: String): Boolean = postText(AdbcomClient.PEER_BROADCAST, text)
-
-    /** Suspending send to [dst]. Throws [AdbcomException] if offline or write fails. */
-    suspend fun send(dst: String, payload: ByteArray) {
+    /** Suspending reliable send. Throws [AdbcomException] if offline or write fails. */
+    suspend fun send(data: ByteArray, to: String = Target.PC) {
         val client = clientProvider()
-            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK not initialized")
-        client.send(dst, name, payload)
+            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK is not initialized")
+        client.sendInternal(to, name, data)
     }
 
-    /** Suspending UTF-8 send to [dst]. */
-    suspend fun sendText(dst: String, text: String) =
-        send(dst, text.toByteArray(Charsets.UTF_8))
+    /** Suspending UTF-8 text overload of [send]. */
+    suspend fun send(text: String, to: String = Target.PC) =
+        send(text.toByteArray(Charsets.UTF_8), to)
 
-    /** Suspending send to PC Hub (`"pc"`). */
-    suspend fun sendToPc(payload: ByteArray) = send(AdbcomClient.PEER_PC, payload)
+    /** Suspending [Payload] overload of [send]. */
+    suspend fun send(payload: Payload, to: String = Target.PC) =
+        send(payload.bytes, to)
 
-    /** Suspending UTF-8 send to PC Hub (`"pc"`). */
-    suspend fun sendToPc(text: String) = sendText(AdbcomClient.PEER_PC, text)
-
-    /** Suspending request-response to [dst]. */
+    /** Suspending request-response returning a unified [Payload] (`.text` / `.bytes`). */
     suspend fun request(
-        dst: String,
-        payload: ByteArray,
-        timeoutMs: Long = 5_000L,
-    ): ByteArray {
+        data: ByteArray = ByteArray(0),
+        to: String = Target.PC,
+        timeoutMs: Long = defaultTimeoutMs(),
+    ): Payload {
         val client = clientProvider()
-            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK not initialized")
-        return client.request(dst, name, payload, timeoutMs)
+            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK is not initialized")
+        return client.requestInternal(to, name, data, timeoutMs)
     }
 
-    /** Suspending UTF-8 request-response to [dst]. */
-    suspend fun requestText(
-        dst: String,
+    /** Suspending UTF-8 text overload of [request]. */
+    suspend fun request(
         text: String,
-        timeoutMs: Long = 5_000L,
-    ): String = request(dst, text.toByteArray(Charsets.UTF_8), timeoutMs).toString(Charsets.UTF_8)
+        to: String = Target.PC,
+        timeoutMs: Long = defaultTimeoutMs(),
+    ): Payload = request(text.toByteArray(Charsets.UTF_8), to, timeoutMs)
 
-    /** Suspending request-response to PC Hub (`"pc"`). */
-    suspend fun requestPc(
-        payload: ByteArray,
-        timeoutMs: Long = 5_000L,
-    ): ByteArray = request(AdbcomClient.PEER_PC, payload, timeoutMs)
-
-    /** Suspending UTF-8 request-response to PC Hub (`"pc"`). */
-    suspend fun requestPcText(
-        text: String,
-        timeoutMs: Long = 5_000L,
-    ): String = requestText(AdbcomClient.PEER_PC, text, timeoutMs)
+    /** Suspending [Payload] overload of [request]. */
+    suspend fun request(
+        payload: Payload,
+        to: String = Target.PC,
+        timeoutMs: Long = defaultTimeoutMs(),
+    ): Payload = request(payload.bytes, to, timeoutMs)
 
     /** Callback-based request for Java or non-coroutine callers. */
     @JvmOverloads
     fun requestAsync(
-        dst: String,
-        payload: ByteArray,
-        timeoutMs: Long = 5_000L,
-        onSuccess: (ByteArray) -> Unit,
+        data: ByteArray,
+        to: String = Target.PC,
+        timeoutMs: Long = defaultTimeoutMs(),
+        onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
         val client = clientProvider()
         if (client == null) {
-            onError(AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK not initialized"))
+            onError(AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK is not initialized"))
             return
         }
-        client.requestAsync(dst, name, payload, timeoutMs, onSuccess, onError)
+        client.requestAsyncInternal(to, name, data, timeoutMs, onSuccess, onError)
     }
 
-    /** Subscribes to incoming unidirectional `DATA` messages on this channel. */
+    /** Callback-based UTF-8 text overload of [requestAsync]. */
+    @JvmOverloads
+    fun requestAsync(
+        text: String,
+        to: String = Target.PC,
+        timeoutMs: Long = defaultTimeoutMs(),
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) = requestAsync(text.toByteArray(Charsets.UTF_8), to, timeoutMs, onSuccess, onError)
+
+    /** Subscribes to unidirectional `DATA` messages on this channel. Call `cancel()` to unregister. */
     fun onMessage(listener: (IncomingMessage) -> Unit): Subscription {
         val client = clientProvider() ?: return Subscription {}
-        return client.onMessage(name, listener)
+        return client.onMessageInternal(name, listener)
     }
 
-    /** Registers a suspend `REQ` handler on this channel. */
-    fun onRequest(handler: suspend (IncomingRequest) -> ByteArray): Subscription {
+    /** Registers a suspend `REQ` handler on this channel. Call `cancel()` to unregister. */
+    fun onRequest(handler: suspend (IncomingRequest) -> Payload): Subscription {
         val client = clientProvider() ?: return Subscription {}
-        return client.onRequest(name, handler)
+        return client.onRequestInternal(name, handler)
     }
+
+    private fun defaultTimeoutMs(): Long = clientProvider()?.defaultRequestTimeoutMs ?: 5_000L
 }

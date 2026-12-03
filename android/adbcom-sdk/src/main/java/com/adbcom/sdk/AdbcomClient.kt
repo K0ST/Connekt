@@ -7,174 +7,99 @@ import com.adbcom.sdk.protocol.ConnectionState
 import com.adbcom.sdk.protocol.IncomingMessage
 import com.adbcom.sdk.protocol.IncomingRequest
 import com.adbcom.sdk.protocol.PeerInfo
-import com.adbcom.sdk.protocol.ProtocolConstants
-import com.adbcom.sdk.protocol.TransportKind
 import com.adbcom.sdk.transport.AdbTransportClient
 import com.adbcom.sdk.transport.LanWsTransportClient
 import com.adbcom.sdk.transport.TransportClient
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Main entry point for integrating `adbcom-sdk` in an Android application.
+ * Independent `adbcom-sdk` client instance.
+ *
+ * Most applications should use the zero-boilerplate [Adbcom] singleton facade; use
+ * [AdbcomClient.create] only when managing multiple independent client lifecycles.
  */
 class AdbcomClient private constructor(
     private val session: SessionManager,
     private val config: AdbcomConfig,
 ) {
-    /** Unique stable routing ID of this App instance across all transports. */
+    /** Unique stable routing ID of this app instance across all transports. */
     val peerId: String
         get() = session.identity.peerId
 
-    /** Returns `true` if at least one transport link is currently connected. */
+    /** Returns `true` if at least one transport link is currently connected to PC Hub. */
     val isConnected: Boolean
         get() = session.isConnected
 
     /** Real-time connection state across configured transports. */
-    val connectionState: StateFlow<ConnectionState>
+    val state: StateFlow<ConnectionState>
         get() = session.connectionState
 
-    /** Live snapshot of all online peers connected to the PC Hub. */
+    /** Live snapshot of all online peers connected to PC Hub. */
     val peers: StateFlow<List<PeerInfo>>
         get() = session.peers
 
-    /** Starts background transport connection loops. Safe to call multiple times. */
+    /** Isolated runtime controller for managing transport links (`connectLan`, `disconnectLan`, etc.). */
+    val transports: TransportController = TransportController(
+        readTimeoutMsProvider = { config.readTimeoutMs },
+        replaceFn = { session.replaceTransport(it) },
+        removeFn = { session.removeTransport(it) },
+    )
+
+    internal val defaultRequestTimeoutMs: Long
+        get() = config.defaultRequestTimeoutMs
+
+    /** Starts background transport loops. Safe to call multiple times. */
     fun start() = session.start()
 
     /** Stops all active connections and background reconnect loops. */
     fun stop() = session.stop()
 
-    /** Returns a modular, channel-scoped handle for sending and handling traffic on [name]. */
+    /** Returns a channel-scoped handle exposing `post`, `send`, `request`, `onMessage`, and `onRequest`. */
     fun channel(name: String): AdbcomChannel = AdbcomChannel(name) { this }
 
-    /** Registers or replaces a transport of [transport.kind] at runtime. */
-    fun replaceTransport(transport: TransportClient) = session.replaceTransport(transport)
-
-    /** Stops and removes any transport of [kind] at runtime. */
-    fun removeTransport(kind: TransportKind) = session.removeTransport(kind)
-
-    /** Alias for [replaceTransport]. */
-    fun addTransport(transport: TransportClient) = replaceTransport(transport)
-
-    /** Dynamically connects (or switches) the LAN/Relay WebSocket URL at runtime. */
-    fun connectLan(serverUrl: String) =
-        replaceTransport(
-            LanWsTransportClient(
-                serverUrl = serverUrl,
-                readTimeoutMs = config.readTimeoutMs,
-            ),
-        )
-
-    /** Disconnects and removes the LAN WebSocket transport at runtime. */
-    fun disconnectLan() = removeTransport(TransportKind.LAN)
-
-    /** Registers a callback for unidirectional `DATA` messages arriving on [channel]. */
-    fun onMessage(channel: String, listener: (IncomingMessage) -> Unit): Subscription =
-        session.onMessage(channel, listener)
-
-    /** Unregisters a previously registered message callback for [channel]. */
-    fun removeMessageListener(channel: String, listener: (IncomingMessage) -> Unit) =
-        session.removeMessageListener(channel, listener)
-
-    /** Registers a callback for all incoming `DATA` messages regardless of channel. */
+    /** Subscribes to all incoming `DATA` messages across every channel (useful for global logging). */
     fun onAnyMessage(listener: (IncomingMessage) -> Unit): Subscription =
         session.onAnyMessage(listener)
 
-    /** Unregisters a previously registered global message callback. */
-    fun removeAnyMessageListener(listener: (IncomingMessage) -> Unit) =
-        session.removeAnyMessageListener(listener)
+    internal fun postInternal(dst: String, channel: String, data: ByteArray): Boolean =
+        session.post(dst, channel, data)
 
-    /** Registers a suspend handler for `REQ` commands arriving on [channel]. */
-    fun onRequest(channel: String, handler: suspend (IncomingRequest) -> ByteArray): Subscription =
-        session.onRequest(channel, handler)
+    internal suspend fun sendInternal(dst: String, channel: String, data: ByteArray) =
+        session.send(dst, channel, data)
 
-    /** Unregisters the request handler for [channel], returning `true` if one existed. */
-    fun removeRequestHandler(channel: String): Boolean =
-        session.removeRequestHandler(channel)
-
-    /**
-     * Non-blocking fire-and-forget send to [dst].
-     * Drops the message and returns `false` if offline or outbound queue is full.
-     */
-    fun post(dst: String, channel: String, payload: ByteArray): Boolean =
-        session.post(dst, channel, payload)
-
-    /** Non-blocking UTF-8 text send to [dst]. Returns `false` if offline. */
-    fun postText(dst: String, channel: String, text: String): Boolean =
-        post(dst, channel, text.toByteArray(Charsets.UTF_8))
-
-    /** Non-blocking fire-and-forget send to PC Hub (`"pc"`). Returns `false` if offline. */
-    fun postToPc(channel: String, payload: ByteArray): Boolean =
-        post(PEER_PC, channel, payload)
-
-    /** Non-blocking UTF-8 send to PC Hub (`"pc"`). Returns `false` if offline. */
-    fun postToPc(channel: String, text: String): Boolean =
-        postText(PEER_PC, channel, text)
-
-    /** Non-blocking UTF-8 broadcast to all other online peers (`"*"`). Returns `false` if offline. */
-    fun broadcast(channel: String, text: String): Boolean =
-        postText(PEER_BROADCAST, channel, text)
-
-    /** Sends a unidirectional `DATA` frame to [dst] (`"pc"`, another `peerId`, or `"*"`). */
-    suspend fun send(dst: String, channel: String, payload: ByteArray) =
-        session.send(dst, channel, payload)
-
-    /** Convenience helper sending a UTF-8 text payload. */
-    suspend fun sendText(dst: String, channel: String, text: String) =
-        send(dst, channel, text.toByteArray(Charsets.UTF_8))
-
-    /** Convenience helper sending a UTF-8 text payload to PC Hub (`"pc"`). */
-    suspend fun sendToPc(channel: String, text: String) =
-        sendText(PEER_PC, channel, text)
-
-    /** Sends a `REQ` frame to [dst] (`"pc"` or another `peerId`) and awaits the response bytes. */
-    suspend fun request(
+    internal suspend fun requestInternal(
         dst: String,
         channel: String,
-        payload: ByteArray,
-        timeoutMs: Long = config.defaultRequestTimeoutMs,
-    ): ByteArray = session.request(dst, channel, payload, timeoutMs)
+        data: ByteArray,
+        timeoutMs: Long,
+    ): Payload = session.request(dst, channel, data, timeoutMs)
 
-    /** Convenience helper sending a UTF-8 request and decoding the response as UTF-8. */
-    suspend fun requestText(
+    internal fun requestAsyncInternal(
         dst: String,
         channel: String,
-        text: String,
-        timeoutMs: Long = config.defaultRequestTimeoutMs,
-    ): String = request(dst, channel, text.toByteArray(Charsets.UTF_8), timeoutMs)
-        .toString(Charsets.UTF_8)
-
-    /** Convenience helper sending a UTF-8 request to PC Hub (`"pc"`). */
-    suspend fun requestPcText(
-        channel: String,
-        text: String,
-        timeoutMs: Long = config.defaultRequestTimeoutMs,
-    ): String = requestText(PEER_PC, channel, text, timeoutMs)
-
-    /** Callback-based request for Java or non-coroutine callers. */
-    @JvmOverloads
-    fun requestAsync(
-        dst: String,
-        channel: String,
-        payload: ByteArray,
-        timeoutMs: Long = config.defaultRequestTimeoutMs,
-        onSuccess: (ByteArray) -> Unit,
+        data: ByteArray,
+        timeoutMs: Long,
+        onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
-    ) = session.requestAsync(dst, channel, payload, timeoutMs, onSuccess, onError)
+    ) = session.requestAsync(dst, channel, data, timeoutMs, onSuccess, onError)
+
+    internal fun onMessageInternal(
+        channel: String,
+        listener: (IncomingMessage) -> Unit,
+    ): Subscription = session.onMessage(channel, listener)
+
+    internal fun onRequestInternal(
+        channel: String,
+        handler: suspend (IncomingRequest) -> Payload,
+    ): Subscription = session.onRequest(channel, handler)
 
     companion object {
-        const val PEER_PC: String = ProtocolConstants.PEER_PC
-        const val PEER_BROADCAST: String = ProtocolConstants.PEER_BROADCAST
-
         @Volatile
         private var defaultInstance: AdbcomClient? = null
 
         @Volatile
         private var autoInitialized: Boolean = false
 
-        /**
-         * Internal hook invoked by [com.adbcom.sdk.internal.AdbcomInitProvider].
-         * Does nothing if [init] was already called explicitly.
-         */
         internal fun initAuto(context: Context, config: AdbcomConfig) {
             synchronized(this) {
                 if (defaultInstance != null) return
@@ -210,9 +135,7 @@ class AdbcomClient private constructor(
             }
         }
 
-        /**
-         * Creates an independent [AdbcomClient] instance without starting it automatically.
-         */
+        /** Creates an independent [AdbcomClient] instance without starting it automatically. */
         @JvmStatic
         @JvmOverloads
         fun create(

@@ -1,6 +1,7 @@
 package com.adbcom.sdk.protocol
 
 import com.adbcom.sdk.ErrorCode
+import com.adbcom.sdk.Payload
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -90,51 +91,29 @@ data class IncomingMessage(
     val src: String,
     val dst: String,
     val channel: String,
-    val payload: ByteArray,
+    val payload: Payload,
 ) {
-    fun payloadAsText(): String = payload.toString(Charsets.UTF_8)
+    val bytes: ByteArray
+        get() = payload.bytes
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is IncomingMessage) return false
-        return src == other.src && dst == other.dst && channel == other.channel &&
-            payload.contentEquals(other.payload)
-    }
-
-    override fun hashCode(): Int {
-        var result = src.hashCode()
-        result = 31 * result + dst.hashCode()
-        result = 31 * result + channel.hashCode()
-        result = 31 * result + payload.contentHashCode()
-        return result
-    }
+    val text: String
+        get() = payload.text
 }
 
 /**
- * Incoming request addressed to this app, expecting a response byte array.
+ * Incoming request addressed to this app, expecting a [Payload] response.
  */
 data class IncomingRequest(
     val reqId: Int,
     val src: String,
     val channel: String,
-    val payload: ByteArray,
+    val payload: Payload,
 ) {
-    fun payloadAsText(): String = payload.toString(Charsets.UTF_8)
+    val bytes: ByteArray
+        get() = payload.bytes
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is IncomingRequest) return false
-        return reqId == other.reqId && src == other.src && channel == other.channel &&
-            payload.contentEquals(other.payload)
-    }
-
-    override fun hashCode(): Int {
-        var result = reqId
-        result = 31 * result + src.hashCode()
-        result = 31 * result + channel.hashCode()
-        result = 31 * result + payload.contentHashCode()
-        return result
-    }
+    val text: String
+        get() = payload.text
 }
 
 internal data class HelloHeader(

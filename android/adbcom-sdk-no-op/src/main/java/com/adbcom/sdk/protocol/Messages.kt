@@ -1,5 +1,7 @@
 package com.adbcom.sdk.protocol
 
+import com.adbcom.sdk.Payload
+
 data class TransportKind(val wireName: String) {
     val priority: Int = 0
 
@@ -39,16 +41,24 @@ data class IncomingMessage(
     val src: String,
     val dst: String,
     val channel: String,
-    val payload: ByteArray,
+    val payload: Payload,
 ) {
-    fun payloadAsText(): String = payload.toString(Charsets.UTF_8)
+    val bytes: ByteArray
+        get() = payload.bytes
+
+    val text: String
+        get() = payload.text
 }
 
 data class IncomingRequest(
     val reqId: Int,
     val src: String,
     val channel: String,
-    val payload: ByteArray,
+    val payload: Payload,
 ) {
-    fun payloadAsText(): String = payload.toString(Charsets.UTF_8)
+    val bytes: ByteArray
+        get() = payload.bytes
+
+    val text: String
+        get() = payload.text
 }

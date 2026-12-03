@@ -3,6 +3,7 @@ package com.adbcom.sdk.internal
 import com.adbcom.sdk.AdbcomConfig
 import com.adbcom.sdk.AdbcomException
 import com.adbcom.sdk.ErrorCode
+import com.adbcom.sdk.Payload
 import com.adbcom.sdk.Subscription
 import com.adbcom.sdk.protocol.ConnectionState
 import com.adbcom.sdk.protocol.Frame
@@ -54,12 +55,12 @@ internal class SessionManager(
     private val transportJobs = ConcurrentHashMap<TransportKind, Job>()
 
     private val activeConnections = ConcurrentHashMap<TransportKind, FrameConnection>()
-    private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<ByteArray>>()
+    private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<Payload>>()
     private val nextReqId = AtomicInteger(1)
 
     private val messageListeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(IncomingMessage) -> Unit>>()
     private val globalMessageListeners = CopyOnWriteArrayList<(IncomingMessage) -> Unit>()
-    private val requestHandlers = ConcurrentHashMap<String, suspend (IncomingRequest) -> ByteArray>()
+    private val requestHandlers = ConcurrentHashMap<String, suspend (IncomingRequest) -> Payload>()
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -167,7 +168,7 @@ internal class SessionManager(
         globalMessageListeners.remove(listener)
     }
 
-    fun onRequest(channel: String, handler: suspend (IncomingRequest) -> ByteArray): Subscription {
+    fun onRequest(channel: String, handler: suspend (IncomingRequest) -> Payload): Subscription {
         requestHandlers[channel] = handler
         return Subscription { requestHandlers.remove(channel, handler) }
     }
@@ -194,7 +195,7 @@ internal class SessionManager(
         channel: String,
         payload: ByteArray,
         timeoutMs: Long = config.defaultRequestTimeoutMs,
-        onSuccess: (ByteArray) -> Unit,
+        onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
         val activeScope = scope
@@ -227,7 +228,7 @@ internal class SessionManager(
         channel: String,
         payload: ByteArray,
         timeoutMs: Long = config.defaultRequestTimeoutMs,
-    ): ByteArray {
+    ): Payload {
         if (dst == ProtocolConstants.PEER_BROADCAST || dst.isBlank()) {
             throw AdbcomException(ErrorCode.INVALID_REQUEST, "Invalid request destination: '$dst'")
         }
@@ -235,7 +236,7 @@ internal class SessionManager(
             ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
 
         val reqId = allocReqId()
-        val deferred = CompletableDeferred<ByteArray>()
+        val deferred = CompletableDeferred<Payload>()
         pendingRequests[reqId] = deferred
 
         val header = RouteHeader(src = identity.peerId, dst = dst, ch = channel)
@@ -397,7 +398,7 @@ internal class SessionManager(
                     src = route.src,
                     dst = route.dst,
                     channel = route.ch,
-                    payload = frame.payload,
+                    payload = Payload(frame.payload),
                 )
                 globalMessageListeners.forEach { listener ->
                     runCatching { listener(msg) }
@@ -413,7 +414,7 @@ internal class SessionManager(
                     reqId = frame.reqId,
                     src = route.src,
                     channel = route.ch,
-                    payload = frame.payload,
+                    payload = Payload(frame.payload),
                 )
                 val handler = requestHandlers[route.ch]
                 scope?.launch {
@@ -429,7 +430,7 @@ internal class SessionManager(
                         return@launch
                     }
                     try {
-                        val respBytes = handler(req)
+                        val respPayload = handler(req)
                         val respHdr = RouteHeader(
                             src = identity.peerId,
                             dst = route.src,
@@ -438,7 +439,7 @@ internal class SessionManager(
                         val respFrame = Frame.withJsonHeader(
                             type = FrameType.RESP,
                             jsonHeader = respHdr.toJsonString(),
-                            payload = respBytes,
+                            payload = respPayload.bytes,
                             reqId = frame.reqId,
                         )
                         conn.writeFrame(respFrame)
@@ -468,7 +469,7 @@ internal class SessionManager(
                         ),
                     )
                 } else {
-                    waiter.complete(frame.payload)
+                    waiter.complete(Payload(frame.payload))
                 }
             }
             else -> Unit

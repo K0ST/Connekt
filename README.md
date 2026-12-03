@@ -58,13 +58,16 @@ dependencies {
     releaseImplementation("com.adbcom:adbcom-sdk-no-op:0.1.0")
 }
 ```
-引入依赖后即自动通过 ADB 连接 PC（如需自定义可在 `Application.onCreate()` 调用 `Adbcom.init(this) { ... }`），在任意业务模块一行即可收发：
+引入依赖后即自动通过 ADB 连接 PC（如需自定义可在 `Application.onCreate()` 调用 `Adbcom.init(this) { ... }`），在任意业务模块通过 `channel` 一行收发：
 ```kotlin
 val net = Adbcom.channel("network")
-net.postToPc("""{"url":"/api/user","status":200}""") // 非阻塞，离线直接返回 false
+net.post("""{"url":"/api/user","status":200}""") // 默认发给 PC，非阻塞，离线返回 false
 
-val sub = net.onRequest { req -> dumpLayoutBytes() }
-sub.cancel() // 随时干净反注册
+val sub = net.onRequest { req -> Payload.of("echo:${req.text}") }
+sub.cancel() // 唯一反注册方式
+
+// 运行期切换局域网（隔离在 transports 命名空间）
+Adbcom.transports.connectLan("ws://192.168.1.10:9527/ws")
 ```
 
 ### 2. PC 侧跨语言 Sidecar 集成（零端口冲突）
