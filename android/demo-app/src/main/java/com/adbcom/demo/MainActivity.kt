@@ -24,6 +24,12 @@ class MainActivity : Activity() {
         val app = application as DemoApp
         val client = app.client
 
+        // Allow passing `--es lan_url ws://10.0.2.2:9527/ws` via `adb shell am start` for automated testing.
+        intent?.getStringExtra("lan_url")?.takeIf { it.isNotBlank() }?.let { url ->
+            client.connectLan(url)
+            app.appendLog("Connecting LAN WS: $url")
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(36, 36, 36, 36)
@@ -124,7 +130,7 @@ class MainActivity : Activity() {
                 } else {
                     "Online Peers (${peers.size}):\n" + peers.joinToString("\n") { p ->
                         val selfTag = if (p.peerId == client.peerId) " [self]" else ""
-                        " • ${p.appName} (${p.peerId}) via ${p.activeTransport.wireName}$selfTag"
+                        " - ${p.appName} (${p.peerId}) via ${p.activeTransport.wireName}$selfTag"
                     }
                 }
                 peersText.text = summary

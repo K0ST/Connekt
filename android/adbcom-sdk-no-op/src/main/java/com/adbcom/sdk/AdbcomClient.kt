@@ -19,6 +19,8 @@ class AdbcomClient private constructor() {
 
     fun start() = Unit
     fun stop() = Unit
+    fun addTransport(transport: TransportClient) = Unit
+    fun connectLan(serverUrl: String) = Unit
     fun onMessage(channel: String, listener: (IncomingMessage) -> Unit) = Unit
     fun removeMessageListener(channel: String, listener: (IncomingMessage) -> Unit) = Unit
     fun onAnyMessage(listener: (IncomingMessage) -> Unit) = Unit

@@ -39,12 +39,13 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class SessionManager(
     val identity: LocalIdentity,
     private val config: AdbcomConfig,
-    private val transports: List<TransportClient>,
+    initialTransports: List<TransportClient>,
 ) {
     private val tag = "AdbcomSDK"
 
     private val running = AtomicBoolean(false)
     private var scope: CoroutineScope? = null
+    private val transports = CopyOnWriteArrayList<TransportClient>(initialTransports)
 
     private val activeConnections = ConcurrentHashMap<TransportKind, FrameConnection>()
     private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<ByteArray>>()
@@ -68,6 +69,16 @@ internal class SessionManager(
 
         for (transport in transports) {
             newScope.launch {
+                runTransportLoop(transport)
+            }
+        }
+    }
+
+    /** Registers an additional transport at runtime and launches its loop if already started. */
+    fun addTransport(transport: TransportClient) {
+        transports.add(transport)
+        if (running.get()) {
+            scope?.launch {
                 runTransportLoop(transport)
             }
         }

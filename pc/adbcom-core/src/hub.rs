@@ -4,7 +4,9 @@ use crate::protocol::{
     FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
 };
 use crate::registry::{now_ms, PeerRegistry, RegisterOutcome, UnregisterOutcome};
-use crate::transport::{AdbConfig, AdbTransport, InboundConnection, Transport};
+use crate::transport::{
+    AdbConfig, AdbTransport, InboundConnection, LanWsConfig, LanWsTransport, Transport,
+};
 use bytes::Bytes;
 use std::collections::HashMap;
 use std::future::Future;
@@ -255,6 +257,11 @@ impl AdbcomHubBuilder {
     /// Convenience helper to enable the default [`AdbTransport`].
     pub fn with_adb(self, config: AdbConfig) -> Self {
         self.with_transport(AdbTransport::new(config))
+    }
+
+    /// Convenience helper to enable the standalone [`LanWsTransport`].
+    pub fn with_lan_ws(self, config: LanWsConfig) -> Self {
+        self.with_transport(LanWsTransport::new(config))
     }
 
     /// Starts the hub and all registered transports.

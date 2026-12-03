@@ -111,7 +111,7 @@ class SessionManagerTest {
         val session = SessionManager(
             identity = testIdentity,
             config = testConfig,
-            transports = listOf(ScriptedTransport(TransportKind.ADB, mutableListOf(conn))),
+            initialTransports = listOf(ScriptedTransport(TransportKind.ADB, mutableListOf(conn))),
         )
 
         val receivedMsgs = mutableListOf<String>()
@@ -226,7 +226,7 @@ class SessionManagerTest {
         val session = SessionManager(
             identity = testIdentity,
             config = testConfig,
-            transports = listOf(
+            initialTransports = listOf(
                 ScriptedTransport(TransportKind.LAN, mutableListOf(lanConn)),
                 ScriptedTransport(TransportKind.ADB, mutableListOf(adbConn)),
             ),

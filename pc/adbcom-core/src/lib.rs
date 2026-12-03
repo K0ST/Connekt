@@ -13,6 +13,6 @@ pub use protocol::{
     TransportKind, PEER_BROADCAST, PEER_PC,
 };
 pub use transport::{
-    AdbClient, AdbConfig, AdbDevice, AdbTransport, ConnectionMeta, FrameReader, FrameWriter,
-    InboundConnection, Transport,
+    AdbClient, AdbConfig, AdbDevice, AdbTransport, ConnectionMeta, DiscoveryBeacon, FrameReader,
+    FrameWriter, InboundConnection, LanWsConfig, LanWsTransport, Transport,
 };

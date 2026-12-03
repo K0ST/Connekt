@@ -32,7 +32,7 @@ impl TestDaemon {
             listen_addr: addr.to_string(),
             adb_enabled: false,
             adb_reverse_port: 19527,
-            lan_ws_enabled: false,
+            lan_ws_enabled: true,
             control_request_timeout: Duration::from_secs(2),
         };
         let state = DaemonState::new(hub.clone(), cfg).await;
@@ -493,4 +493,92 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
     let err_json: Value = serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
     assert_eq!(err_json["event"], "error");
     assert_eq!(err_json["err_code"], "INVALID_REQUEST");
+}
+
+#[tokio::test]
+async fn daemon_unified_port_accepts_lan_device_ws_and_serves_control_api() {
+    let daemon = TestDaemon::start().await;
+    let http = reqwest::Client::new();
+
+    // Connect a simulated Android LAN device to `/ws` on the exact same port as `/api/v1/*`.
+    let device_ws_url = format!("ws://{}/ws", daemon.addr);
+    let (mut dev_ws, _) = tokio_tungstenite::connect_async(&device_ws_url)
+        .await
+        .unwrap();
+
+    let hello = HelloHeader {
+        peer_id: "lan1/com.wifi.app".into(),
+        device_id: "dev-wifi".into(),
+        package_name: "com.wifi.app".into(),
+        app_name: "WiFi App".into(),
+        process_name: "com.wifi.app".into(),
+        pid: 777,
+        platform: "android".into(),
+        model: "Pixel 9".into(),
+        manufacturer: "Google".into(),
+        os_version: "15".into(),
+        transport: TransportKind::Lan,
+        sdk_version: "0.1.0".into(),
+    };
+    let hello_bytes = Frame::with_json_header(FrameType::Hello, &hello, Bytes::new())
+        .unwrap()
+        .encode()
+        .unwrap();
+    dev_ws.send(WsMsg::Binary(hello_bytes)).await.unwrap();
+
+    // Read HELLO_ACK over WebSocket binary frame.
+    let ack_msg = tokio::time::timeout(Duration::from_secs(2), dev_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ack_frame = match ack_msg {
+        WsMsg::Binary(b) => Frame::decode(&b).unwrap(),
+        other => panic!("expected Binary HELLO_ACK, got {other:?}"),
+    };
+    assert_eq!(ack_frame.frame_type, FrameType::HelloAck);
+
+    // Verify peer appears in `/api/v1/peers` with `active_transport == "lan"`.
+    let peers_resp: Value = http
+        .get(daemon.http_url("/api/v1/peers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(peers_resp["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(peers_resp["peers"][0]["peer_id"], "lan1/com.wifi.app");
+    assert_eq!(peers_resp["peers"][0]["active_transport"], "lan");
+
+    // Send a REST `/api/v1/send` -> arrives on the LAN WebSocket device!
+    let send_res: Value = http
+        .post(daemon.http_url("/api/v1/send"))
+        .json(&json!({
+            "dst": "lan1/com.wifi.app",
+            "ch": "wifi_ch",
+            "payload": "over-lan-ws"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(send_res["ok"], true);
+
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(2), dev_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let WsMsg::Binary(b) = next {
+            let f = Frame::decode(&b).unwrap();
+            if f.frame_type == FrameType::Data {
+                assert_eq!(f.payload, Bytes::from_static(b"over-lan-ws"));
+                break;
+            }
+        }
+    }
 }

@@ -46,13 +46,31 @@ adbcom/
 - [通信协议规范 (docs/protocol.md)](docs/protocol.md)
 - [PC Control API 集成规范 (docs/control-api.md)](docs/control-api.md)
 
+## 快速开始
+
+### 1. 启动 PC Sidecar 守护进程与 Web 调试台
+```bash
+cd pc
+cargo run -p adbcom-daemon -- --listen 0.0.0.0:9527
+```
+启动后访问 `http://127.0.0.1:9527/` 即可打开内置 Web 调试台；外部 PC 项目（Electron / Python / Go 等）可直接对接 `http://127.0.0.1:9527/api/v1` 与 `ws://127.0.0.1:9527/api/v1/control`。
+
+### 2. 运行双端单元测试与集成测试
+```bash
+# Rust 核心库 + Daemon 全量测试
+cargo test --manifest-path pc/Cargo.toml --workspace
+
+# Android SDK 单元测试 + Release no-op 校验
+./android/gradlew -p android :adbcom-sdk:testDebugUnitTest :demo-app:assembleAppADebug :demo-app:assembleAppBDebug :demo-app:assembleAppARelease
+```
+
 ## 开发路线图
 
 - [x] **Phase 0**：协议定稿、Control API 规范与 Monorepo 脚手架
 - [x] **Phase 1**：Rust 核心库 (`adbcom-core`) + 协议单测 + ADB 链路打通
 - [x] **Phase 2**：Android SDK (`adbcom-sdk` / `no-op`) + 多 App Demo 端到端联调
 - [x] **Phase 3**：PC Sidecar Daemon + 本地 Control API + 内置极简 Web 调试台
-- [ ] **Phase 4**：局域网 WebSocket 链路 + 多链路自动合并与断线无感切换
+- [x] **Phase 4**：局域网 WebSocket 链路 + 多链路自动合并与断线无感切换
 
 ## License
 

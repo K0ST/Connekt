@@ -1,3 +1,6 @@
+use adbcom_core::transport::{
+    default_hub_name, spawn_udp_discovery_broadcaster, DEFAULT_LAN_DISCOVERY_PORT,
+};
 use adbcom_core::{AdbConfig, AdbcomHub, HubConfig};
 use adbcom_daemon::{serve, ControlServerConfig, DaemonState};
 use clap::Parser;
@@ -14,13 +17,25 @@ use tracing_subscriber::EnvFilter;
     about = "Cross-language Sidecar daemon & Web Debugger for adbcom"
 )]
 struct Cli {
-    /// HTTP / WebSocket Control API listen address.
-    #[arg(long, env = "ADBCOM_LISTEN", default_value = "127.0.0.1:9527")]
+    /// HTTP / WebSocket Control API & LAN device `/ws` listen address.
+    #[arg(long, env = "ADBCOM_LISTEN", default_value = "0.0.0.0:9527")]
     listen: String,
 
     /// Disable the default ADB reverse transport.
     #[arg(long, default_value_t = false)]
     no_adb: bool,
+
+    /// Disable the LAN WebSocket (`/ws`) device transport.
+    #[arg(long, default_value_t = false)]
+    no_lan_ws: bool,
+
+    /// Disable UDP broadcast discovery beacons for LAN clients.
+    #[arg(long, default_value_t = false)]
+    no_udp_discovery: bool,
+
+    /// UDP port used for LAN discovery broadcasts.
+    #[arg(long, env = "ADBCOM_DISCOVERY_PORT", default_value_t = DEFAULT_LAN_DISCOVERY_PORT)]
+    discovery_port: u16,
 
     /// Local ADB server TCP address (defaults to 127.0.0.1:${ANDROID_ADB_SERVER_PORT:-5037}).
     #[arg(long, env = "ADBCOM_ADB_SERVER")]
@@ -63,12 +78,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let hub = builder.start().await?;
+    let lan_enabled = !cli.no_lan_ws;
 
     let server_cfg = ControlServerConfig {
         listen_addr: cli.listen.clone(),
         adb_enabled: !cli.no_adb,
         adb_reverse_port: cli.adb_reverse_port,
-        lan_ws_enabled: false,
+        lan_ws_enabled: lan_enabled,
         control_request_timeout: Duration::from_millis(cli.control_request_timeout_ms),
     };
 
@@ -76,15 +92,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(&cli.listen).await?;
     let bound_addr = listener.local_addr()?;
 
+    let shutdown = CancellationToken::new();
+    if lan_enabled && !cli.no_udp_discovery {
+        spawn_udp_discovery_broadcaster(
+            bound_addr.port(),
+            default_hub_name(),
+            cli.discovery_port,
+            Duration::from_secs(2),
+            shutdown.clone(),
+        );
+    }
+
     info!(
         control_api = %format!("http://{bound_addr}/api/v1"),
         web_ui = %format!("http://{bound_addr}/"),
+        lan_ws = %format!("ws://{bound_addr}/ws"),
         adb_enabled = !cli.no_adb,
+        lan_ws_enabled = lan_enabled,
         adb_reverse_port = cli.adb_reverse_port,
         "adbcom-daemon started"
     );
 
-    let shutdown = CancellationToken::new();
     let sig_shutdown = shutdown.clone();
     let sig_hub = hub.clone();
     tokio::spawn(async move {

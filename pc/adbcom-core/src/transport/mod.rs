@@ -1,5 +1,6 @@
 pub mod adb;
 pub mod tcp;
+pub mod ws;
 
 use crate::error::Result;
 use crate::protocol::{Frame, TransportKind};
@@ -9,6 +10,11 @@ use tokio_util::sync::CancellationToken;
 
 pub use adb::{AdbClient, AdbConfig, AdbDevice, AdbTransport};
 pub use tcp::{into_tcp_frame_connection, TcpFrameReader, TcpFrameWriter};
+pub use ws::{
+    default_hub_name, into_ws_frame_connection, spawn_udp_discovery_broadcaster, DiscoveryBeacon,
+    LanWsConfig, LanWsTransport, WsFrameReader, WsFrameWriter, DEFAULT_LAN_DISCOVERY_PORT,
+    DEFAULT_LAN_WS_PATH,
+};
 
 /// Metadata attached by a `Transport` to every newly accepted connection.
 #[derive(Debug, Clone)]

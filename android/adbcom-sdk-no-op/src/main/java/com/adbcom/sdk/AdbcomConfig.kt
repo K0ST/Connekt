@@ -3,6 +3,10 @@ package com.adbcom.sdk
 data class AdbcomConfig(
     val enableAdb: Boolean = true,
     val adbReversePort: Int = 19527,
+    val enableLan: Boolean = false,
+    val lanServerUrl: String? = null,
+    val enableLanDiscovery: Boolean = true,
+    val lanDiscoveryPort: Int = 19528,
     val appName: String? = null,
     val maxReconnectDelayMs: Long = 5_000L,
     val handshakeTimeoutMs: Long = 5_000L,

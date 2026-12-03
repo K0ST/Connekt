@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 adbcom-core = { path = "../adbcom-core" }
+async-trait.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes.workspace = true

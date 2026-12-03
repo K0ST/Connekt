@@ -9,6 +9,7 @@ import com.adbcom.sdk.protocol.IncomingRequest
 import com.adbcom.sdk.protocol.PeerInfo
 import com.adbcom.sdk.protocol.ProtocolConstants
 import com.adbcom.sdk.transport.AdbTransportClient
+import com.adbcom.sdk.transport.LanWsTransportClient
 import com.adbcom.sdk.transport.TransportClient
 import kotlinx.coroutines.flow.StateFlow
 
@@ -35,6 +36,13 @@ class AdbcomClient private constructor(
 
     /** Stops all active connections and background reconnect loops. */
     fun stop() = session.stop()
+
+    /** Dynamically registers an additional transport (e.g. a user-entered LAN WebSocket URL). */
+    fun addTransport(transport: TransportClient) = session.addTransport(transport)
+
+    /** Convenience helper to dynamically connect to a LAN/Relay WebSocket URL at runtime. */
+    fun connectLan(serverUrl: String) =
+        addTransport(LanWsTransportClient(serverUrl = serverUrl, readTimeoutMs = 35_000))
 
     /** Registers a callback for unidirectional `DATA` messages arriving on [channel]. */
     fun onMessage(channel: String, listener: (IncomingMessage) -> Unit) =
@@ -122,6 +130,16 @@ class AdbcomClient private constructor(
                     add(
                         AdbTransportClient(
                             port = config.adbReversePort,
+                            readTimeoutMs = config.readTimeoutMs,
+                        ),
+                    )
+                }
+                if (config.enableLan || config.lanServerUrl != null) {
+                    add(
+                        LanWsTransportClient(
+                            serverUrl = config.lanServerUrl,
+                            enableUdpDiscovery = config.enableLanDiscovery,
+                            discoveryPort = config.lanDiscoveryPort,
                             readTimeoutMs = config.readTimeoutMs,
                         ),
                     )

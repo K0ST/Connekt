@@ -1,5 +1,6 @@
 pub mod api;
 pub mod ws_control;
+pub mod ws_device;
 
 use adbcom_core::{AdbcomHub, ErrorCode};
 use axum::response::Html;
@@ -35,7 +36,7 @@ impl Default for ControlServerConfig {
             listen_addr: "0.0.0.0:9527".to_string(),
             adb_enabled: true,
             adb_reverse_port: 19527,
-            lan_ws_enabled: false,
+            lan_ws_enabled: true,
             control_request_timeout: Duration::from_secs(10),
         }
     }
@@ -116,6 +117,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
 
     Router::new()
         .route("/", get(serve_web_ui))
+        .route("/ws", get(ws_device::device_ws_handler))
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/peers", get(api::list_peers))
         .route("/api/v1/send", post(api::send_message))
