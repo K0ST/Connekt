@@ -1,0 +1,214 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 572" width="1200" height="572" role="img" aria-label="AdbCom System Architecture Overview">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace; }
+      .overline { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; }
+      .title { font-size: 19.5px; font-weight: 700; }
+      .col-hdr { font-size: 11px; font-weight: 700; letter-spacing: 0.9px; }
+      .card-title { font-size: 13.5px; font-weight: 600; }
+      .sub { font-size: 11.5px; }
+      .mono-sm { font-size: 11px; font-weight: 500; }
+      .tag { font-size: 10px; font-weight: 600; letter-spacing: 0.4px; }
+    </style>
+
+    <pattern id="dots-light" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#E5E5EC" />
+    </pattern>
+
+    <marker id="arr-usb-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#E5440B" />
+    </marker>
+    <marker id="arr-lan-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#16A34A" />
+    </marker>
+    <marker id="arr-pc-light" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB" />
+    </marker>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="0.75" y="0.75" width="1198.5" height="570.5" rx="16" fill="#FAFAFB" stroke="#E2E2E8" stroke-width="1.5" />
+  <rect x="16" y="72" width="1168" height="482" rx="12" fill="url(#dots-light)" opacity="0.75" />
+
+  <!-- Top Header -->
+  <text x="28" y="32" class="mono overline" fill="#C2410C">HOW ADBCOM WORKS</text>
+  <text x="28" y="55" class="sans title" fill="#0E0E10">One Rust Hub bridging Android apps &amp; PC tools over USB + LAN</text>
+
+  <!-- Top-right Legend -->
+  <circle cx="766" cy="46" r="4" fill="#E5440B" />
+  <text x="776" y="50" class="sans sub" fill="#52525C">ADB Reverse (Primary)</text>
+  <line x1="920" y1="46" x2="938" y2="46" stroke="#16A34A" stroke-width="2" stroke-dasharray="4 3" />
+  <text x="946" y="50" class="sans sub" fill="#52525C">LAN WS (Failover)</text>
+  <circle cx="1072" cy="46" r="4" fill="#2563EB" />
+  <text x="1082" y="50" class="sans sub" fill="#52525C">Control API</text>
+
+  <!-- Column Headers -->
+  <text x="32" y="96" class="mono col-hdr" fill="#71717C">ANDROID PEERS  ·  adbcom-sdk</text>
+  <text x="386" y="96" class="mono col-hdr" fill="#71717C">PC HUB  ·  adbcom-core + adbcom-daemon (RUST)</text>
+  <text x="892" y="96" class="mono col-hdr" fill="#71717C">PC ECOSYSTEM  ·  ZERO-DEP</text>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 1: ANDROID PEERS                                               -->
+  <!-- ===================================================================== -->
+
+  <!-- Phone A (Multi-App over USB) -->
+  <rect x="32" y="110" width="280" height="162" rx="12" fill="#FFFFFF" stroke="#E2E2E8" stroke-width="1.4" />
+  <text x="48" y="135" class="sans card-title" fill="#0E0E10">Phone A  ·  Pixel 9</text>
+  <rect x="242" y="120" width="56" height="20" rx="5" fill="rgba(255, 90, 31, 0.10)" stroke="rgba(255, 90, 31, 0.40)" stroke-width="1" />
+  <text x="270" y="133.5" text-anchor="middle" class="mono tag" fill="#C2410C">USB</text>
+
+  <rect x="46" y="148" width="252" height="44" rx="8" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+  <circle cx="62" cy="170" r="3.5" fill="#15803D" />
+  <text x="74" y="166" class="sans card-title" style="font-size:12.5px" fill="#0E0E10">App A  (Shop)</text>
+  <text x="74" y="182" class="mono mono-sm" fill="#52525C">com.demo.shop  ·  :19527</text>
+
+  <rect x="46" y="200" width="252" height="44" rx="8" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+  <circle cx="62" cy="222" r="3.5" fill="#15803D" />
+  <text x="74" y="218" class="sans card-title" style="font-size:12.5px" fill="#0E0E10">App B  (Chat)</text>
+  <text x="74" y="234" class="mono mono-sm" fill="#52525C">com.demo.chat  ·  :19527</text>
+
+  <text x="48" y="261" class="sans sub" style="font-size:10.5px" fill="#71717C">Multiple apps share one loopback · zero root</text>
+
+  <!-- Phone B (Dual-link USB + Wi-Fi Failover) -->
+  <rect x="32" y="288" width="280" height="118" rx="12" fill="#FFFFFF" stroke="rgba(255, 90, 31, 0.40)" stroke-width="1.4" />
+  <text x="48" y="313" class="sans card-title" fill="#0E0E10">Phone B  ·  Xiaomi 14</text>
+  <rect x="214" y="298" width="84" height="20" rx="5" fill="rgba(255, 90, 31, 0.10)" stroke="rgba(255, 90, 31, 0.40)" stroke-width="1" />
+  <text x="256" y="311.5" text-anchor="middle" class="mono tag" fill="#C2410C">USB + LAN</text>
+
+  <rect x="46" y="326" width="252" height="44" rx="8" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+  <circle cx="62" cy="348" r="3.5" fill="#15803D" />
+  <text x="74" y="344" class="sans card-title" style="font-size:12.5px" fill="#0E0E10">App C  (Media)</text>
+  <text x="74" y="360" class="mono mono-sm" fill="#52525C">com.demo.media  ·  2 links merged</text>
+
+  <text x="48" y="392" class="sans sub" style="font-size:10.5px" fill="#C2410C">USB preferred · unplugging fails over to Wi-Fi</text>
+
+  <!-- Phone C (Wi-Fi Only) -->
+  <rect x="32" y="422" width="280" height="110" rx="12" fill="#FFFFFF" stroke="#E2E2E8" stroke-width="1.4" />
+  <text x="48" y="447" class="sans card-title" fill="#0E0E10">Phone C  ·  Wireless</text>
+  <rect x="234" y="432" width="64" height="20" rx="5" fill="rgba(21, 128, 61, 0.10)" stroke="rgba(21, 128, 61, 0.32)" stroke-width="1" />
+  <text x="266" y="445.5" text-anchor="middle" class="mono tag" fill="#15803D">WI-FI</text>
+
+  <rect x="46" y="460" width="252" height="44" rx="8" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+  <circle cx="62" cy="482" r="3.5" fill="#15803D" />
+  <text x="74" y="478" class="sans card-title" style="font-size:12.5px" fill="#0E0E10">App D  (Inspector)</text>
+  <text x="74" y="494" class="mono mono-sm" fill="#52525C">UDP discovery or ws://&lt;pc&gt;:9527</text>
+
+  <text x="48" y="521" class="sans sub" style="font-size:10.5px" fill="#71717C">Release builds swap in adbcom-sdk-no-op</text>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 2: PC HUB (RUST)                                               -->
+  <!-- ===================================================================== -->
+
+  <rect x="386" y="110" width="440" height="422" rx="14" fill="#FFFFFF" stroke="#C8C8D2" stroke-width="1.5" />
+
+  <!-- Hub Inner Top Header -->
+  <rect x="402" y="124" width="408" height="40" rx="9" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+  <circle cx="420" cy="144" r="5" fill="#FF5A1F" />
+  <text x="434" y="148" class="sans card-title" fill="#0E0E10">AdbCom Hub</text>
+  <text x="526" y="148" class="mono mono-sm" fill="#52525C">adbcom-daemon</text>
+  <rect x="676" y="134" width="122" height="20" rx="5" fill="#ECECEF" />
+  <text x="737" y="147.5" text-anchor="middle" class="mono tag" fill="#52525C">SINGLE BINARY</text>
+
+  <!-- Band 1: ADB Reverse Transport -->
+  <rect x="402" y="176" width="408" height="62" rx="10" fill="#F4F4F6" stroke="rgba(255, 90, 31, 0.40)" stroke-width="1.2" />
+  <text x="418" y="198" class="sans card-title" style="font-size:12.5px" fill="#0E0E10">ADB Reverse Transport</text>
+  <rect x="730" y="185" width="66" height="18" rx="4" fill="rgba(255, 90, 31, 0.10)" />
+  <text x="763" y="197.5" text-anchor="middle" class="mono tag" fill="#C2410C">PRI 100</text>
+  <text x="418" y="218" class="mono mono-sm" fill="#52525C">127.0.0.1:5037  →  reverse:19527  ·  Zero-Root</text>
+  <text x="418" y="232" class="sans sub" style="font-size:10.5px" fill="#71717C">Per-device isolated loopback · coexists with adb logcat &amp; Android Studio</text>
+
+  <!-- Band 2: Core Router & 3 Primitives -->
+  <rect x="402" y="250" width="408" height="194" rx="10" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1.2" />
+  <text x="418" y="270" class="mono tag" fill="#71717C">UNIFIED BINARY FRAMING  ·  PEER REGISTRY  ·  STAR ROUTER</text>
+
+  <!-- Primitive 1: Multicast -->
+  <rect x="414" y="280" width="384" height="46" rx="8" fill="#FFFFFF" stroke="#E2E2E8" stroke-width="1" />
+  <rect x="424" y="293" width="76" height="20" rx="5" fill="rgba(255, 90, 31, 0.10)" />
+  <text x="462" y="306.5" text-anchor="middle" class="mono tag" fill="#C2410C">MULTICAST</text>
+  <text x="512" y="300" class="mono mono-sm" fill="#0E0E10">post / send  ↔  onMessage</text>
+  <text x="512" y="317" class="sans sub" style="font-size:10.5px" fill="#52525C">1 target, subset, or * · zero-copy Bytes fan-out</text>
+
+  <!-- Primitive 2: Bi-dir RPC -->
+  <rect x="414" y="334" width="384" height="46" rx="8" fill="#FFFFFF" stroke="#E2E2E8" stroke-width="1" />
+  <rect x="424" y="347" width="76" height="20" rx="5" fill="rgba(37, 99, 235, 0.10)" />
+  <text x="462" y="360.5" text-anchor="middle" class="mono tag" fill="#2563EB">RPC</text>
+  <text x="512" y="354" class="mono mono-sm" fill="#0E0E10">request  ↔  onRequest</text>
+  <text x="512" y="371" class="sans sub" style="font-size:10.5px" fill="#52525C">Correlated req_id + timeout · PC ↔ App &amp; Peer ↔ Peer</text>
+
+  <!-- Primitive 3: Zero-Copy Stream -->
+  <rect x="414" y="388" width="384" height="46" rx="8" fill="#FFFFFF" stroke="#E2E2E8" stroke-width="1" />
+  <rect x="424" y="401" width="76" height="20" rx="5" fill="rgba(21, 128, 61, 0.10)" />
+  <text x="462" y="414.5" text-anchor="middle" class="mono tag" fill="#15803D">STREAM</text>
+  <text x="512" y="408" class="mono mono-sm" fill="#0E0E10">openStream  ↔  onStream</text>
+  <text x="512" y="425" class="sans sub" style="font-size:10.5px" fill="#52525C">0-RTT · 64 KiB raw chunks (0 JSON) · meta &amp; reject()</text>
+
+  <!-- Band 3: LAN WebSocket Transport -->
+  <rect x="402" y="456" width="408" height="62" rx="10" fill="#F4F4F6" stroke="rgba(21, 128, 61, 0.32)" stroke-width="1.2" />
+  <text x="418" y="478" class="sans card-title" style="font-size:12.5px" fill="#0E0E10">LAN WebSocket Transport</text>
+  <rect x="736" y="465" width="60" height="18" rx="4" fill="rgba(21, 128, 61, 0.10)" />
+  <text x="766" y="477.5" text-anchor="middle" class="mono tag" fill="#15803D">PRI 50</text>
+  <text x="418" y="498" class="mono mono-sm" fill="#52525C">0.0.0.0:9527/ws  ·  UDP Beacon  ·  WSS-Ready</text>
+  <text x="418" y="512" class="sans sub" style="font-size:10.5px" fill="#71717C">Auto-merged with ADB per peer · seamless unplug failover</text>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 3: PC ECOSYSTEM                                                -->
+  <!-- ===================================================================== -->
+
+  <!-- Control API Group Box -->
+  <rect x="892" y="110" width="276" height="314" rx="14" fill="#FFFFFF" stroke="rgba(37, 99, 235, 0.32)" stroke-width="1.4" />
+  <rect x="904" y="122" width="252" height="26" rx="6" fill="rgba(37, 99, 235, 0.10)" />
+  <text x="1030" y="139" text-anchor="middle" class="mono tag" fill="#2563EB">CONTROL API · HTTP + BINARY WS (:9527)</text>
+
+  <!-- Client 1: Web Debugger -->
+  <rect x="904" y="158" width="252" height="78" rx="10" fill="#F4F4F6" stroke="rgba(255, 90, 31, 0.40)" stroke-width="1.2" />
+  <text x="918" y="180" class="sans card-title" style="font-size:13px" fill="#0E0E10">Built-in Web Debugger</text>
+  <rect x="1086" y="167" width="58" height="18" rx="4" fill="rgba(255, 90, 31, 0.10)" />
+  <text x="1115" y="179.5" text-anchor="middle" class="mono tag" fill="#C2410C">UI</text>
+  <text x="918" y="200" class="mono mono-sm" fill="#C2410C">http://127.0.0.1:9527</text>
+  <text x="918" y="220" class="sans sub" style="font-size:11px" fill="#52525C">Live topology, API Studio, Bench</text>
+
+  <!-- Client 2: TypeScript -->
+  <rect x="904" y="246" width="252" height="78" rx="10" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+  <text x="918" y="268" class="sans card-title" style="font-size:13px" fill="#0E0E10">TypeScript / Electron</text>
+  <rect x="1084" y="255" width="60" height="18" rx="4" fill="#ECECEF" />
+  <text x="1114" y="267.5" text-anchor="middle" class="mono tag" fill="#52525C">0 DEPS</text>
+  <text x="918" y="288" class="mono mono-sm" fill="#2563EB">@adbcom/client</text>
+  <text x="918" y="308" class="sans sub" style="font-size:11px" fill="#52525C">Node 22+, Browser &amp; Sidecar</text>
+
+  <!-- Client 3: Python -->
+  <rect x="904" y="334" width="252" height="78" rx="10" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+  <text x="918" y="356" class="sans card-title" style="font-size:13px" fill="#0E0E10">Python 3.9+</text>
+  <rect x="1084" y="343" width="60" height="18" rx="4" fill="#ECECEF" />
+  <text x="1114" y="355.5" text-anchor="middle" class="mono tag" fill="#52525C">STDLIB</text>
+  <text x="918" y="376" class="mono mono-sm" fill="#2563EB">import adbcom</text>
+  <text x="918" y="396" class="sans sub" style="font-size:11px" fill="#52525C">Pure stdlib SDK &amp; Sidecar</text>
+
+  <!-- Client 4: Rust / Tauri (In-Process) -->
+  <rect x="892" y="438" width="276" height="94" rx="14" fill="#FFFFFF" stroke="#E2E2E8" stroke-width="1.4" />
+  <text x="908" y="464" class="sans card-title" fill="#0E0E10">Rust / Tauri</text>
+  <rect x="1080" y="449" width="74" height="20" rx="5" fill="rgba(255, 90, 31, 0.10)" />
+  <text x="1117" y="462.5" text-anchor="middle" class="mono tag" fill="#C2410C">IN-PROC</text>
+  <text x="908" y="487" class="mono mono-sm" fill="#C2410C">use adbcom_core::AdbcomHub;</text>
+  <text x="908" y="510" class="sans sub" fill="#52525C">Embed Hub directly with Tokio async</text>
+
+  <!-- ===================================================================== -->
+  <!-- CONNECTING CURVES                                                     -->
+  <!-- ===================================================================== -->
+
+  <!-- Phone A -> Hub ADB Reverse (USB primary) -->
+  <path d="M 316 192 C 350 192, 348 198, 382 198" fill="none" stroke="#E5440B" stroke-width="2.2" marker-start="url(#arr-usb-light)" marker-end="url(#arr-usb-light)" />
+
+  <!-- Phone B -> Hub ADB Reverse (USB primary) + Hub LAN WS (Failover) -->
+  <path d="M 316 336 C 354 336, 348 218, 382 218" fill="none" stroke="#E5440B" stroke-width="2.2" marker-start="url(#arr-usb-light)" marker-end="url(#arr-usb-light)" />
+  <path d="M 316 362 C 354 362, 348 476, 382 476" fill="none" stroke="#16A34A" stroke-width="1.8" stroke-dasharray="5 4" marker-start="url(#arr-lan-light)" marker-end="url(#arr-lan-light)" />
+
+  <!-- Phone C -> Hub LAN WS -->
+  <path d="M 316 496 C 348 496, 348 496, 382 496" fill="none" stroke="#16A34A" stroke-width="2.2" marker-start="url(#arr-lan-light)" marker-end="url(#arr-lan-light)" />
+
+  <!-- Hub -> Control API Group (Bidirectional bus) -->
+  <line x1="830" y1="285" x2="888" y2="285" stroke="#2563EB" stroke-width="2.4" marker-start="url(#arr-pc-light)" marker-end="url(#arr-pc-light)" />
+
+  <!-- Hub Core -> Rust / Tauri In-Process -->
+  <path d="M 826 410 C 862 410, 856 485, 888 485" fill="none" stroke="#E5440B" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-usb-light)" />
+</svg>
