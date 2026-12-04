@@ -2,9 +2,6 @@ package com.adbcom.demo.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,59 +9,44 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adbcom.demo.DemoApp
 import com.adbcom.demo.InspectorEntry
 import com.adbcom.demo.LogDirection
 
-private enum class InspectorFilter(val label: String) {
-    ALL("All"),
-    INBOUND("Inbound"),
-    OUTBOUND("Outbound"),
-    RPC("RPC"),
-    ERRORS("Errors"),
-}
+private val FILTER_LABELS = listOf("All", "In", "Out", "RPC", "Err")
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InspectorTab(
     logs: List<InspectorEntry>,
     onClear: () -> Unit,
 ) {
-    var selectedFilterName by rememberSaveable { mutableStateOf(InspectorFilter.ALL.name) }
-    val selectedFilter = InspectorFilter.valueOf(selectedFilterName)
+    val p = LocalStudioPalette.current
+    var filterIndex by rememberSaveable { mutableIntStateOf(0) }
 
     val filtered = logs.filter { entry ->
-        when (selectedFilter) {
-            InspectorFilter.ALL -> true
-            InspectorFilter.INBOUND -> entry.direction == LogDirection.IN_DATA || entry.direction == LogDirection.IN_REQ
-            InspectorFilter.OUTBOUND -> entry.direction == LogDirection.OUT_DATA || entry.direction == LogDirection.OUT_REQ
-            InspectorFilter.RPC -> entry.direction == LogDirection.IN_REQ || entry.direction == LogDirection.OUT_REQ
-            InspectorFilter.ERRORS -> entry.direction == LogDirection.ERROR
+        when (filterIndex) {
+            0 -> true
+            1 -> entry.direction == LogDirection.IN_DATA || entry.direction == LogDirection.IN_REQ
+            2 -> entry.direction == LogDirection.OUT_DATA || entry.direction == LogDirection.OUT_REQ
+            3 -> entry.direction == LogDirection.IN_REQ || entry.direction == LogDirection.OUT_REQ
+            else -> entry.direction == LogDirection.ERROR
         }
     }
 
@@ -72,68 +54,55 @@ fun InspectorTab(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            FlowRow(
+            MinimalSegmentedBar(
+                options = FILTER_LABELS,
+                selectedIndex = filterIndex,
+                onSelect = { filterIndex = it },
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                InspectorFilter.entries.forEach { f ->
-                    FilterChip(
-                        selected = selectedFilter == f,
-                        onClick = { selectedFilterName = f.name },
-                        label = { Text(f.label) },
-                    )
-                }
-            }
+            )
+            Spacer(Modifier.width(4.dp))
             IconButton(onClick = onClear) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Clear inspector log")
+                Icon(
+                    imageVector = DemoIcons.Trash,
+                    contentDescription = "Clear log",
+                    tint = p.textMuted,
+                    modifier = Modifier.size(17.dp),
+                )
             }
         }
+        HairlineDivider()
 
         if (filtered.isEmpty()) {
-            Surface(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    .padding(horizontal = 20.dp, vertical = 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(28.dp),
-                    )
-                    Text(
-                        text = "No matching events yet",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Text(
-                        text = "Inbound messages, RPCs, transport switches, and errors will stream here in real time.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = "No events",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = p.textSecondary,
+                )
+                Text(
+                    text = "Frames, RPCs, and transport changes stream here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.textMuted,
+                )
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(filtered, key = { it.id }) { entry ->
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(filtered, key = { _, e -> e.id }) { idx, entry ->
                     InspectorRow(entry)
+                    if (idx < filtered.lastIndex) {
+                        HairlineDivider(modifier = Modifier.padding(start = 20.dp))
+                    }
                 }
-                item { Spacer(Modifier.height(8.dp)) }
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
     }
@@ -141,87 +110,69 @@ fun InspectorTab(
 
 @Composable
 private fun InspectorRow(entry: InspectorEntry) {
-    val (tag, color) = directionStyle(entry.direction)
-    OutlinedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+    val p = LocalStudioPalette.current
+    val (tag, tint) = directionStyle(entry.direction, p)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = color.copy(alpha = 0.16f),
-                    ) {
-                        Text(
-                            text = tag,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            color = color,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            text = entry.channel,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    if (entry.sizeBytes > 0) {
-                        Text(
-                            text = DemoApp.formatBytes(entry.sizeBytes),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                MinimalTag(text = tag, tint = tint)
                 Text(
-                    text = entry.timestamp,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = entry.channel,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.5.sp,
+                    color = p.textPrimary,
                 )
+                if (entry.sizeBytes > 0) {
+                    Text(
+                        text = DemoApp.formatBytes(entry.sizeBytes),
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        color = p.textMuted,
+                    )
+                }
             }
-
             Text(
-                text = "peer: ${entry.peer}",
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = entry.summary,
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
+                text = entry.timestamp,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 10.5.sp,
+                color = p.textMuted,
             )
         }
+
+        Text(
+            text = entry.peer,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 10.5.sp,
+            color = p.textMuted,
+        )
+
+        Text(
+            text = entry.summary,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = p.textSecondary,
+        )
     }
 }
 
-@Composable
-private fun directionStyle(dir: LogDirection): Pair<String, Color> = when (dir) {
-    LogDirection.IN_DATA -> "IN DATA" to SemanticColors.Teal
-    LogDirection.OUT_DATA -> "OUT DATA" to SemanticColors.Sky
-    LogDirection.IN_REQ -> "IN REQ" to SemanticColors.Indigo
-    LogDirection.OUT_REQ -> "OUT REQ" to SemanticColors.Emerald
-    LogDirection.ERROR -> "ERROR" to SemanticColors.Rose
-    LogDirection.SYSTEM -> "SYS" to MaterialTheme.colorScheme.onSurfaceVariant
+private fun directionStyle(dir: LogDirection, p: StudioPalette): Pair<String, Color?> = when (dir) {
+    LogDirection.IN_DATA -> "IN" to p.ok
+    LogDirection.OUT_DATA -> "OUT" to null
+    LogDirection.IN_REQ -> "IN REQ" to p.ok
+    LogDirection.OUT_REQ -> "REQ" to null
+    LogDirection.ERROR -> "ERR" to p.err
+    LogDirection.SYSTEM -> "SYS" to null
 }

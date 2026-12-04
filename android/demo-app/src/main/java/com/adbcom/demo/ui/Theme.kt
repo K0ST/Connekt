@@ -1,17 +1,22 @@
 package com.adbcom.demo.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -19,103 +24,132 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.adbcom.demo.BuildConfig
+import com.adbcom.demo.R
 
-object SemanticColors {
-    val Emerald = Color(0xFF10B981)
-    val Amber = Color(0xFFF59E0B)
-    val Rose = Color(0xFFEF4444)
-    val Indigo = Color(0xFF4F46E5)
-    val Teal = Color(0xFF0D9488)
-    val Sky = Color(0xFF0284C7)
-}
-
-private val AppALightScheme = lightColorScheme(
-    primary = Color(0xFF4F46E5),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFE0E7FF),
-    onPrimaryContainer = Color(0xFF1E1B4B),
-    secondary = Color(0xFF0EA5E9),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE0F2FE),
-    onSecondaryContainer = Color(0xFF0C4A6E),
-    tertiary = Color(0xFF0D9488),
-    background = Color(0xFFF8FAFC),
-    onBackground = Color(0xFF0F172A),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFF1F5F9),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFFE2E8F0),
+val InterFontFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
 )
 
-private val AppADarkScheme = darkColorScheme(
-    primary = Color(0xFFA5B4FC),
-    onPrimary = Color(0xFF1E1B4B),
-    primaryContainer = Color(0xFF312E81),
-    onPrimaryContainer = Color(0xFFE0E7FF),
-    secondary = Color(0xFF7DD3FC),
-    onSecondary = Color(0xFF0C4A6E),
-    secondaryContainer = Color(0xFF075985),
-    onSecondaryContainer = Color(0xFFE0F2FE),
-    tertiary = Color(0xFF5EEAD4),
-    background = Color(0xFF0B1120),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF111827),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF1E293B),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0xFF334155),
-    outlineVariant = Color(0xFF1E293B),
+val JetBrainsMonoFamily = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_medium, FontWeight.Medium),
+    Font(R.font.jetbrains_mono_semibold, FontWeight.SemiBold),
 )
 
-private val AppBLightScheme = lightColorScheme(
-    primary = Color(0xFF0D9488),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFCCFBF1),
-    onPrimaryContainer = Color(0xFF134E4A),
-    secondary = Color(0xFF4F46E5),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE0E7FF),
-    onSecondaryContainer = Color(0xFF1E1B4B),
-    tertiary = Color(0xFF0284C7),
-    background = Color(0xFFF8FAFC),
-    onBackground = Color(0xFF0F172A),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFF1F5F9),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFFE2E8F0),
+data class StudioPalette(
+    val bg: Color,
+    val surface: Color,
+    val surfaceSubtle: Color,
+    val border: Color,
+    val borderStrong: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val accentFill: Color,
+    val accentOnFill: Color,
+    val ok: Color,
+    val warn: Color,
+    val err: Color,
+    val isDark: Boolean,
 )
 
-private val AppBDarkScheme = darkColorScheme(
-    primary = Color(0xFF5EEAD4),
-    onPrimary = Color(0xFF042F2E),
-    primaryContainer = Color(0xFF115E59),
-    onPrimaryContainer = Color(0xFFCCFBF1),
-    secondary = Color(0xFFA5B4FC),
-    onSecondary = Color(0xFF1E1B4B),
-    secondaryContainer = Color(0xFF312E81),
-    onSecondaryContainer = Color(0xFFE0E7FF),
-    tertiary = Color(0xFF7DD3FC),
-    background = Color(0xFF0B1120),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF111827),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF1E293B),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0xFF334155),
-    outlineVariant = Color(0xFF1E293B),
+private val DarkPalette = StudioPalette(
+    bg = Color(0xFF09090B),
+    surface = Color(0xFF0E0E11),
+    surfaceSubtle = Color(0xFF151519),
+    border = Color(0xFF222228),
+    borderStrong = Color(0xFF34343D),
+    textPrimary = Color(0xFFFAFAFA),
+    textSecondary = Color(0xFFA1A1AA),
+    textMuted = Color(0xFF63636E),
+    accentFill = Color(0xFFFAFAFA),
+    accentOnFill = Color(0xFF09090B),
+    ok = Color(0xFF34D399),
+    warn = Color(0xFFFBBF24),
+    err = Color(0xFFF87171),
+    isDark = true,
+)
+
+private val LightPalette = StudioPalette(
+    bg = Color(0xFFFFFFFF),
+    surface = Color(0xFFFAFAFB),
+    surfaceSubtle = Color(0xFFF3F3F5),
+    border = Color(0xFFE4E4E7),
+    borderStrong = Color(0xFFC8C8D0),
+    textPrimary = Color(0xFF09090B),
+    textSecondary = Color(0xFF52525B),
+    textMuted = Color(0xFF8A8A96),
+    accentFill = Color(0xFF09090B),
+    accentOnFill = Color(0xFFFAFAFA),
+    ok = Color(0xFF059669),
+    warn = Color(0xFFD97706),
+    err = Color(0xFFDC2626),
+    isDark = false,
+)
+
+val LocalStudioPalette = staticCompositionLocalOf { DarkPalette }
+
+private val StudioTypography = Typography(
+    headlineSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.5).sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.5.sp,
+        lineHeight = 18.sp,
+        letterSpacing = (-0.1).sp,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.6.sp,
+    ),
 )
 
 @Composable
@@ -123,138 +157,274 @@ fun AdbcomDemoTheme(
     darkTheme: Boolean,
     content: @Composable () -> Unit,
 ) {
-    val isAppB = BuildConfig.DEMO_LABEL == "appB"
-    val colorScheme = when {
-        isAppB && darkTheme -> AppBDarkScheme
-        isAppB -> AppBLightScheme
-        darkTheme -> AppADarkScheme
-        else -> AppALightScheme
+    val palette = if (darkTheme) DarkPalette else LightPalette
+    val colorScheme = if (darkTheme) {
+        darkColorScheme(
+            primary = palette.accentFill,
+            onPrimary = palette.accentOnFill,
+            secondary = palette.textSecondary,
+            onSecondary = palette.bg,
+            background = palette.bg,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceSubtle,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.borderStrong,
+            outlineVariant = palette.border,
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.accentFill,
+            onPrimary = palette.accentOnFill,
+            secondary = palette.textSecondary,
+            onSecondary = palette.bg,
+            background = palette.bg,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceSubtle,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.borderStrong,
+            outlineVariant = palette.border,
+        )
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography(),
-        content = content,
-    )
-}
-
-@Composable
-fun StatusPill(
-    label: String,
-    color: Color,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(999.dp),
-        color = color.copy(alpha = 0.14f),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(color),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = label,
-                color = color,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-    }
-}
-
-@Composable
-fun TransportBadge(
-    wireName: String,
-    isActive: Boolean = false,
-) {
-    val color = when (wireName.lowercase()) {
-        "adb" -> SemanticColors.Indigo
-        "lan" -> SemanticColors.Teal
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = color.copy(alpha = if (isActive) 0.18f else 0.10f),
-    ) {
-        Text(
-            text = if (isActive) "${wireName.uppercase()} *" else wireName.uppercase(),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            color = color,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
+    CompositionLocalProvider(LocalStudioPalette provides palette) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = StudioTypography,
+            content = content,
         )
     }
 }
 
 @Composable
-fun MetricTile(
-    label: String,
-    value: String,
-    valueColor: Color = MaterialTheme.colorScheme.onSurface,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = label.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                letterSpacing = 0.5.sp,
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-                color = valueColor,
-            )
-        }
-    }
+fun HairlineDivider(modifier: Modifier = Modifier) {
+    val p = LocalStudioPalette.current
+    HorizontalDivider(modifier = modifier, thickness = 0.5.dp, color = p.border)
 }
 
 @Composable
-fun CardSectionTitle(
-    title: String,
-    subtitle: String? = null,
+fun SectionEyebrow(
+    text: String,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val p = LocalStudioPalette.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (subtitle != null) {
+        Text(
+            text = text.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = p.textMuted,
+        )
+        if (trailing != null) trailing()
+    }
+}
+
+@Composable
+fun LiveDotLabel(
+    label: String,
+    dotColor: Color,
+    textColor: Color = LocalStudioPalette.current.textSecondary,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+        )
+    }
+}
+
+@Composable
+fun MinimalTag(
+    text: String,
+    emphasized: Boolean = false,
+    tint: Color? = null,
+) {
+    val p = LocalStudioPalette.current
+    val fg = tint ?: if (emphasized) p.textPrimary else p.textSecondary
+    val borderColor = tint?.copy(alpha = 0.35f) ?: if (emphasized) p.borderStrong else p.border
+    val bg = tint?.copy(alpha = 0.08f) ?: if (emphasized) p.surfaceSubtle else Color.Transparent
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = bg,
+        border = BorderStroke(0.75.dp, borderColor),
+    ) {
+        Text(
+            text = text.uppercase(),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 10.sp,
+            fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+        )
+    }
+}
+
+@Composable
+fun MinimalChoicePill(
+    label: String,
+    selected: Boolean,
+    mono: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val p = LocalStudioPalette.current
+    val bg = if (selected) p.accentFill else Color.Transparent
+    val fg = if (selected) p.accentOnFill else p.textSecondary
+    val borderColor = if (selected) p.accentFill else p.border
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .border(0.75.dp, borderColor, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontFamily = if (mono) JetBrainsMonoFamily else InterFontFamily,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = fg,
+        )
+    }
+}
+
+@Composable
+fun MinimalSegmentedBar(
+    options: List<String>,
+    selectedIndex: Int,
+    mono: Boolean = false,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalStudioPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(p.surfaceSubtle)
+            .border(0.75.dp, p.border, RoundedCornerShape(8.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (selected) p.bg else Color.Transparent)
+                    .then(
+                        if (selected) {
+                            Modifier.border(0.5.dp, p.borderStrong, RoundedCornerShape(5.dp))
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clickable { onSelect(idx) },
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = label,
+                    fontFamily = if (mono) JetBrainsMonoFamily else InterFontFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    color = if (selected) p.textPrimary else p.textSecondary,
                 )
             }
         }
-        if (trailing != null) {
-            trailing()
-        }
+    }
+}
+
+@Composable
+fun StudioButton(
+    label: String,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    mono: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalStudioPalette.current
+    val alpha = if (enabled) 1f else 0.38f
+    val bg = when {
+        primary -> p.accentFill.copy(alpha = alpha)
+        danger -> p.err.copy(alpha = 0.10f * alpha)
+        else -> Color.Transparent
+    }
+    val fg = when {
+        primary -> p.accentOnFill
+        danger -> p.err.copy(alpha = alpha)
+        else -> p.textPrimary.copy(alpha = alpha)
+    }
+    val borderColor = when {
+        primary -> Color.Transparent
+        danger -> p.err.copy(alpha = 0.35f * alpha)
+        else -> p.borderStrong.copy(alpha = alpha)
+    }
+
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(bg)
+            .border(0.75.dp, borderColor, RoundedCornerShape(7.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontFamily = if (mono) JetBrainsMonoFamily else InterFontFamily,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = fg,
+        )
+    }
+}
+
+@Composable
+fun StatColumn(
+    label: String,
+    value: String,
+    valueColor: Color = LocalStudioPalette.current.textPrimary,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalStudioPalette.current
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = label.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = p.textMuted,
+        )
+        Text(
+            text = value,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = (-0.4).sp,
+            color = valueColor,
+        )
     }
 }

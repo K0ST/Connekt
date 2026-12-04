@@ -4,174 +4,273 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>adbcom Debugger</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Crect width='64' height='64' rx='14' fill='%23111114'/%3E%3Cg transform='rotate(45 32 32)'%3E%3Crect x='13' y='22.5' width='38' height='19' rx='9.5' stroke='%23C8C8D0' stroke-width='5.5'/%3E%3C/g%3E%3Cg transform='rotate(-45 32 32)'%3E%3Crect x='13' y='22.5' width='38' height='19' rx='9.5' stroke='%23111114' stroke-width='8.5'/%3E%3Crect x='13' y='22.5' width='38' height='19' rx='9.5' stroke='%23FAFAFA' stroke-width='5.5'/%3E%3C/g%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #0b1120;
-      --bg-subtle: #111827;
-      --panel: #161f32;
-      --panel-hover: #1e293b;
-      --input: #0b1220;
-      --border: #263248;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #6366f1;
-      --accent-soft: rgba(99, 102, 241, 0.16);
-      --blue: #3b82f6;
-      --green: #10b981;
-      --green-soft: rgba(16, 185, 129, 0.15);
-      --amber: #f59e0b;
-      --amber-soft: rgba(245, 158, 11, 0.16);
-      --red: #ef4444;
-      --red-soft: rgba(239, 68, 68, 0.16);
-      --shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      --bg: #09090b;
+      --bg-sidebar: #0c0c0f;
+      --bg-subtle: #121215;
+      --bg-hover: #18181c;
+      --bg-active: #1f1f24;
+      --border: #222227;
+      --border-strong: #32323a;
+      --text: #fafafa;
+      --text-secondary: #a1a1aa;
+      --text-muted: #62626d;
+      --primary-bg: #fafafa;
+      --primary-fg: #09090b;
+      --primary-hover: #e4e4e7;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #f87171;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     }
-    [data-theme="light"] {
-      --bg: #f1f5f9;
-      --bg-subtle: #f8fafc;
-      --panel: #ffffff;
-      --panel-hover: #f1f5f9;
-      --input: #f8fafc;
-      --border: #cbd5e1;
-      --text: #0f172a;
-      --muted: #64748b;
-      --accent: #4f46e5;
-      --accent-soft: rgba(79, 70, 229, 0.1);
-      --blue: #2563eb;
-      --green: #059669;
-      --green-soft: rgba(5, 150, 105, 0.12);
-      --amber: #d97706;
-      --amber-soft: rgba(217, 119, 6, 0.12);
-      --red: #dc2626;
-      --red-soft: rgba(220, 38, 38, 0.12);
-      --shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+    html[data-theme="light"] {
+      --bg: #ffffff;
+      --bg-sidebar: #fafafa;
+      --bg-subtle: #f4f4f6;
+      --bg-hover: #eeeeef;
+      --bg-active: #e6e6e9;
+      --border: #e4e4e7;
+      --border-strong: #c8c8d0;
+      --text: #09090b;
+      --text-secondary: #52525b;
+      --text-muted: #8a8a96;
+      --primary-bg: #09090b;
+      --primary-fg: #fafafa;
+      --primary-hover: #27272a;
+      --ok: #059669;
+      --warn: #d97706;
+      --err: #dc2626;
     }
+
     * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
     body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      font-family: var(--font-sans);
       background: var(--bg);
       color: var(--text);
-      height: 100vh;
-      display: grid;
-      grid-template-rows: 56px 1fr;
+      display: flex;
+      flex-direction: column;
       overflow: hidden;
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 
-    /* Top Header */
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+    /* Top header */
     header {
+      height: 48px;
+      flex-shrink: 0;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      padding: 0 18px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 20px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-      z-index: 10;
+      gap: 16px;
     }
     .brand {
       display: flex;
       align-items: center;
-      gap: 12px;
-      font-weight: 700;
-      font-size: 15px;
-      letter-spacing: -0.2px;
-    }
-    .logo-badge {
-      width: 28px;
-      height: 28px;
-      border-radius: 8px;
-      background: linear-gradient(135deg, #6366f1, #06b6d4);
-      display: grid;
-      place-items: center;
-      color: #fff;
-      font-size: 13px;
-      font-weight: 800;
-    }
-    .header-meta {
-      display: flex;
-      align-items: center;
       gap: 10px;
-      font-size: 12px;
-      color: var(--muted);
     }
-    .status-pill {
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      display: block;
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-weight: 600;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .divider-v {
+      width: 1px;
+      height: 14px;
+      background: var(--border-strong);
+    }
+    .conn-indicator {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-size: 11.5px;
-      font-weight: 600;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
     }
-    .status-pill.ok { background: var(--green-soft); color: var(--green); }
-    .status-pill.err { background: var(--red-soft); color: var(--red); }
     .dot {
-      width: 7px;
-      height: 7px;
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
       background: currentColor;
+      flex-shrink: 0;
+    }
+    .conn-indicator.ok .dot { color: var(--ok); }
+    .conn-indicator.err .dot { color: var(--err); }
+    .conn-indicator.err { color: var(--err); }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .meta-strip {
+      font-size: 11px;
+      color: var(--text-muted);
+      letter-spacing: 0.01em;
     }
 
-    /* Main Split Layout */
-    main {
-      display: grid;
-      grid-template-columns: 310px 1fr;
-      overflow: hidden;
+    /* Buttons & inputs */
+    button {
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
+      white-space: nowrap;
+    }
+    button:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button.primary {
+      background: var(--primary-bg);
+      color: var(--primary-fg);
+      border-color: var(--primary-bg);
+    }
+    button.primary:hover {
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+    }
+    button.ghost {
+      border-color: transparent;
+      color: var(--text-secondary);
+      height: 26px;
+      padding: 0 8px;
+    }
+    button.ghost:hover {
+      background: var(--bg-hover);
+      border-color: transparent;
+      color: var(--text);
+    }
+    button.danger-outline {
+      color: var(--err);
+      border-color: var(--border);
+    }
+    button.danger-outline:hover {
+      border-color: var(--err);
+      background: rgba(248, 113, 113, 0.08);
     }
 
-    /* Left Sidebar */
-    aside {
+    input, select, textarea {
+      font-family: var(--font-sans);
+      font-size: 12.5px;
       background: var(--bg-subtle);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0 10px;
+      height: 32px;
+      outline: none;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--border-strong);
+      background: var(--bg);
+    }
+    input::placeholder, textarea::placeholder { color: var(--text-muted); }
+    textarea {
+      height: auto;
+      min-height: 76px;
+      padding: 10px 12px;
+      resize: vertical;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    /* Main split workspace */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 268px 1fr;
+      min-height: 0;
+    }
+
+    /* Left sidebar */
+    aside {
+      background: var(--bg-sidebar);
       border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      overflow: hidden;
+      min-height: 0;
     }
-    .sidebar-header {
-      padding: 14px 16px 10px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+    .aside-head {
+      height: 44px;
+      padding: 0 14px;
       border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
     }
-    .sidebar-title {
-      font-size: 11.5px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.7px;
-      color: var(--muted);
-    }
-    .sidebar-body {
-      padding: 12px;
-      overflow-y: auto;
-      flex: 1;
-    }
-    .device-group {
-      margin-bottom: 14px;
-    }
-    .device-group-label {
+    .section-eyebrow {
       font-size: 11px;
-      font-weight: 700;
-      color: var(--muted);
-      padding: 0 4px 6px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+    .aside-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+    }
+    .device-group { margin-top: 14px; }
+    .device-group-label {
       display: flex;
       justify-content: space-between;
-      align-items: center;
+      align-items: baseline;
+      padding: 4px 8px 6px;
+      font-size: 11px;
+      color: var(--text-muted);
     }
-    .peer-card {
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--panel);
-      margin-bottom: 8px;
+    .device-group-label .dev-model {
+      font-weight: 500;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 148px;
+    }
+    .peer-row {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid transparent;
       cursor: pointer;
-      transition: all 0.14s ease;
+      margin-bottom: 2px;
+      transition: background 0.1s, border-color 0.1s;
     }
-    .peer-card:hover { background: var(--panel-hover); border-color: var(--accent); }
-    .peer-card.active {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 1px var(--accent);
-      background: var(--accent-soft);
+    .peer-row:hover { background: var(--bg-hover); }
+    .peer-row.active {
+      background: var(--bg-active);
+      border-color: var(--border-strong);
     }
     .peer-top {
       display: flex;
@@ -179,464 +278,606 @@
       justify-content: space-between;
       gap: 6px;
     }
-    .peer-name { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .peer-sub { font-size: 11px; color: var(--muted); margin-top: 4px; word-break: break-all; }
-    .badges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
-    .badge {
-      font-size: 10.5px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 999px;
-      text-transform: uppercase;
-      letter-spacing: 0.3px;
-    }
-    .badge.adb { background: var(--accent-soft); color: var(--accent); }
-    .badge.lan { background: var(--green-soft); color: var(--green); }
-    .badge.neutral { background: rgba(148, 163, 184, 0.16); color: var(--muted); }
-    .badge.warn { background: var(--amber-soft); color: var(--amber); }
-    .badge.err { background: var(--red-soft); color: var(--red); }
-
-    /* Right Workspace */
-    .workspace {
-      display: grid;
-      grid-template-rows: 46px 1fr;
+    .peer-title {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text);
       overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    .tabs {
+    .peer-id {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .peer-meta {
       display: flex;
       align-items: center;
-      gap: 4px;
-      padding: 0 18px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
+      justify-content: space-between;
+      margin-top: 5px;
+      font-size: 10.5px;
+      color: var(--text-secondary);
     }
-    .tab-btn {
-      background: transparent;
-      color: var(--muted);
-      border: none;
-      border-bottom: 2px solid transparent;
-      padding: 12px 14px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
+    .link-chain {
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      border-radius: 0;
+      gap: 5px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
     }
-    .tab-btn:hover { color: var(--text); }
-    .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .link-active { color: var(--text); font-weight: 600; }
+    .copy-mini {
+      height: 20px;
+      padding: 0 6px;
+      font-size: 10px;
+      border-color: transparent;
+      color: var(--text-muted);
+      opacity: 0;
+    }
+    .peer-row:hover .copy-mini, .peer-row.active .copy-mini { opacity: 1; }
+    .copy-mini:hover { color: var(--text); background: var(--bg-subtle); border-color: var(--border); }
+
+    /* Right main column */
+    main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+    }
+    .tabs {
+      height: 44px;
+      flex-shrink: 0;
+      border-bottom: 1px solid var(--border);
+      padding: 0 22px;
+      display: flex;
+      align-items: stretch;
+      gap: 22px;
+    }
+    .tab-btn {
+      height: auto;
+      padding: 0;
+      border: none;
+      border-bottom: 1.5px solid transparent;
+      border-radius: 0;
+      color: var(--text-muted);
+      font-size: 12.5px;
+      font-weight: 500;
+      background: transparent;
+      margin-bottom: -1px;
+    }
+    .tab-btn:hover { background: transparent; color: var(--text-secondary); border-color: transparent; }
+    .tab-btn.active {
+      color: var(--text);
+      border-bottom-color: var(--text);
+    }
     .tab-count {
+      font-family: var(--font-mono);
       font-size: 10.5px;
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: var(--accent-soft);
-      color: var(--accent);
+      color: var(--text-muted);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      padding: 0 5px;
+      border-radius: 4px;
+      line-height: 16px;
     }
 
     .view {
       display: none;
-      padding: 18px 20px;
-      overflow-y: auto;
-      gap: 16px;
+      flex: 1;
       flex-direction: column;
+      min-height: 0;
+      overflow-y: auto;
     }
     .view.active { display: flex; }
 
-    /* Cards & Controls */
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
+    /* Architectural flush sections */
+    .band {
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--border);
     }
-    .card-head {
+    .band.grow {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 220px;
+      border-bottom: none;
+    }
+    .band-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       margin-bottom: 12px;
-      gap: 10px;
       flex-wrap: wrap;
     }
-    .card-title { font-size: 13.5px; font-weight: 700; }
-    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-
-    input, textarea, select {
-      background: var(--input);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 11px;
-      font-size: 12.5px;
-      outline: none;
-    }
-    input:focus, textarea:focus, select:focus { border-color: var(--accent); }
-    .grow { flex: 1; min-width: 150px; }
-    textarea { width: 100%; min-height: 82px; resize: vertical; }
-
-    button {
-      background: var(--accent);
-      color: #fff;
-      border: none;
-      border-radius: 8px;
-      padding: 8px 14px;
+    .band-title {
       font-size: 12.5px;
       font-weight: 600;
-      cursor: pointer;
-      transition: opacity 0.14s ease, transform 0.08s ease;
-    }
-    button:hover { opacity: 0.92; }
-    button:active { transform: scale(0.98); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button.green { background: var(--green); }
-    button.red { background: var(--red); }
-    button.ghost {
-      background: transparent;
+      letter-spacing: -0.01em;
       color: var(--text);
-      border: 1px solid var(--border);
     }
-    button.ghost:hover { background: var(--panel-hover); }
-    button.chip {
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .grow-input { flex: 1; min-width: 180px; }
+
+    /* Segmented control / subtle presets */
+    .seg-group {
+      display: inline-flex;
       background: var(--bg-subtle);
-      color: var(--text);
       border: 1px solid var(--border);
-      padding: 5px 10px;
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg-btn {
+      height: 24px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 4px;
       font-size: 11.5px;
-      border-radius: 999px;
+      color: var(--text-secondary);
+      background: transparent;
     }
-    button.chip.selected {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-
-    /* Metric Boxes */
-    .metric {
-      background: var(--bg-subtle);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px 14px;
-    }
-    .metric-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
-    .metric-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
-
-    /* Code / Response Block */
-    pre.code-box {
-      margin: 0;
-      padding: 12px;
-      border-radius: 8px;
-      background: var(--input);
-      border: 1px solid var(--border);
-      font-size: 12px;
-      line-height: 1.5;
-      max-height: 260px;
-      overflow: auto;
-      white-space: pre-wrap;
-      word-break: break-word;
+    .seg-btn:hover { color: var(--text); background: transparent; border: none; }
+    .seg-btn.selected {
+      background: var(--bg-active);
+      color: var(--text);
+      font-weight: 500;
     }
 
-    /* Tables */
-    .table-wrap {
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      overflow: auto;
-      background: var(--input);
-      flex: 1;
-      min-height: 220px;
+    .preset-links {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
     }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th {
-      position: sticky;
-      top: 0;
-      background: var(--panel);
-      color: var(--muted);
-      text-align: left;
-      padding: 8px 10px;
+    .preset-btn {
+      height: 24px;
+      padding: 0 8px;
       font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.4px;
+      font-family: var(--font-mono);
+      border-color: transparent;
+      color: var(--text-secondary);
+      border-radius: 4px;
+    }
+    .preset-btn:hover {
+      background: var(--bg-subtle);
+      border-color: var(--border);
+      color: var(--text);
+    }
+
+    /* Metric strip with vertical hairlines */
+    .metric-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       border-bottom: 1px solid var(--border);
     }
-    td {
-      padding: 7px 10px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-      vertical-align: top;
+    .metric-cell {
+      padding: 16px 24px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
     }
-    tr:hover td { background: var(--panel-hover); }
+    .metric-cell:last-child { border-right: none; }
+    .metric-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+    }
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 500;
+      letter-spacing: -0.03em;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .metric-val.ok { color: var(--ok); }
+    .metric-val.err { color: var(--err); }
 
-    .method { font-weight: 700; font-size: 11px; padding: 2px 6px; border-radius: 4px; }
-    .method.GET { background: rgba(59, 130, 246, 0.18); color: var(--blue); }
-    .method.POST { background: var(--green-soft); color: var(--green); }
-    .method.PUT { background: var(--amber-soft); color: var(--amber); }
-    .method.DELETE { background: var(--red-soft); color: var(--red); }
+    /* Code box */
+    .code-box {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 210px;
+      overflow-y: auto;
+      margin: 0;
+    }
 
-    .switch {
+    /* Clean architectural tables */
+    .table-wrap {
+      flex: 1;
+      overflow: auto;
+      min-height: 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th {
+      text-align: left;
+      padding: 8px 14px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      letter-spacing: 0.02em;
+    }
+    td {
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+      color: var(--text-secondary);
+    }
+    td.strong { color: var(--text); }
+    tr:hover td { background: var(--bg-subtle); }
+
+    /* Restrained inline tags */
+    .tag {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+      text-transform: uppercase;
+    }
+    .tag.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.28); background: rgba(52, 211, 153, 0.07); }
+    .tag.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.28); background: rgba(251, 191, 36, 0.07); }
+    .tag.err { color: var(--err); border-color: rgba(248, 113, 113, 0.28); background: rgba(248, 113, 113, 0.07); }
+
+    .http-method {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      display: inline-block;
+      min-width: 44px;
+      color: var(--text);
+    }
+    .http-status {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      margin-right: 10px;
+    }
+    .http-status.ok { color: var(--ok); }
+    .http-status.warn { color: var(--warn); }
+    .http-status.err { color: var(--err); }
+
+    /* Pending RPC manual item */
+    .pending-item {
+      padding: 14px 16px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      margin-bottom: 10px;
+    }
+
+    .empty {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+
+    /* Switch */
+    .switch-label {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      font-size: 12.5px;
+      font-size: 12px;
+      color: var(--text-secondary);
       cursor: pointer;
       user-select: none;
     }
-    .empty { text-align: center; padding: 28px; color: var(--muted); font-size: 12.5px; }
+    .switch-label input[type="checkbox"] {
+      width: 14px;
+      height: 14px;
+      height: auto;
+      padding: 0;
+      accent-color: var(--text);
+      cursor: pointer;
+    }
+
+    @media (max-width: 920px) {
+      .workspace { grid-template-columns: 1fr; }
+      aside { max-height: 220px; border-right: none; border-bottom: 1px solid var(--border); }
+      .metric-strip { grid-template-columns: repeat(2, 1fr); }
+    }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
-      <div class="logo-badge">AC</div>
-      <span>adbcom Studio</span>
-      <span id="wsStatus" class="status-pill err"><span class="dot"></span>Disconnected</span>
+      <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <rect width="64" height="64" rx="14" fill="var(--bg-active)" stroke="var(--border-strong)" stroke-width="1.5"/>
+        <g transform="rotate(45 32 32)">
+          <rect x="15" y="23.5" width="34" height="17" rx="8.5" stroke="var(--text-secondary)" stroke-width="4.8"/>
+        </g>
+        <g transform="rotate(-45 32 32)">
+          <rect x="15" y="23.5" width="34" height="17" rx="8.5" stroke="var(--bg-active)" stroke-width="7.8"/>
+          <rect x="15" y="23.5" width="34" height="17" rx="8.5" stroke="var(--text)" stroke-width="4.8"/>
+        </g>
+      </svg>
+      <span class="brand-name">adbcom</span>
+      <span class="divider-v"></span>
+      <span id="wsStatus" class="conn-indicator err"><span class="dot"></span>Connecting</span>
     </div>
-    <div class="header-meta">
-      <span id="healthMeta" class="mono">checking daemon...</span>
-      <button class="ghost" onclick="toggleTheme()" id="themeBtn">Light Mode</button>
+    <div class="header-right">
+      <span id="healthMeta" class="meta-strip mono">initializing...</span>
+      <button id="themeBtn" onclick="toggleTheme()">Light</button>
     </div>
   </header>
 
-  <main>
-    <!-- Left Sidebar: Physical Device Grouped Peer Tree -->
+  <div class="workspace">
     <aside>
-      <div class="sidebar-header">
-        <span class="sidebar-title">Devices &amp; Apps (<span id="peerCount">0</span>)</span>
-        <button class="chip" onclick="refreshHealth()">Refresh</button>
+      <div class="aside-head">
+        <span class="section-eyebrow">Peers <span id="peerCount" class="mono">0</span></span>
+        <button class="ghost" onclick="refreshHealth()" title="Refresh health">Refresh</button>
       </div>
-      <div class="sidebar-body">
-        <div id="broadcastCard" class="peer-card active" onclick="selectTarget('*')">
+      <div class="aside-body">
+        <div id="broadcastCard" class="peer-row" onclick="selectTarget('*')">
           <div class="peer-top">
-            <span class="peer-name">* Broadcast (All Peers)</span>
-            <span class="badge neutral">DATA</span>
+            <span class="peer-title">Broadcast</span>
+            <span class="mono" style="font-size:10.5px; color:var(--text-muted)">*</span>
           </div>
-          <div class="peer-sub mono">Deliver unidirectional DATA to all connected apps</div>
+          <div class="peer-id">All online peers (unidirectional)</div>
         </div>
         <div id="peerTree"></div>
       </div>
     </aside>
 
-    <!-- Right Main Workspace -->
-    <section class="workspace">
+    <main>
       <nav class="tabs">
         <button class="tab-btn active" data-tab="studio" onclick="switchTab('studio')">API Studio</button>
-        <button class="tab-btn" data-tab="stream" onclick="switchTab('stream')">
-          Live Stream <span id="streamBadge" class="tab-count">0</span>
-        </button>
-        <button class="tab-btn" data-tab="bench" onclick="switchTab('bench')">Benchmark Lab</button>
-        <button class="tab-btn" data-tab="rpc" onclick="switchTab('rpc')">
-          Incoming RPC <span id="rpcBadge" class="tab-count">0</span>
-        </button>
+        <button class="tab-btn" data-tab="stream" onclick="switchTab('stream')">Live Stream <span id="streamBadge" class="tab-count">0</span></button>
+        <button class="tab-btn" data-tab="bench" onclick="switchTab('bench')">Benchmark</button>
+        <button class="tab-btn" data-tab="rpc" onclick="switchTab('rpc')">Incoming RPC <span id="rpcBadge" class="tab-count">0</span></button>
       </nav>
 
       <!-- TAB 1: API Studio -->
-      <div id="tab-studio" class="view active">
-        <div class="card">
-          <div class="card-head">
-            <span class="card-title">Send Data / Execute Command (REQ/RESP)</span>
-            <div class="row">
-              <button class="chip" onclick="applyPreset('echo')">echo</button>
-              <button class="chip" onclick="applyPreset('device_info')">device_info</button>
-              <button class="chip" onclick="applyPreset('relay_test')">App A &harr; App B Relay</button>
-              <button class="chip" onclick="applyPreset('trigger_log')">trigger_log</button>
-              <button class="chip" onclick="applyPreset('toggle_test')">toggle_test</button>
+      <section id="tab-studio" class="view active">
+        <div class="band">
+          <div class="band-head">
+            <span class="band-title">Request &amp; Data</span>
+            <div class="preset-links">
+              <button class="preset-btn" onclick="applyPreset('echo')">echo</button>
+              <button class="preset-btn" onclick="applyPreset('device_info')">device_info</button>
+              <button class="preset-btn" onclick="applyPreset('relay_test')">relay_test</button>
+              <button class="preset-btn" onclick="applyPreset('trigger_log')">trigger_log</button>
+              <button class="preset-btn" onclick="applyPreset('toggle_test')">toggle_test</button>
             </div>
           </div>
+
           <div class="row" style="margin-bottom:10px">
-            <input id="dst" class="grow mono" placeholder="Target peer_id or *" value="*" />
-            <input id="ch" class="mono" style="width:150px" placeholder="channel" value="echo" />
-            <select id="encoding">
+            <input id="dst" class="grow-input mono" value="*" placeholder="Target peer_id or *" />
+            <input id="ch" class="mono" style="width:160px" value="echo" placeholder="channel" />
+            <select id="encoding" style="width:96px">
               <option value="utf8">utf8</option>
               <option value="base64">base64</option>
             </select>
-            <input id="timeout" class="mono" style="width:95px" type="number" value="5000" title="timeout_ms" />
+            <input id="timeout" class="mono" type="number" style="width:88px" value="5000" title="Timeout (ms)" />
           </div>
-          <textarea id="payload" class="mono" placeholder="Payload text or base64...">hello from adbcom studio</textarea>
+
+          <textarea id="payload" style="width:100%" placeholder="Payload (UTF-8 or Base64)">hello from adbcom</textarea>
+
           <div class="row" style="margin-top:10px; justify-content:space-between">
             <div class="row">
-              <button class="green" onclick="sendData()">Send (DATA)</button>
-              <button onclick="sendRequest()">Request (REQ / RESP)</button>
+              <button class="primary" onclick="sendRequest()">Request</button>
+              <button onclick="sendData()">Send Data</button>
             </div>
-            <span id="studioHint" class="mono" style="font-size:11.5px; color:var(--muted)"></span>
+            <span id="studioHint" class="mono" style="font-size:11px; color:var(--text-muted)"></span>
           </div>
         </div>
 
-        <div class="card" style="flex:1; display:flex; flex-direction:column; min-height:200px">
-          <div class="card-head">
-            <span class="card-title">Response &amp; Activity Inspector</span>
-            <div class="row">
-              <span id="lastRespMeta" class="mono" style="font-size:11.5px; color:var(--muted)">Ready</span>
-              <button class="ghost" onclick="clearStudioLog()">Clear</button>
-            </div>
+        <div class="band">
+          <div class="band-head">
+            <span class="band-title">Response</span>
+            <span id="lastRespMeta" class="mono" style="font-size:11.5px; color:var(--text-muted)">Idle</span>
           </div>
-          <pre id="lastResponse" class="code-box mono" style="margin-bottom:12px">Select a peer on the left and click Request or Send.</pre>
-          <div class="table-wrap" style="min-height:140px">
-            <table>
-              <thead>
-                <tr><th style="width:82px">Time</th><th style="width:74px">Kind</th><th style="width:150px">Channel</th><th>Summary</th></tr>
-              </thead>
-              <tbody id="studioLogBody"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      <!-- TAB 2: Live Stream (SSE-style real-time feed) -->
-      <div id="tab-stream" class="view">
-        <div class="grid-4">
-          <div class="metric">
-            <div class="metric-label">Total Events</div>
-            <div id="mTotalEvents" class="metric-val mono">0</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">Rate (msgs / sec)</div>
-            <div id="mRate" class="metric-val mono">0</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">Bandwidth (KB / sec)</div>
-            <div id="mBandwidth" class="metric-val mono">0.0</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">Target Device Stream</div>
-            <div class="row" style="margin-top:6px">
-              <button class="green" style="padding:5px 10px" onclick="controlDeviceStream('start')">Start</button>
-              <button class="red" style="padding:5px 10px" onclick="controlDeviceStream('stop')">Stop</button>
-            </div>
-          </div>
+          <pre id="lastResponse" class="code-box">No response yet.</pre>
         </div>
 
-        <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden">
-          <div class="card-head">
-            <div class="row">
-              <span class="card-title">Real-Time Event &amp; HTTP Capture Feed</span>
-              <select id="streamChFilter" onchange="renderStreamTable()">
-                <option value="">All Channels</option>
-                <option value="network">network (HTTP)</option>
-                <option value="log">log</option>
-              </select>
-              <input id="streamSearch" placeholder="Filter URL / text / src..." oninput="renderStreamTable()" />
-            </div>
-            <div class="row">
-              <button id="pauseStreamBtn" class="ghost" onclick="togglePauseStream()">Pause</button>
-              <button class="ghost" onclick="clearStream()">Clear</button>
-            </div>
+        <div class="band grow" style="padding:0">
+          <div class="band-head" style="padding:12px 24px 10px; margin-bottom:0; border-bottom:1px solid var(--border)">
+            <span class="band-title">Activity</span>
+            <button class="ghost" onclick="clearStudioLog()">Clear</button>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th style="width:84px">Time</th>
-                  <th style="width:92px">Channel</th>
-                  <th style="width:160px">Source Peer</th>
-                  <th>Payload / Parsed HTTP Capture</th>
-                  <th style="width:78px">Size</th>
+                  <th style="width:92px">Time</th>
+                  <th style="width:76px">Type</th>
+                  <th style="width:128px">Channel</th>
+                  <th>Detail</th>
                 </tr>
               </thead>
-              <tbody id="streamTableBody"></tbody>
+              <tbody id="studioLogBody"></tbody>
             </table>
           </div>
         </div>
-      </div>
+      </section>
 
-      <!-- TAB 3: Benchmark Lab -->
-      <div id="tab-bench" class="view">
-        <div class="card">
-          <div class="card-head">
-            <span class="card-title">Large Payload Throughput Benchmark (CRC32 Verified)</span>
-            <span id="benchTargetLabel" class="mono" style="font-size:12px; color:var(--muted)">Target: select a peer</span>
+      <!-- TAB 2: Live Stream -->
+      <section id="tab-stream" class="view">
+        <div class="metric-strip">
+          <div class="metric-cell">
+            <span class="metric-label">Events</span>
+            <span id="mTotalEvents" class="metric-val">0</span>
           </div>
-          <div class="row" style="margin-bottom:12px">
-            <span style="font-size:12px; color:var(--muted)">Payload Size:</span>
-            <button class="chip" data-kb="64" onclick="pickBenchSize(64)">64 KB</button>
-            <button class="chip" data-kb="512" onclick="pickBenchSize(512)">512 KB</button>
-            <button class="chip selected" data-kb="1024" onclick="pickBenchSize(1024)">1 MB</button>
-            <button class="chip" data-kb="4096" onclick="pickBenchSize(4096)">4 MB</button>
-            <button class="chip" data-kb="8192" onclick="pickBenchSize(8192)">8 MB</button>
+          <div class="metric-cell">
+            <span class="metric-label">Rate (msg/s)</span>
+            <span id="mRate" class="metric-val">0.0</span>
           </div>
-          <div class="row">
-            <select id="benchMode">
-              <option value="upload">One-Way Upload -> Device (bench_sink + CRC32)</option>
-              <option value="roundtrip">Round-Trip Echo <-> Device (bench_echo + CRC32)</option>
-            </select>
-            <button id="runBenchBtn" onclick="runBenchmark()">Run Benchmark</button>
-            <span id="benchStatus" class="mono" style="font-size:12px; color:var(--muted)"></span>
+          <div class="metric-cell">
+            <span class="metric-label">Throughput (KB/s)</span>
+            <span id="mBandwidth" class="metric-val">0.0</span>
+          </div>
+          <div class="metric-cell" style="justify-content:center">
+            <span class="metric-label">Remote Stream</span>
+            <div class="row" style="margin-top:4px">
+              <button class="primary" onclick="controlDeviceStream('start')">Start</button>
+              <button class="danger-outline" onclick="controlDeviceStream('stop')">Stop</button>
+            </div>
           </div>
         </div>
 
-        <div class="grid-4">
-          <div class="metric">
-            <div class="metric-label">Throughput</div>
-            <div id="bSpeed" class="metric-val mono">-- MB/s</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">Elapsed</div>
-            <div id="bElapsed" class="metric-val mono">-- ms</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">Transferred</div>
-            <div id="bSize" class="metric-val mono">--</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">CRC32 Integrity</div>
-            <div id="bIntegrity" class="metric-val mono">--</div>
+        <div class="band" style="padding:12px 24px">
+          <div class="row" style="justify-content:space-between">
+            <div class="row grow-input">
+              <select id="streamChFilter" onchange="renderStreamTable()" style="width:140px">
+                <option value="">All channels</option>
+                <option value="network">network</option>
+                <option value="log">log</option>
+              </select>
+              <input id="streamSearch" class="grow-input" placeholder="Filter path, payload, or peer..." oninput="renderStreamTable()" />
+            </div>
+            <div class="row">
+              <button id="pauseStreamBtn" onclick="togglePauseStream()">Pause</button>
+              <button class="ghost" onclick="clearStream()">Clear</button>
+            </div>
           </div>
         </div>
 
-        <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden">
-          <div class="card-head">
-            <span class="card-title">Benchmark History (Compare ADB vs LAN)</span>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:92px">Time</th>
+                <th style="width:90px">Channel</th>
+                <th style="width:205px">Source</th>
+                <th>Payload</th>
+                <th style="width:76px; text-align:right">Size</th>
+              </tr>
+            </thead>
+            <tbody id="streamTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 3: Benchmark -->
+      <section id="tab-bench" class="view">
+        <div class="band">
+          <div class="band-head">
+            <span class="band-title">Payload Throughput</span>
+            <span id="benchTargetLabel" class="mono" style="font-size:11.5px; color:var(--text-muted)">Select a peer on the left</span>
+          </div>
+          <div class="row" style="justify-content:space-between">
+            <div class="row">
+              <div class="seg-group">
+                <button class="seg-btn mono" data-kb="64" onclick="pickBenchSize(64)">64K</button>
+                <button class="seg-btn mono" data-kb="512" onclick="pickBenchSize(512)">512K</button>
+                <button class="seg-btn mono selected" data-kb="1024" onclick="pickBenchSize(1024)">1M</button>
+                <button class="seg-btn mono" data-kb="4096" onclick="pickBenchSize(4096)">4M</button>
+                <button class="seg-btn mono" data-kb="8192" onclick="pickBenchSize(8192)">8M</button>
+              </div>
+              <select id="benchMode" style="width:210px">
+                <option value="upload">Upload (bench_sink)</option>
+                <option value="roundtrip">Round-Trip (bench_echo)</option>
+              </select>
+              <button id="runBenchBtn" class="primary" onclick="runBenchmark()">Run Benchmark</button>
+            </div>
+            <span id="benchStatus" class="mono" style="font-size:11.5px; color:var(--text-muted)">Ready</span>
+          </div>
+        </div>
+
+        <div class="metric-strip">
+          <div class="metric-cell">
+            <span class="metric-label">Throughput</span>
+            <span id="bSpeed" class="metric-val">--</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Elapsed</span>
+            <span id="bElapsed" class="metric-val">--</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Transferred</span>
+            <span id="bSize" class="metric-val">--</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">CRC32</span>
+            <span id="bIntegrity" class="metric-val">--</span>
+          </div>
+        </div>
+
+        <div class="band grow" style="padding:0">
+          <div class="band-head" style="padding:12px 24px 10px; margin-bottom:0; border-bottom:1px solid var(--border)">
+            <span class="band-title">History</span>
             <button class="ghost" onclick="clearBenchHistory()">Clear</button>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Time</th>
+                  <th style="width:92px">Time</th>
                   <th>Peer</th>
-                  <th>Transport</th>
-                  <th>Mode</th>
-                  <th>Size</th>
-                  <th>Elapsed</th>
-                  <th>Throughput</th>
-                  <th>CRC32</th>
+                  <th style="width:92px">Transport</th>
+                  <th style="width:96px">Mode</th>
+                  <th style="width:88px">Size</th>
+                  <th style="width:96px">Elapsed</th>
+                  <th style="width:110px">Speed</th>
+                  <th style="width:90px">Verify</th>
                 </tr>
               </thead>
               <tbody id="benchHistoryBody"></tbody>
             </table>
           </div>
         </div>
-      </div>
+      </section>
 
-      <!-- TAB 4: Incoming RPC Responder -->
-      <div id="tab-rpc" class="view">
-        <div class="card">
-          <div class="card-head">
-            <span class="card-title">Android &rarr; PC Incoming Request Responder</span>
-            <label class="switch">
+      <!-- TAB 4: Incoming RPC -->
+      <section id="tab-rpc" class="view">
+        <div class="band">
+          <div class="row" style="justify-content:space-between">
+            <span class="band-title">Device-to-PC RPC Responder</span>
+            <label class="switch-label">
               <input id="autoRespondToggle" type="checkbox" checked />
-              <span>Auto-Respond to <code>echo</code>, <code>bench_echo</code>, and <code>bench_sink</code></span>
+              <span>Auto-respond <span class="mono">echo · bench_sink · bench_echo</span></span>
             </label>
           </div>
-          <p style="margin:0; font-size:12.5px; color:var(--muted)">
-            When enabled, Android Demo App can run <code>request()</code> and up to 8 MB round-trip/upload benchmarks directly against this PC console. Other channels appear below for manual reply.
-          </p>
+          <div id="pendingRpcContainer" style="margin-top:12px"></div>
         </div>
 
-        <div id="pendingRpcContainer"></div>
-
-        <div class="card" style="flex:1; display:flex; flex-direction:column; overflow:hidden">
-          <div class="card-head">
-            <span class="card-title">Handled Incoming RPC Log</span>
+        <div class="band grow" style="padding:0">
+          <div class="band-head" style="padding:12px 24px 10px; margin-bottom:0; border-bottom:1px solid var(--border)">
+            <span class="band-title">Handled Requests</span>
             <button class="ghost" onclick="clearRpcLog()">Clear</button>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th style="width:84px">Time</th>
-                  <th style="width:66px">ReqID</th>
-                  <th style="width:160px">Source Peer</th>
-                  <th style="width:110px">Channel</th>
-                  <th style="width:88px">Size</th>
+                  <th style="width:92px">Time</th>
+                  <th style="width:68px">Req</th>
+                  <th style="width:210px">Source</th>
+                  <th style="width:118px">Channel</th>
+                  <th style="width:86px">Size</th>
                   <th>Resolution</th>
                 </tr>
               </thead>
@@ -644,12 +885,11 @@
             </table>
           </div>
         </div>
-      </div>
-    </section>
-  </main>
+      </section>
+    </main>
+  </div>
 
   <script>
-    // Standard IEEE 802.3 CRC32 table (works on both localhost and LAN HTTP origins without crypto.subtle).
     const CRC_TABLE = (() => {
       const t = new Uint32Array(256);
       for (let i = 0; i < 256; i++) {
@@ -668,7 +908,6 @@
       return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
     }
 
-    // Chunk-safe Uint8Array <-> Base64 helpers for multi-MB buffers.
     function bytesToBase64(bytes) {
       const chunkSize = 0x8000;
       const parts = [];
@@ -694,7 +933,7 @@
     function hexPreview(bytes, maxLen = 64) {
       const slice = bytes.subarray(0, maxLen);
       const hex = Array.from(slice, b => b.toString(16).padStart(2, '0')).join(' ');
-      return bytes.length > maxLen ? `${hex} ... (${bytes.length} bytes total)` : hex;
+      return bytes.length > maxLen ? `${hex} ... (${bytes.length} bytes)` : hex;
     }
 
     function escapeHtml(s) {
@@ -707,17 +946,14 @@
     let callSeq = 1;
     const pendingCalls = new Map();
 
-    // Live Stream metrics state.
     let streamItems = [];
     let streamPaused = false;
     let totalStreamEvents = 0;
-    let windowEvents = []; // { ts, bytes }
+    let windowEvents = [];
 
-    // Benchmark state.
     let benchKb = 1024;
     let benchHistory = [];
 
-    // Incoming RPC state.
     let pendingIncomingRpcs = new Map();
     let rpcHandledCount = 0;
 
@@ -725,7 +961,7 @@
       const html = document.documentElement;
       const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
       html.setAttribute('data-theme', next);
-      document.getElementById('themeBtn').textContent = next === 'dark' ? 'Light Mode' : 'Dark Mode';
+      document.getElementById('themeBtn').textContent = next === 'dark' ? 'Light' : 'Dark';
     }
 
     function switchTab(name) {
@@ -743,11 +979,9 @@
     function updateBenchTargetLabel() {
       const label = document.getElementById('benchTargetLabel');
       const peer = peers.find(p => p.peer_id === selectedTarget);
-      if (peer) {
-        label.textContent = `Target: ${peer.app_name || peer.package_name} (${peer.active_transport.toUpperCase()})`;
-      } else {
-        label.textContent = 'Target: select a specific peer on the left';
-      }
+      label.textContent = peer
+        ? `${peer.app_name || peer.package_name} · ${peer.active_transport.toUpperCase()}`
+        : 'Select a peer on the left';
     }
 
     function renderPeers() {
@@ -756,7 +990,7 @@
 
       const tree = document.getElementById('peerTree');
       if (peers.length === 0) {
-        tree.innerHTML = '<div class="empty">No Android apps connected yet.<br/>Plug in USB or connect via LAN WebSocket.</div>';
+        tree.innerHTML = '<div class="empty">No devices connected</div>';
         return;
       }
 
@@ -772,31 +1006,33 @@
         const first = list[0];
         const groupEl = document.createElement('div');
         groupEl.className = 'device-group';
-        const deviceTitle = `${first.model || 'Android'} · Android ${first.os_version || '?'}`;
+        const deviceTitle = `${first.model || 'Android'} · API ${first.os_version || '?'}`;
         groupEl.innerHTML = `
           <div class="device-group-label">
-            <span>${escapeHtml(deviceTitle)}</span>
-            <span class="mono">${escapeHtml(groupKey.slice(0, 14))}</span>
+            <span class="dev-model">${escapeHtml(deviceTitle)}</span>
+            <span class="mono">${escapeHtml(groupKey.slice(0, 12))}</span>
           </div>
         `;
         for (const p of list) {
-          const card = document.createElement('div');
-          card.className = 'peer-card' + (selectedTarget === p.peer_id ? ' active' : '');
-          card.onclick = () => selectTarget(p.peer_id);
-          const transportBadges = (p.transports || [p.active_transport]).map(t => {
-            const cls = t === 'adb' ? 'adb' : (t === 'lan' ? 'lan' : 'neutral');
-            const activeStar = t === p.active_transport ? ' *' : '';
-            return `<span class="badge ${cls}">${escapeHtml(t)}${activeStar}</span>`;
-          }).join('');
-          card.innerHTML = `
+          const row = document.createElement('div');
+          row.className = 'peer-row' + (selectedTarget === p.peer_id ? ' active' : '');
+          row.onclick = () => selectTarget(p.peer_id);
+          const linksHtml = (p.transports || [p.active_transport]).map(t => {
+            const isAct = t === p.active_transport;
+            return `<span class="${isAct ? 'link-active' : ''}">${escapeHtml(t)}${isAct ? '*' : ''}</span>`;
+          }).join('<span style="color:var(--text-muted)">/</span>');
+          row.innerHTML = `
             <div class="peer-top">
-              <span class="peer-name">${escapeHtml(p.app_name || p.package_name)}</span>
-              <button class="chip" style="padding:2px 7px; font-size:10px" onclick="event.stopPropagation(); copyText('${escapeHtml(p.peer_id)}')">Copy ID</button>
+              <span class="peer-title">${escapeHtml(p.app_name || p.package_name)}</span>
+              <button class="copy-mini mono" onclick="event.stopPropagation(); copyText('${escapeHtml(p.peer_id)}')">Copy</button>
             </div>
-            <div class="peer-sub mono">${escapeHtml(p.peer_id)}</div>
-            <div class="badges">${transportBadges}<span class="badge neutral">pid ${p.pid || 0}</span></div>
+            <div class="peer-id mono">${escapeHtml(p.peer_id)}</div>
+            <div class="peer-meta mono">
+              <span class="link-chain">${linksHtml}</span>
+              <span style="color:var(--text-muted)">pid ${p.pid || 0}</span>
+            </div>
           `;
-          groupEl.appendChild(card);
+          groupEl.appendChild(row);
         }
         tree.appendChild(groupEl);
       }
@@ -814,31 +1050,31 @@
       document.getElementById('encoding').value = 'utf8';
       if (kind === 'echo') {
         ch.value = 'echo';
-        payload.value = 'hello from adbcom studio';
+        payload.value = 'hello from adbcom';
       } else if (kind === 'device_info') {
         ch.value = 'device_info';
         payload.value = '';
       } else if (kind === 'relay_test') {
         ch.value = 'relay_test';
         const other = peers.find(p => p.peer_id !== selectedTarget) || peers[0];
-        payload.value = JSON.stringify({ target: other ? other.peer_id : 'OTHER_PEER_ID', text: 'cross-app-ping' }, null, 2);
+        payload.value = JSON.stringify({ target: other ? other.peer_id : 'OTHER_PEER_ID', text: 'relay-ping' }, null, 2);
       } else if (kind === 'trigger_log') {
         ch.value = 'trigger_log';
-        payload.value = 'pushed-on-demand-from-studio';
+        payload.value = 'pushed-from-studio';
       } else if (kind === 'toggle_test') {
         ch.value = 'toggle_test';
-        payload.value = 'ping-dynamic-subscription';
+        payload.value = 'ping-subscription';
       }
     }
 
     function addStudioLog(kind, channel, summary) {
       const tbody = document.getElementById('studioLogBody');
       const tr = document.createElement('tr');
-      const cls = kind === 'ERR' ? 'err' : (kind === 'RESP' ? 'adb' : (kind === 'DATA' ? 'lan' : 'neutral'));
+      const cls = kind === 'ERR' ? 'err' : (kind === 'RESP' || kind === 'ONLINE' ? 'ok' : '');
       tr.innerHTML = `
-        <td class="mono" style="color:var(--muted)">${new Date().toLocaleTimeString()}</td>
-        <td><span class="badge ${cls}">${kind}</span></td>
-        <td class="mono">${escapeHtml(channel)}</td>
+        <td class="mono" style="color:var(--text-muted)">${new Date().toLocaleTimeString()}</td>
+        <td><span class="tag ${cls}">${kind}</span></td>
+        <td class="mono strong">${escapeHtml(channel)}</td>
         <td class="mono">${escapeHtml(summary)}</td>
       `;
       tbody.prepend(tr);
@@ -862,7 +1098,7 @@
     function callWsRequest(dst, ch, payload, payload_encoding = 'utf8', timeout_ms = 5000) {
       return new Promise((resolve, reject) => {
         if (!ws || ws.readyState !== WebSocket.OPEN) {
-          reject(new Error('Control WebSocket is disconnected'));
+          reject(new Error('Control WebSocket disconnected'));
           return;
         }
         const call_id = 'studio-' + (callSeq++);
@@ -878,7 +1114,9 @@
       const enc = document.getElementById('encoding').value;
       const payload = document.getElementById('payload').value;
       const timeout = Number(document.getElementById('timeout').value) || 5000;
-      document.getElementById('lastRespMeta').textContent = `Calling ${dst} [${ch}]...`;
+      const meta = document.getElementById('lastRespMeta');
+      meta.textContent = `Calling ${dst}...`;
+      meta.style.color = 'var(--text-muted)';
       try {
         const res = await callWsRequest(dst, ch, payload, enc, timeout);
         const rtt = res.elapsedMs.toFixed(1);
@@ -887,21 +1125,22 @@
         if (res.payload_encoding === 'base64') {
           const bytes = base64ToBytes(display);
           byteLen = bytes.length;
-          display = `Binary (${formatBytes(bytes.length)})\nHex: ${hexPreview(bytes)}\nBase64: ${display.slice(0, 200)}${display.length > 200 ? '...' : ''}`;
+          display = `Binary (${formatBytes(bytes.length)})\nHex: ${hexPreview(bytes)}`;
         } else {
           try { display = JSON.stringify(JSON.parse(display), null, 2); } catch {}
         }
-        document.getElementById('lastRespMeta').textContent = `OK · ${rtt} ms · ${formatBytes(byteLen)} (${res.payload_encoding})`;
+        meta.textContent = `OK · ${rtt} ms · ${formatBytes(byteLen)}`;
+        meta.style.color = 'var(--ok)';
         document.getElementById('lastResponse').textContent = display;
-        addStudioLog('RESP', ch, `${dst} replied in ${rtt} ms (${formatBytes(byteLen)})`);
+        addStudioLog('RESP', ch, `${dst} · ${rtt} ms (${formatBytes(byteLen)})`);
       } catch (err) {
-        document.getElementById('lastRespMeta').textContent = `ERROR · ${err.message}`;
+        meta.textContent = `ERROR · ${err.message}`;
+        meta.style.color = 'var(--err)';
         document.getElementById('lastResponse').textContent = err.message;
         addStudioLog('ERR', ch, `${dst}: ${err.message}`);
       }
     }
 
-    // --- Live Stream (SSE-style feed) ---
     function recordStreamEvent(msg) {
       totalStreamEvents++;
       const byteSize = msg.payload_encoding === 'base64'
@@ -936,27 +1175,27 @@
       }).slice(0, 120);
 
       tbody.innerHTML = filtered.map(item => {
-        let cellHtml = `<span class="mono">${escapeHtml(item.payload.slice(0, 240))}</span>`;
+        let cellHtml = `<span class="mono">${escapeHtml(item.payload.slice(0, 220))}</span>`;
         if (item.ch === 'network' && item.enc === 'utf8') {
           try {
             const obj = JSON.parse(item.payload);
             const status = Number(obj.status || 200);
-            const sCls = status >= 500 ? 'err' : (status >= 400 ? 'warn' : 'lan');
+            const sCls = status >= 500 ? 'err' : (status >= 400 ? 'warn' : 'ok');
             cellHtml = `
-              <span class="method ${escapeHtml(obj.method || 'GET')}">${escapeHtml(obj.method || 'GET')}</span>
-              <span class="badge ${sCls}" style="margin:0 6px">${status}</span>
-              <span class="mono">${escapeHtml(obj.url || '')}</span>
-              <span class="mono" style="color:var(--muted); margin-left:8px">${obj.duration_ms ?? '?'} ms</span>
+              <span class="http-method">${escapeHtml(obj.method || 'GET')}</span>
+              <span class="http-status ${sCls}">${status}</span>
+              <span class="mono strong">${escapeHtml(obj.url || '')}</span>
+              <span class="mono" style="color:var(--text-muted); margin-left:10px">${obj.duration_ms ?? '?'} ms</span>
             `;
           } catch {}
         }
         return `
           <tr>
-            <td class="mono" style="color:var(--muted)">${item.time}</td>
-            <td><span class="badge ${item.ch === 'network' ? 'adb' : 'neutral'}">${escapeHtml(item.ch)}</span></td>
+            <td class="mono" style="color:var(--text-muted)">${item.time}</td>
+            <td><span class="tag">${escapeHtml(item.ch)}</span></td>
             <td class="mono">${escapeHtml(item.src)}</td>
             <td>${cellHtml}</td>
-            <td class="mono" style="color:var(--muted)">${formatBytes(item.size)}</td>
+            <td class="mono" style="text-align:right; color:var(--text-muted)">${formatBytes(item.size)}</td>
           </tr>
         `;
       }).join('');
@@ -978,13 +1217,11 @@
 
     async function controlDeviceStream(action) {
       const peer = peers.find(p => p.peer_id === selectedTarget) || peers[0];
-      if (!peer) {
-        alert('Connect an Android app first.');
-        return;
-      }
+      if (!peer) return;
       try {
         await callWsRequest(peer.peer_id, 'stream_ctl', action, 'utf8', 4000);
-        addStudioLog('RESP', 'stream_ctl', `${peer.peer_id}: stream ${action}ed`);
+        const past = action === 'stop' ? 'stopped' : 'started';
+        addStudioLog('RESP', 'stream_ctl', `${peer.peer_id}: stream ${past}`);
       } catch (err) {
         addStudioLog('ERR', 'stream_ctl', err.message);
       }
@@ -999,25 +1236,21 @@
       document.getElementById('mBandwidth').textContent = kb;
     }, 500);
 
-    // --- Benchmark Lab ---
     function pickBenchSize(kb) {
       benchKb = kb;
-      document.querySelectorAll('#tab-bench .chip[data-kb]').forEach(b => {
+      document.querySelectorAll('#tab-bench .seg-btn[data-kb]').forEach(b => {
         b.classList.toggle('selected', Number(b.dataset.kb) === kb);
       });
     }
 
     async function runBenchmark() {
       const peer = peers.find(p => p.peer_id === selectedTarget);
-      if (!peer) {
-        alert('Select a specific Android peer on the left sidebar before running a benchmark.');
-        return;
-      }
+      if (!peer) return;
       const mode = document.getElementById('benchMode').value;
       const btn = document.getElementById('runBenchBtn');
       const status = document.getElementById('benchStatus');
       btn.disabled = true;
-      status.textContent = `Generating ${formatBytes(benchKb * 1024)} random payload...`;
+      status.textContent = `Preparing ${formatBytes(benchKb * 1024)}...`;
 
       try {
         const sizeBytes = benchKb * 1024;
@@ -1026,7 +1259,7 @@
         const expectedCrc = crc32Hex(raw);
         const b64 = bytesToBase64(raw);
 
-        status.textContent = `Transferring ${formatBytes(sizeBytes)} (${mode})...`;
+        status.textContent = `Transferring ${formatBytes(sizeBytes)}...`;
         const ch = mode === 'upload' ? 'bench_sink' : 'bench_echo';
         const res = await callWsRequest(peer.peer_id, ch, b64, 'base64', 30000);
 
@@ -1049,9 +1282,10 @@
         document.getElementById('bSpeed').textContent = `${mbps.toFixed(2)} MB/s`;
         document.getElementById('bElapsed').textContent = `${res.elapsedMs.toFixed(1)} ms`;
         document.getElementById('bSize').textContent = formatBytes(totalTransferred);
-        document.getElementById('bIntegrity').textContent = verified ? `MATCH (${expectedCrc})` : 'MISMATCH';
-        document.getElementById('bIntegrity').style.color = verified ? 'var(--green)' : 'var(--red)';
-        status.textContent = verified ? 'Completed cleanly' : 'Checksum mismatch!';
+        const integrity = document.getElementById('bIntegrity');
+        integrity.textContent = verified ? `${expectedCrc}` : 'MISMATCH';
+        integrity.className = 'metric-val ' + (verified ? 'ok' : 'err');
+        status.textContent = verified ? 'Verified' : 'Checksum mismatch';
 
         benchHistory.unshift({
           time: new Date().toLocaleTimeString(),
@@ -1065,7 +1299,7 @@
         });
         renderBenchHistory();
       } catch (err) {
-        status.textContent = `Failed: ${err.message}`;
+        status.textContent = err.message;
       } finally {
         btn.disabled = false;
       }
@@ -1075,14 +1309,14 @@
       const tbody = document.getElementById('benchHistoryBody');
       tbody.innerHTML = benchHistory.map(r => `
         <tr>
-          <td class="mono" style="color:var(--muted)">${r.time}</td>
-          <td>${escapeHtml(r.peer)}</td>
-          <td><span class="badge ${r.transport === 'adb' ? 'adb' : 'lan'}">${escapeHtml(r.transport)}</span></td>
+          <td class="mono" style="color:var(--text-muted)">${r.time}</td>
+          <td class="strong">${escapeHtml(r.peer)}</td>
+          <td><span class="tag">${escapeHtml(r.transport)}</span></td>
           <td class="mono">${r.mode}</td>
           <td class="mono">${r.size}</td>
           <td class="mono">${r.elapsed}</td>
-          <td class="mono" style="font-weight:700">${r.speed}</td>
-          <td><span class="badge ${r.verified ? 'lan' : 'err'}">${r.verified ? 'MATCH' : 'FAIL'}</span></td>
+          <td class="mono strong">${r.speed}</td>
+          <td><span class="tag ${r.verified ? 'ok' : 'err'}">${r.verified ? 'MATCH' : 'FAIL'}</span></td>
         </tr>
       `).join('');
     }
@@ -1092,7 +1326,6 @@
       renderBenchHistory();
     }
 
-    // --- Incoming Android -> PC RPC Responder ---
     function handleIncomingAndroidRequest(msg) {
       const auto = document.getElementById('autoRespondToggle').checked;
       const enc = msg.payload_encoding || 'utf8';
@@ -1107,14 +1340,14 @@
             action: 'respond', req_id: msg.req_id, dst: msg.src, ch: msg.ch,
             ok: true, payload_encoding: 'utf8', payload: reply,
           }));
-          recordRpcLog(msg.req_id, msg.src, msg.ch, rawBytes.length, `Auto-CRC32 (${reply})`);
+          recordRpcLog(msg.req_id, msg.src, msg.ch, rawBytes.length, `auto crc32=${crc32Hex(rawBytes)}`);
         } else {
           const outPayload = msg.ch === 'echo' && enc === 'utf8' ? `pc-echo:${msg.payload}` : (msg.payload || '');
           ws.send(JSON.stringify({
             action: 'respond', req_id: msg.req_id, dst: msg.src, ch: msg.ch,
             ok: true, payload_encoding: enc, payload: outPayload,
           }));
-          recordRpcLog(msg.req_id, msg.src, msg.ch, rawBytes.length, `Auto-Echoed (${enc})`);
+          recordRpcLog(msg.req_id, msg.src, msg.ch, rawBytes.length, `auto echo (${enc})`);
         }
         return;
       }
@@ -1131,16 +1364,16 @@
         return;
       }
       box.innerHTML = Array.from(pendingIncomingRpcs.entries()).map(([key, r]) => `
-        <div class="card" style="border-color:var(--amber); margin-bottom:10px">
-          <div class="card-head">
-            <span class="card-title">Pending REQ #${r.req_id} from <span class="mono">${escapeHtml(r.src)}</span> [${escapeHtml(r.ch)}]</span>
-            <span class="badge warn">${formatBytes(r.byteLen)}</span>
+        <div class="pending-item">
+          <div class="row" style="justify-content:space-between; margin-bottom:8px">
+            <span class="mono strong">#${r.req_id} · ${escapeHtml(r.src)} · ${escapeHtml(r.ch)}</span>
+            <span class="mono" style="color:var(--text-muted)">${formatBytes(r.byteLen)}</span>
           </div>
-          <pre class="code-box mono" style="margin-bottom:10px">${escapeHtml((r.payload || '').slice(0, 400))}</pre>
+          <pre class="code-box" style="margin-bottom:8px">${escapeHtml((r.payload || '').slice(0, 400))}</pre>
           <div class="row">
-            <input id="reply-${escapeHtml(key)}" class="grow mono" value="ok-from-pc" />
-            <button class="green" onclick="manualReply('${escapeHtml(key)}', true)">Reply OK</button>
-            <button class="red" onclick="manualReply('${escapeHtml(key)}', false)">Reply Error</button>
+            <input id="reply-${escapeHtml(key)}" class="grow-input mono" value="ok" />
+            <button class="primary" onclick="manualReply('${escapeHtml(key)}', true)">Reply OK</button>
+            <button class="danger-outline" onclick="manualReply('${escapeHtml(key)}', false)">Error</button>
           </div>
         </div>
       `).join('');
@@ -1159,11 +1392,11 @@
         payload_encoding: 'utf8',
         payload: ok ? val : '',
         err_code: ok ? undefined : 'HANDLER_ERROR',
-        err_msg: ok ? undefined : (val || 'Rejected manually'),
+        err_msg: ok ? undefined : (val || 'Rejected'),
       }));
       pendingIncomingRpcs.delete(key);
       renderPendingRpcs();
-      recordRpcLog(r.req_id, r.src, r.ch, r.byteLen, ok ? `Manual OK: ${val}` : `Manual ERR: ${val}`);
+      recordRpcLog(r.req_id, r.src, r.ch, r.byteLen, ok ? `manual ok: ${val}` : `manual err: ${val}`);
     }
 
     function recordRpcLog(reqId, src, ch, size, resolution) {
@@ -1172,12 +1405,12 @@
       const tbody = document.getElementById('rpcLogBody');
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td class="mono" style="color:var(--muted)">${new Date().toLocaleTimeString()}</td>
+        <td class="mono" style="color:var(--text-muted)">${new Date().toLocaleTimeString()}</td>
         <td class="mono">#${reqId}</td>
         <td class="mono">${escapeHtml(src)}</td>
-        <td><span class="badge adb">${escapeHtml(ch)}</span></td>
+        <td><span class="tag">${escapeHtml(ch)}</span></td>
         <td class="mono">${formatBytes(size)}</td>
-        <td class="mono">${escapeHtml(resolution)}</td>
+        <td class="mono strong">${escapeHtml(resolution)}</td>
       `;
       tbody.prepend(tr);
       while (tbody.children.length > 100) tbody.removeChild(tbody.lastChild);
@@ -1194,9 +1427,9 @@
         const h = await (await fetch('/api/v1/health')).json();
         const upSec = Math.floor((h.uptime_ms || 0) / 1000);
         document.getElementById('healthMeta').textContent =
-          `v${h.version} · up ${upSec}s · ADB:${h.transports?.adb?.enabled ? 'on' : 'off'} · LAN:${h.transports?.lan_ws?.enabled ? 'on' : 'off'}`;
+          `v${h.version} · ${upSec}s · ADB ${h.transports?.adb?.enabled ? 'on' : 'off'} · LAN ${h.transports?.lan_ws?.enabled ? 'on' : 'off'}`;
       } catch {
-        document.getElementById('healthMeta').textContent = 'daemon unreachable';
+        document.getElementById('healthMeta').textContent = 'offline';
       }
     }
 
@@ -1206,14 +1439,14 @@
       const badge = document.getElementById('wsStatus');
 
       ws.onopen = () => {
-        badge.className = 'status-pill ok';
+        badge.className = 'conn-indicator ok';
         badge.innerHTML = '<span class="dot"></span>Connected';
         refreshHealth();
       };
 
       ws.onclose = () => {
-        badge.className = 'status-pill err';
-        badge.innerHTML = '<span class="dot"></span>Reconnecting...';
+        badge.className = 'conn-indicator err';
+        badge.innerHTML = '<span class="dot"></span>Reconnecting';
         for (const [, p] of pendingCalls) p.reject(new Error('Control WebSocket closed'));
         pendingCalls.clear();
         setTimeout(connect, 1500);
@@ -1231,12 +1464,12 @@
             peers = peers.filter(p => p.peer_id !== msg.peer.peer_id).concat([msg.peer]);
             if (selectedTarget === '*') selectTarget(msg.peer.peer_id);
             else renderPeers();
-            addStudioLog('ONLINE', msg.peer.active_transport, `${msg.peer.app_name || msg.peer.peer_id} (${msg.peer.peer_id})`);
+            addStudioLog('ONLINE', msg.peer.active_transport, `${msg.peer.app_name || msg.peer.peer_id}`);
             break;
           case 'peer_updated':
             peers = peers.map(p => p.peer_id === msg.peer.peer_id ? msg.peer : p);
             renderPeers();
-            addStudioLog('UPDATE', msg.peer.active_transport, `${msg.peer.peer_id} links=[${(msg.peer.transports || []).join(', ')}]`);
+            addStudioLog('LINK', msg.peer.active_transport, `${msg.peer.peer_id} [${(msg.peer.transports || []).join(', ')}]`);
             break;
           case 'peer_offline':
             peers = peers.filter(p => p.peer_id !== msg.peer_id);
@@ -1248,7 +1481,7 @@
           case 'message':
             recordStreamEvent(msg);
             if (msg.ch !== 'network') {
-              addStudioLog('DATA', msg.ch, `from=${msg.src}: ${(msg.payload || '').slice(0, 120)}`);
+              addStudioLog('DATA', msg.ch, `${msg.src}: ${(msg.payload || '').slice(0, 110)}`);
             }
             break;
           case 'request':
