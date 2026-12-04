@@ -122,6 +122,8 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     val streamDropped by app.streamDroppedCount.collectAsState()
     val benchRunning by app.benchRunning.collectAsState()
     val benchHistory by app.benchHistory.collectAsState()
+    val streamPolicy by app.streamPolicy.collectAsState()
+    val recentStreams by app.recentStreams.collectAsState()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var apiTarget by rememberSaveable { mutableStateOf(Target.PC) }
@@ -216,6 +218,8 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         selectedTarget = apiTarget,
                         onTargetSelected = { apiTarget = it },
                         toggleHandlerEnabled = toggleEnabled,
+                        streamPolicy = streamPolicy,
+                        recentStreams = recentStreams,
                         onNotify = notify,
                     )
                     Destination.BENCH -> DataStreamTab(

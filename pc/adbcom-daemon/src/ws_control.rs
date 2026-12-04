@@ -630,6 +630,25 @@ async fn handle_client_action(
         } => {
             match state.hub.open_stream(&dst, &ch, meta).await {
                 Ok(outbound) => {
+                    // Proactively notify the control client the instant a remote peer rejects/cancels/disconnects.
+                    let watch_fut = outbound.watch_closed();
+                    let watch_session = session.clone();
+                    let watch_out = out_tx.clone();
+                    tokio::spawn(async move {
+                        if let Some((code, msg)) = watch_fut.await {
+                            watch_session.outbound_streams.lock().await.remove(&stream_id);
+                            send_event(
+                                &watch_out,
+                                &ServerEvent::StreamClose {
+                                    stream_id,
+                                    ok: false,
+                                    err_code: Some(code),
+                                    err_msg: Some(msg),
+                                },
+                            )
+                            .await;
+                        }
+                    });
                     session
                         .outbound_streams
                         .lock()

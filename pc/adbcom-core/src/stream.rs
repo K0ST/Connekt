@@ -7,7 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 /// Default maximum payload bytes per `STREAM_CHUNK` frame (64 KiB) to prevent head-of-line blocking.
 pub const DEFAULT_STREAM_CHUNK_SIZE: usize = 64 * 1024;
@@ -32,6 +32,7 @@ pub(crate) enum StreamItem {
 pub(crate) struct OutboundCloseState {
     terminated: AtomicBool,
     error: StdMutex<Option<(ErrorCode, String)>>,
+    notify: Notify,
 }
 
 impl OutboundCloseState {
@@ -39,6 +40,7 @@ impl OutboundCloseState {
         Self {
             terminated: AtomicBool::new(false),
             error: StdMutex::new(None),
+            notify: Notify::new(),
         }
     }
 
@@ -53,10 +55,24 @@ impl OutboundCloseState {
             }
         }
         self.terminated.store(true, Ordering::Release);
+        self.notify.notify_waiters();
     }
 
     pub(crate) fn mark_local_closed(&self) -> bool {
-        !self.terminated.swap(true, Ordering::AcqRel)
+        let first = !self.terminated.swap(true, Ordering::AcqRel);
+        if first {
+            self.notify.notify_waiters();
+        }
+        first
+    }
+
+    pub(crate) async fn wait_terminated(&self) -> Option<(ErrorCode, String)> {
+        let notified = self.notify.notified();
+        if self.is_terminated() {
+            return self.error.lock().ok().and_then(|g| g.clone());
+        }
+        notified.await;
+        self.error.lock().ok().and_then(|g| g.clone())
     }
 
     pub(crate) fn current_error(&self) -> AdbcomError {
@@ -251,6 +267,15 @@ impl OutboundStream {
 
     pub fn is_closed(&self) -> bool {
         self.close_state.is_terminated()
+    }
+
+    /// Returns a future that resolves as soon as the stream terminates (either locally closed or
+    /// remotely rejected/cancelled/disconnected). Returns `Some((code, msg))` on remote error.
+    pub fn watch_closed(
+        &self,
+    ) -> impl Future<Output = Option<(ErrorCode, String)>> + Send + 'static {
+        let state = self.close_state.clone();
+        async move { state.wait_terminated().await }
     }
 
     /// Reliably writes bytes to the stream with full backpressure.

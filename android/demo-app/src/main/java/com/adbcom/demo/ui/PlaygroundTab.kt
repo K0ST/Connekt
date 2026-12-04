@@ -41,16 +41,22 @@ import com.adbcom.demo.BuildConfig
 import com.adbcom.demo.DemoApp
 import com.adbcom.demo.InspectorEntry
 import com.adbcom.demo.LogDirection
+import com.adbcom.demo.StreamPolicy
+import com.adbcom.demo.StreamRecord
 import com.adbcom.sdk.Adbcom
+import com.adbcom.sdk.AdbcomException
 import com.adbcom.sdk.Target
 import com.adbcom.sdk.protocol.PeerInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
 
-private val CHANNEL_PRESETS = listOf("echo", "device_info", "log", "network", "toggle_test")
+private val CHANNEL_PRESETS = listOf("echo", "device_info", "log", "network", "toggle_test", "stream_demo")
 private val SUB_CHANNELS = listOf("", "network", "log", "notice")
+private val STREAM_MIMES = listOf("image/png", "application/octet-stream", "video/mp4")
+private val STREAM_SIZES_KB = listOf(256, 1024, 4096)
 
 private enum class SdkMethod(
     val label: String,
@@ -86,7 +92,13 @@ private enum class SdkMethod(
         label = "openStream()",
         title = "Zero-copy multiplexed stream",
         summary = "0-RTT chunked stream with meta & backpressure. Supports 1 target, subset, or Target.ALL.",
-        cta = "Run openStream() (256 KB)",
+        cta = "Run openStream()",
+    ),
+    ON_STREAM(
+        label = "onStream()",
+        title = "Receive & filter incoming streams",
+        summary = "Inspect stream.meta first; reject unwanted streams early or collect chunks.",
+        cta = "Send sample stream to peer",
     ),
     ON_REQUEST(
         label = "onRequest()",
@@ -119,6 +131,8 @@ fun PlaygroundTab(
     selectedTarget: String,
     onTargetSelected: (String) -> Unit,
     toggleHandlerEnabled: Boolean,
+    streamPolicy: StreamPolicy,
+    recentStreams: List<StreamRecord>,
     onNotify: (String) -> Unit,
 ) {
     val c = AdbComTheme.colors
@@ -130,6 +144,8 @@ fun PlaygroundTab(
     var channel by rememberSaveable { mutableStateOf("echo") }
     var payload by rememberSaveable { mutableStateOf("hello from ${BuildConfig.DEMO_NAME}") }
     var subFilter by rememberSaveable { mutableStateOf("") }
+    var streamMime by rememberSaveable { mutableStateOf("image/png") }
+    var streamSizeKb by rememberSaveable { mutableIntStateOf(256) }
     var multiTargets by rememberSaveable { mutableStateOf(listOf(selectedTarget)) }
     var busy by rememberSaveable { mutableStateOf(false) }
     var result by remember { mutableStateOf<CallResult?>(null) }
@@ -174,7 +190,19 @@ fun PlaygroundTab(
         otherPeers.associate { it.peerId to it.appName.ifBlank { it.packageName } }
     }
 
-    val snippet = remember(method, codeLangIdx, snippetTargets, peerNames, ch, payload, subFilter, toggleHandlerEnabled) {
+    val snippet = remember(
+        method,
+        codeLangIdx,
+        snippetTargets,
+        peerNames,
+        ch,
+        payload,
+        subFilter,
+        streamMime,
+        streamSizeKb,
+        streamPolicy,
+        toggleHandlerEnabled,
+    ) {
         buildAndroidSnippet(
             method = method,
             java = codeLangIdx == 1,
@@ -183,6 +211,9 @@ fun PlaygroundTab(
             channel = ch,
             payload = payload,
             subFilter = subFilter,
+            streamMime = streamMime,
+            streamSizeKb = streamSizeKb,
+            streamPolicy = streamPolicy,
         )
     }
 
@@ -312,7 +343,11 @@ fun PlaygroundTab(
         )
     }
 
-    fun doOpenStream(targets: List<String> = effectiveMultiTargets) {
+    fun doOpenStream(
+        targets: List<String> = effectiveMultiTargets,
+        mime: String = streamMime,
+        sizeKb: Int = streamSizeKb,
+    ) {
         scope.launch {
             busy = true
             val isMany = targets.size > 1
@@ -320,33 +355,61 @@ fun PlaygroundTab(
             val streamCh = if (ch == "echo") "stream_demo" else ch
             val start = System.nanoTime()
             try {
-                val meta = mapOf("mime" to "application/octet-stream", "source" to BuildConfig.DEMO_NAME)
-                val data = ByteArray(256 * 1024) { i -> (i and 0xFF).toByte() }
+                val totalBytes = sizeKb * 1024
+                val meta = mapOf(
+                    "mime" to mime,
+                    "size" to totalBytes.toString(),
+                    "source" to BuildConfig.DEMO_NAME,
+                )
                 val stream = if (isMany) {
                     Adbcom.channel(streamCh).openStream(to = targets, meta = meta)
                 } else {
                     Adbcom.channel(streamCh).openStream(to = targets.first(), meta = meta)
                 }
+                val chunkSize = 64 * 1024
+                val totalChunks = (totalBytes + chunkSize - 1) / chunkSize
+                val chunk = ByteArray(chunkSize) { i -> ((i * 31 + 17) and 0xFF).toByte() }
                 stream.use { s ->
-                    s.write(data)
+                    for (i in 0 until totalChunks) {
+                        val rem = totalBytes - i * chunkSize
+                        s.write(if (rem >= chunkSize) chunk else chunk.copyOf(rem))
+                        if (sizeKb <= 256 && i == 0) {
+                            // Brief yield so early STREAM_REJECTED from meta policy arrives cleanly on small demos.
+                            delay(25L)
+                        }
+                    }
                 }
                 val elapsedMs = (System.nanoTime() - start) / 1_000_000.0
+                val mbPerSec = (totalBytes / (1024.0 * 1024.0)) / (elapsedMs / 1000.0).coerceAtLeast(0.001)
                 result = CallResult(
                     ok = true,
                     verb = "openStream()",
                     badge = "EOF",
                     rttMs = elapsedMs,
-                    size = data.size,
-                    body = "Streamed 256 KB (4 x 64 KB zero-JSON chunks) on \"$streamCh\" to $logPeer.",
+                    size = totalBytes,
+                    body = String.format(
+                        Locale.US,
+                        "Streamed %s (%d x 64 KB zero-JSON chunks, %.1f MB/s)\nchannel=\"%s\", mime=\"%s\" -> %s",
+                        DemoApp.formatBytes(totalBytes),
+                        totalChunks,
+                        mbPerSec,
+                        streamCh,
+                        mime,
+                        logPeer,
+                    ),
                 )
                 app.recordLog(
                     LogDirection.OUT_DATA,
                     streamCh,
                     logPeer,
-                    String.format(Locale.US, "stream 256 KB -> %s (%.1f ms)", logPeer, elapsedMs),
-                    data.size,
+                    String.format(Locale.US, "stream %s (%s) -> %s (%.1f ms)", DemoApp.formatBytes(totalBytes), mime, logPeer, elapsedMs),
+                    totalBytes,
                     targets = if (isMany) targets else emptyList(),
                 )
+            } catch (e: AdbcomException) {
+                val badge = if (e.code.wireName == "STREAM_REJECTED") "Rejected" else e.code.wireName
+                result = CallResult(false, "openStream()", badge, null, null, "[${e.code.wireName}] ${e.message}")
+                app.recordLog(LogDirection.ERROR, streamCh, logPeer, "openStream ${e.code.wireName}: ${e.message}")
             } catch (t: Throwable) {
                 result = CallResult(false, "openStream()", "Error", null, null, t.message ?: t.javaClass.simpleName)
                 app.recordLog(LogDirection.ERROR, streamCh, logPeer, "openStream failed: ${t.message}")
@@ -525,20 +588,65 @@ fun PlaygroundTab(
                         }
                         Spacer(Modifier.height(14.dp))
 
-                        FieldLabel("Payload", trailing = { Text("UTF-8", style = AdbComType.monoXs, color = c.text3) })
-                        Spacer(Modifier.height(8.dp))
-                        InputField(
-                            value = payload,
-                            onValueChange = { payload = it },
-                            placeholder = "Payload",
-                            singleLine = false,
-                            minLines = 2,
-                        )
-                        Spacer(Modifier.height(14.dp))
+                        if (method == SdkMethod.OPEN_STREAM) {
+                            FieldLabel("Meta (mime)", trailing = { Text("sent once on OPEN", style = AdbComType.monoXs, color = c.text3) })
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                STREAM_MIMES.forEach { m ->
+                                    Chip(
+                                        label = m,
+                                        selected = streamMime == m,
+                                        mono = true,
+                                        small = true,
+                                        onClick = { streamMime = m },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(14.dp))
+
+                            FieldLabel("Stream size", trailing = { Text("64 KB chunks", style = AdbComType.monoXs, color = c.text3) })
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                STREAM_SIZES_KB.forEach { kb ->
+                                    val label = if (kb >= 1024) "${kb / 1024} MB" else "$kb KB"
+                                    Chip(
+                                        label = label,
+                                        selected = streamSizeKb == kb,
+                                        mono = true,
+                                        small = true,
+                                        onClick = { streamSizeKb = kb },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(14.dp))
+                        } else {
+                            FieldLabel("Payload", trailing = { Text("UTF-8", style = AdbComType.monoXs, color = c.text3) })
+                            Spacer(Modifier.height(8.dp))
+                            InputField(
+                                value = payload,
+                                onValueChange = { payload = it },
+                                placeholder = "Payload",
+                                singleLine = false,
+                                minLines = 2,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                        }
 
                         val blocked = isBroadcast && !allowsBroadcast
+                        val ctaText = if (method == SdkMethod.OPEN_STREAM) {
+                            val sz = if (streamSizeKb >= 1024) "${streamSizeKb / 1024} MB" else "$streamSizeKb KB"
+                            "Run openStream() ($sz)"
+                        } else {
+                            method.cta
+                        }
                         PrimaryButton(
-                            text = method.cta,
+                            text = ctaText,
                             mono = true,
                             icon = if (allowsBroadcast) Icons.Send else Icons.ArrowLeftRight,
                             enabled = !busy && !blocked,
@@ -566,6 +674,78 @@ fun PlaygroundTab(
                                 )
                             }
                         }
+                    }
+
+                    SdkMethod.ON_STREAM -> {
+                        FieldLabel(
+                            text = "Meta filter policy",
+                            trailing = { Text("channel: stream_demo", style = AdbComType.monoXs, color = c.text3) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StreamPolicy.entries.forEach { policy ->
+                                Chip(
+                                    label = policy.label,
+                                    selected = streamPolicy == policy,
+                                    small = true,
+                                    onClick = {
+                                        app.setStreamPolicy(policy)
+                                        onNotify("Policy: ${policy.label}")
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.surface2)
+                                .border(1.dp, c.borderSubtle, RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                        ) {
+                            if (recentStreams.isEmpty()) {
+                                Text(
+                                    text = "No incoming streams yet. Push a stream from Web Debugger or another app on channel \"stream_demo\".",
+                                    style = AdbComType.bodySm,
+                                    color = c.text3,
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    recentStreams.take(5).forEach { s ->
+                                        val info = if (s.ok) {
+                                            "[${s.timestamp.substring(0, 8)}] #${s.streamId} ${s.mime} (${DemoApp.formatBytes(s.bytes)}, ${s.chunks} ch) -> ${s.status}"
+                                        } else {
+                                            "[${s.timestamp.substring(0, 8)}] #${s.streamId} ${s.mime} -> ${s.status}"
+                                        }
+                                        Text(
+                                            text = info,
+                                            style = AdbComType.monoXs,
+                                            color = if (s.ok) c.text1 else c.danger,
+                                            maxLines = 2,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        val peerTarget = otherPeers.firstOrNull()
+                        PrimaryButton(
+                            text = if (peerTarget != null) "Test video/mp4 stream -> ${peerTarget.appName}" else "Test video/mp4 stream -> PC",
+                            icon = Icons.Send,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                doOpenStream(
+                                    targets = listOf(peerTarget?.peerId ?: Target.PC),
+                                    mime = "video/mp4",
+                                    sizeKb = 256,
+                                )
+                            },
+                        )
                     }
 
                     SdkMethod.ON_REQUEST -> {
@@ -779,11 +959,16 @@ private fun buildAndroidSnippet(
     channel: String,
     payload: String,
     subFilter: String,
+    streamMime: String,
+    streamSizeKb: Int,
+    streamPolicy: StreamPolicy,
 ): String {
     val ch = escapeQuotes(channel)
     val text = escapeQuotes(payload.take(48))
     val (decl, dst) = buildTargetBinding(targets, peerNames, java)
     val subCh = escapeQuotes(subFilter.ifEmpty { "network" })
+    val streamCh = if (ch == "echo") "stream_demo" else ch
+    val sizeExpr = if (streamSizeKb >= 1024) "${streamSizeKb / 1024} * 1024 * 1024" else "$streamSizeKb * 1024"
 
     if (java) {
         return when (method) {
@@ -800,7 +985,13 @@ private fun buildAndroidSnippet(
                 "${decl}boolean queued = Adbcom.channel(\"$ch\")\n  .post(\"$text\", $dst);"
             SdkMethod.OPEN_STREAM ->
                 "// Stream API uses Kotlin coroutines (openStream / write / close):\n" +
-                    "${decl}// Adbcom.channel(\"stream_demo\").openStream($dst, meta)"
+                    "${decl}// Map<String, String> meta = Map.of(\"mime\", \"$streamMime\");\n" +
+                    "// Adbcom.channel(\"$streamCh\").openStream($dst, meta)"
+            SdkMethod.ON_STREAM ->
+                "// Register an incoming stream handler (Kotlin coroutines):\n" +
+                    "// Adbcom.channel(\"stream_demo\").onStream { stream ->\n" +
+                    "//   if (stream.meta[\"mime\"] == \"video/mp4\") stream.reject(\"blocked\")\n" +
+                    "// }"
             SdkMethod.ON_REQUEST ->
                 "Subscription sub = Adbcom.channel(\"toggle_test\")\n" +
                     "    .onRequest((req, cont) -> Payload.of(\"ok:\" + req.getText()));\n" +
@@ -831,11 +1022,29 @@ private fun buildAndroidSnippet(
             "${decl}Adbcom.channel(\"$ch\")\n  .send(\"$text\", to = $dst)"
         SdkMethod.POST ->
             "${decl}val queued = Adbcom.channel(\"$ch\")\n  .post(\"$text\", to = $dst)"
-        SdkMethod.OPEN_STREAM -> {
-            val streamCh = if (ch == "echo") "stream_demo" else ch
-            "${decl}val meta = mapOf(\"mime\" to \"application/octet-stream\")\n" +
-                "Adbcom.channel(\"$streamCh\").openStream($dst, meta).use { s ->\n" +
-                "  s.write(chunkBytes)\n" +
+        SdkMethod.OPEN_STREAM ->
+            "${decl}val meta = mapOf(\"mime\" to \"$streamMime\")\n" +
+                "Adbcom.channel(\"$streamCh\")\n" +
+                "  .openStream($dst, meta).use { s ->\n" +
+                "    s.write(ByteArray($sizeExpr))\n" +
+                "  }"
+        SdkMethod.ON_STREAM -> {
+            val guard = when (streamPolicy) {
+                StreamPolicy.ACCEPT_ALL -> ""
+                StreamPolicy.REJECT_VIDEO ->
+                    "  if (s.meta[\"mime\"] == \"video/mp4\") {\n" +
+                        "    s.reject(\"video/mp4 rejected\")\n" +
+                        "    return@onStream\n" +
+                        "  }\n"
+                StreamPolicy.PNG_ONLY ->
+                    "  if (s.meta[\"mime\"] != \"image/png\") {\n" +
+                        "    s.reject(\"only image/png accepted\")\n" +
+                        "    return@onStream\n" +
+                        "  }\n"
+            }
+            "Adbcom.channel(\"stream_demo\").onStream { s ->\n" +
+                guard +
+                "  s.chunks.collect { consume(it.bytes) }\n" +
                 "}"
         }
         SdkMethod.ON_REQUEST ->

@@ -610,6 +610,7 @@
               <button class="on" data-method="request">request()</button>
               <button data-method="send">send()</button>
               <button data-method="stream">openStream()</button>
+              <button data-method="onStream">onStream()</button>
               <button data-method="onMessage">onMessage()</button>
               <button data-method="onRequest">onRequest()</button>
               <button data-method="peers">peers()</button>
@@ -948,7 +949,19 @@
       calls: new Map(),
       encoding: 'utf8',
       activityCount: 0,
-      studio: { method: 'request', lang: 'ts', subCh: 'network', subEvents: [], sendTargets: [] },
+      studio: {
+        method: 'request',
+        lang: 'ts',
+        subCh: 'network',
+        subEvents: [],
+        sendTargets: [],
+        streamMime: 'image/png',
+        streamKb: 256,
+        streamPolicy: 'reject_video',
+        inboundStreams: new Map(),
+        outboundStreams: new Map(),
+        streamHistory: [],
+      },
       topo: {
         traffic: [],
         window: [],
@@ -1435,8 +1448,14 @@
       stream: {
         summary: 'Zero-copy 0-RTT chunked stream with meta & early reject. Supports 1 target, subset, or (*).',
         title: 'Try openStream()',
-        desc: 'Streams 256 KB (4 x 64 KB binary WS frames, zero JSON headers) to selected recipient(s).',
-        cta: 'Run openStream() (256 KB)',
+        desc: 'Streams binary 64 KB chunks (zero JSON headers) with meta to selected recipient(s).',
+        cta: 'Run openStream()',
+      },
+      onStream: {
+        summary: 'Register a PC-side stream receiver on stream_demo with live meta filtering and early reject().',
+        title: 'Try onStream()',
+        desc: 'Inspect stream.meta before consuming binary chunks; reject unwanted streams immediately.',
+        cta: 'Test reject (video/mp4 -> peer)',
       },
       onMessage: {
         summary: 'Subscribe to real-time DATA streams pushed by Android apps.',
@@ -1480,6 +1499,7 @@
       renderSdkCode();
       if (method === 'onMessage') renderSubLiveResult();
       if (method === 'onRequest') renderRpcLiveResult();
+      if (method === 'onStream') renderOnStreamLiveResult();
     }
 
     function setCodeLang(lang) {
@@ -1530,13 +1550,44 @@
         const picked = effectiveSendTargets();
         const allOn = picked.includes('*');
         const labelHint = allOn ? 'Broadcast (*)' : `${picked.length} selected (multi-select)`;
-        extra.hidden = false;
-        extra.innerHTML = `<div class="field">
+        let html = `<div class="field">
           <div class="field-label"><span>Recipients</span><span class="muted">${esc(labelHint)}</span></div>
           <div class="chips">
             <button class="chip ${allOn ? 'on' : ''}" data-send-dst="*">All peers (*)</button>
             ${state.peers.map((peer) => `<button class="chip ${!allOn && picked.includes(peer.peer_id) ? 'on' : ''}" data-send-dst="${esc(peer.peer_id)}">${esc(peerName(peer))}</button>`).join('')}
           </div>
+        </div>`;
+        if (m === 'stream') {
+          const mimes = ['image/png', 'application/octet-stream', 'video/mp4'];
+          const sizes = [[256, '256 KB'], [1024, '1 MB'], [4096, '4 MB']];
+          html += `<div class="field" style="margin-top:12px">
+            <div class="field-label"><span>Meta (mime)</span><span class="muted">sent once on OPEN</span></div>
+            <div class="chips">
+              ${mimes.map((mm) => `<button class="chip ${state.studio.streamMime === mm ? 'on' : ''}" data-stream-mime="${esc(mm)}">${esc(mm)}</button>`).join('')}
+            </div>
+          </div>
+          <div class="field" style="margin-top:12px">
+            <div class="field-label"><span>Stream size</span><span class="muted">64 KB binary chunks</span></div>
+            <div class="chips">
+              ${sizes.map(([kb, lbl]) => `<button class="chip ${state.studio.streamKb === kb ? 'on' : ''}" data-stream-kb="${kb}">${lbl}</button>`).join('')}
+            </div>
+          </div>`;
+        }
+        extra.hidden = false;
+        extra.innerHTML = html;
+      } else if (m === 'onStream') {
+        const policies = [
+          ['accept_all', 'Accept all'],
+          ['reject_video', 'Reject video/mp4'],
+          ['png_only', 'PNG only'],
+        ];
+        extra.hidden = false;
+        extra.innerHTML = `<div class="field">
+          <div class="field-label"><span>Meta filter policy</span><span class="muted">channel: stream_demo</span></div>
+          <div class="chips">
+            ${policies.map(([id, lbl]) => `<button class="chip ${state.studio.streamPolicy === id ? 'on' : ''}" data-stream-policy="${id}">${lbl}</button>`).join('')}
+          </div>
+          <div class="card-desc" style="margin-top:6px">Web Debugger is registered via <code>register_stream</code> on <code>stream_demo</code>. Push a stream from Android Demo App to test live binary streaming or early <code>reject()</code>.</div>
         </div>`;
       } else if (m === 'onMessage') {
         extra.hidden = false;
@@ -1571,8 +1622,11 @@
 
       const btn = $('sendReqBtn');
       const meta = METHOD_META[m] || METHOD_META.request;
-      btn.innerHTML = m === 'request' ? `${meta.cta} <span class="kbd">&#8984;&#8629;</span>` : meta.cta;
-      const needsPeer = m === 'request' || m === 'onMessage';
+      const streamSzLbl = state.studio.streamKb >= 1024 ? `${state.studio.streamKb / 1024} MB` : `${state.studio.streamKb} KB`;
+      btn.innerHTML = m === 'request'
+        ? `${meta.cta} <span class="kbd">&#8984;&#8629;</span>`
+        : (m === 'stream' ? `Run openStream() (${streamSzLbl})` : meta.cta);
+      const needsPeer = m === 'request' || m === 'onMessage' || m === 'onStream';
       $('broadcastHint').hidden = !(needsPeer && isBroadcast);
       const sendDisabled = (m === 'send' || m === 'stream') && effectiveSendTargets().length === 0;
       btn.disabled = (needsPeer && (isBroadcast || !p)) || sendDisabled;
@@ -1657,22 +1711,25 @@
         const sendAll = picked.includes('*') || picked.length === 0;
         const sendMulti = !sendAll && picked.length > 1;
         const streamCh = ch === 'echo' ? 'stream_demo' : ch;
-        const metaTs = '{ mime: "application/octet-stream" }';
+        const mime = state.studio.streamMime || 'image/png';
+        const kb = state.studio.streamKb || 256;
+        const metaTs = `{ mime: ${JSON.stringify(mime)} }`;
+        const metaPy = `{"mime": ${JSON.stringify(mime)}}`;
         if (lang === 'ts') {
-          if (sendAll) return `const s = client.channel(${JSON.stringify(streamCh)}).openStream(Target.ALL, ${metaTs});\nawait s.write(chunkBytes);\ns.close();`;
+          if (sendAll) return `const s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(Target.ALL, ${metaTs});\nawait s.write(new Uint8Array(${kb} * 1024));\ns.close();`;
           if (sendMulti) {
             const lines = picked.map((id) => `  ${JSON.stringify(id)},${peerLabelComment(id, '//')}`).join('\n');
-            return `const targets = [\n${lines}\n];\n\nconst s = client.channel(${JSON.stringify(streamCh)}).openStream(targets, ${metaTs});\nawait s.write(chunkBytes);\ns.close();`;
+            return `const targets = [\n${lines}\n];\n\nconst s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(targets, ${metaTs});\nawait s.write(new Uint8Array(${kb} * 1024));\ns.close();`;
           }
-          return `const peerId = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nconst s = client.channel(${JSON.stringify(streamCh)}).openStream(peerId, ${metaTs});\nawait s.write(chunkBytes);\ns.close();`;
+          return `const peerId = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nconst s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(peerId, ${metaTs});\nawait s.write(new Uint8Array(${kb} * 1024));\ns.close();`;
         }
         if (lang === 'py') {
-          if (sendAll) return `with client.channel(${JSON.stringify(streamCh)}).open_stream(Target.ALL, {"mime": "application/octet-stream"}) as s:\n    s.write(chunk_bytes)`;
+          if (sendAll) return `with client.channel(${JSON.stringify(streamCh)}).open_stream(Target.ALL, ${metaPy}) as s:\n    s.write(bytes(${kb} * 1024))`;
           if (sendMulti) {
             const lines = picked.map((id) => `    ${JSON.stringify(id)},${peerLabelComment(id, ' #')}`).join('\n');
-            return `targets = [\n${lines}\n]\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(targets, {"mime": "application/octet-stream"}) as s:\n    s.write(chunk_bytes)`;
+            return `targets = [\n${lines}\n]\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(targets, ${metaPy}) as s:\n    s.write(bytes(${kb} * 1024))`;
           }
-          return `peer_id = ${JSON.stringify(picked[0])}${peerLabelComment(picked[0], ' #')}\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(peer_id, {"mime": "application/octet-stream"}) as s:\n    s.write(chunk_bytes)`;
+          return `peer_id = ${JSON.stringify(picked[0])}${peerLabelComment(picked[0], ' #')}\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(peer_id, ${metaPy}) as s:\n    s.write(bytes(${kb} * 1024))`;
         }
         if (lang === 'rust') {
           if (sendAll) return `let s = hub.channel(${JSON.stringify(streamCh)}).open_stream(PEER_BROADCAST, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
@@ -1683,7 +1740,35 @@
           return `let peer_id = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nlet s = hub.channel(${JSON.stringify(streamCh)}).open_stream(peer_id, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
         }
         const wireDst = sendAll ? '*' : (sendMulti ? picked : picked[0]);
-        return `# Over WS /api/v1/control:\n# 1) Text: ${JSON.stringify({ action: 'stream_open', stream_id: 1, dst: wireDst, ch: streamCh, meta: { mime: 'application/octet-stream' } })}\n# 2) Binary frames: [4-byte BE stream_id][raw chunk bytes]\n# 3) Text: {"action":"stream_close","stream_id":1,"ok":true}`;
+        return `# Over WS /api/v1/control:\n# 1) Text: ${JSON.stringify({ action: 'stream_open', stream_id: 1, dst: wireDst, ch: streamCh, meta: { mime } })}\n# 2) Binary frames: [4-byte BE stream_id][raw 64 KB chunk]\n# 3) Text: {"action":"stream_close","stream_id":1,"ok":true}`;
+      }
+      if (m === 'onStream') {
+        const pol = state.studio.streamPolicy;
+        if (lang === 'ts') {
+          const guard = pol === 'reject_video'
+            ? `  if (stream.meta.mime === "video/mp4") {\n    stream.reject("video/mp4 rejected");\n    return;\n  }\n`
+            : (pol === 'png_only'
+              ? `  if (stream.meta.mime !== "image/png") {\n    stream.reject("only image/png accepted");\n    return;\n  }\n`
+              : '');
+          return `const sub = client.channel("stream_demo").onStream(async (stream) => {\n${guard}  for await (const chunk of stream) {\n    consume(chunk.bytes);\n  }\n});`;
+        }
+        if (lang === 'py') {
+          const guard = pol === 'reject_video'
+            ? `    if stream.meta.get("mime") == "video/mp4":\n        stream.reject("video/mp4 rejected")\n        return\n`
+            : (pol === 'png_only'
+              ? `    if stream.meta.get("mime") != "image/png":\n        stream.reject("only image/png accepted")\n        return\n`
+              : '');
+          return `def on_stream(stream):\n${guard}    for chunk in stream:\n        consume(chunk.bytes)\n\nsub = client.channel("stream_demo").on_stream(on_stream)`;
+        }
+        if (lang === 'rust') {
+          const guard = pol === 'reject_video'
+            ? `    if stream.meta().get("mime").map(String::as_str) == Some("video/mp4") {\n        stream.reject("video/mp4 rejected").await;\n        return;\n    }\n`
+            : (pol === 'png_only'
+              ? `    if stream.meta().get("mime").map(String::as_str) != Some("image/png") {\n        stream.reject("only image/png accepted").await;\n        return;\n    }\n`
+              : '');
+          return `hub.channel("stream_demo").on_stream(|mut stream| async move {\n${guard}    while let Some(chunk) = stream.recv().await {\n        consume(chunk?);\n    }\n}).await;`;
+        }
+        return `# Register over WS /api/v1/control:\n{"action":"register_stream","ch":"stream_demo"}\n# Reject incoming stream_id after inspecting stream_open.meta:\n{"action":"stream_close","stream_id":1,"ok":false,"err_code":"STREAM_REJECTED","err_msg":"blocked"}`;
       }
       if (m === 'onMessage') {
         if (lang === 'ts') return state.studio.subCh
@@ -1739,11 +1824,31 @@
       renderResponse(true, `<span class="tag ok">Handled</span><span>${state.rpc.handled} total</span>`, esc(text));
     }
 
+    function renderOnStreamLiveResult() {
+      const items = state.studio.streamHistory.slice(0, 8);
+      if (!items.length) {
+        $('respMeta').innerHTML = `<span class="tag info">Listening</span><span>stream_demo</span>`;
+        $('respEmpty').hidden = false;
+        $('respBody').hidden = true;
+        return;
+      }
+      const lines = items.map((s) => (
+        s.ok
+          ? `[${s.time}] #${s.sid} ${shortSrc(s.src)} · ${s.mime} · ${fmtBytes(s.bytes)} (${s.chunks} ch, ${s.ms.toFixed(1)} ms) -> EOF`
+          : `[${s.time}] #${s.sid} ${shortSrc(s.src)} · ${s.mime} -> ${s.status} (${s.reason})`
+      )).join('\n');
+      renderResponse(true, `<span class="tag ok">Active</span><span>${items.length} recent</span>`, esc(lines));
+    }
+
     async function runStudioAction() {
       const m = state.studio.method;
       if (m === 'request') return sendRequest();
       if (m === 'send') return sendData();
       if (m === 'stream') return sendDemoStream();
+      if (m === 'onStream') {
+        if (state.target === '*') return;
+        return sendDemoStream([state.target], 'video/mp4', 256);
+      }
       if (m === 'onMessage') {
         if (state.target === '*') return;
         try {
@@ -1772,47 +1877,74 @@
     }
 
     let webStreamSeq = 100;
-    async function sendDemoStream() {
+    async function sendDemoStream(overrideTargets, overrideMime, overrideKb) {
       if (!state.ws || state.ws.readyState !== 1) {
         toast('Control WebSocket is not connected');
         return;
       }
-      const picked = effectiveSendTargets();
+      const picked = overrideTargets || effectiveSendTargets();
       if (!picked.length) return;
       const allOn = picked.includes('*');
       const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
       const rawCh = ($('ch').value || 'stream_demo').trim() || 'stream_demo';
       const streamCh = rawCh === 'echo' ? 'stream_demo' : rawCh;
+      const mime = overrideMime || state.studio.streamMime || 'image/png';
+      const kb = overrideKb || state.studio.streamKb || 256;
+      const totalBytes = kb * 1024;
+      const chunkBytes = 64 * 1024;
+      const totalChunks = Math.ceil(totalBytes / chunkBytes);
       const sid = webStreamSeq++;
       const t0 = performance.now();
+      const label = allOn ? 'all online peers' : (picked.length > 1 ? `${picked.length} selected peers` : shortSrc(picked[0]));
+
+      const tracker = { sid, ch: streamCh, mime, label, rejected: false, errCode: '', errMsg: '' };
+      state.studio.outboundStreams.set(sid, tracker);
 
       state.ws.send(JSON.stringify({
         action: 'stream_open',
         stream_id: sid,
         dst: wireDst,
         ch: streamCh,
-        meta: { mime: 'application/octet-stream', source: 'web-debugger' },
+        meta: { mime, size: String(totalBytes), source: 'web-debugger' },
       }));
 
-      // Send 4 x 64 KB binary frames (zero Base64, zero JSON headers on chunks).
-      const chunkBytes = 64 * 1024;
-      for (let i = 0; i < 4; i++) {
-        const frame = new Uint8Array(4 + chunkBytes);
+      for (let i = 0; i < totalChunks; i++) {
+        if (tracker.rejected) break;
+        const rem = totalBytes - i * chunkBytes;
+        const len = Math.min(chunkBytes, rem);
+        const frame = new Uint8Array(4 + len);
         new DataView(frame.buffer).setUint32(0, sid, false);
         frame.fill((i * 41 + 17) & 0xff, 4);
         state.ws.send(frame);
+        if (kb <= 256 && i === 0) {
+          // Brief yield so early STREAM_REJECTED from Android meta policy surfaces cleanly.
+          await new Promise((r) => setTimeout(r, 40));
+        }
       }
-      state.ws.send(JSON.stringify({ action: 'stream_close', stream_id: sid, ok: true }));
 
-      const ms = (performance.now() - t0).toFixed(1);
-      const label = allOn ? 'all online peers' : (picked.length > 1 ? `${picked.length} selected peers` : shortSrc(picked[0]));
-      renderResponse(
-        true,
-        `<span class="tag ok">EOF</span><span class="strong">${ms} ms</span><span>256 KB</span>`,
-        esc(`Streamed 256 KB (4 x 64 KB binary frames) on "${streamCh}" to ${label}.`),
-      );
-      addActivity('STREAM', streamCh, `256 KB -> ${label} (${ms} ms)`);
-      toast(`Streamed 256 KB to ${label}`);
+      if (!tracker.rejected) {
+        state.ws.send(JSON.stringify({ action: 'stream_close', stream_id: sid, ok: true }));
+        state.studio.outboundStreams.delete(sid);
+        const elapsedMs = performance.now() - t0;
+        const mbps = (totalBytes / (1024 * 1024)) / Math.max(elapsedMs / 1000, 0.001);
+        renderResponse(
+          true,
+          `<span class="tag ok">EOF</span><span class="strong">${elapsedMs.toFixed(1)} ms</span><span>${fmtBytes(totalBytes)}</span>`,
+          esc(`Streamed ${fmtBytes(totalBytes)} (${totalChunks} x 64 KB binary frames, ${mbps.toFixed(1)} MB/s)\nchannel="${streamCh}", mime="${mime}" -> ${label}.`),
+        );
+        addActivity('STREAM', streamCh, `${fmtBytes(totalBytes)} (${mime}) -> ${label} (${elapsedMs.toFixed(1)} ms)`);
+        toast(`Streamed ${fmtBytes(totalBytes)} to ${label}`);
+      } else {
+        state.studio.outboundStreams.delete(sid);
+        const badge = tracker.errCode === 'STREAM_REJECTED' ? 'Rejected' : (tracker.errCode || 'Error');
+        renderResponse(
+          false,
+          `<span class="tag err">${esc(badge)}</span>`,
+          esc(`[${tracker.errCode}] ${tracker.errMsg}\nStopped streaming immediately on channel "${streamCh}" (mime="${mime}").`),
+        );
+        addActivity('ERR', streamCh, `[${tracker.errCode}] ${tracker.errMsg}`);
+        toast(`Stream rejected: ${tracker.errMsg}`);
+      }
     }
 
     function applyPreset(name) {
@@ -2191,19 +2323,35 @@
     function connect() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${location.host}/api/v1/control`);
+      ws.binaryType = 'arraybuffer';
       state.ws = ws;
       ws.onopen = () => {
         setConn(true, 'Connected');
         wsSend({ action: 'subscribe', include_traffic: true });
+        wsSend({ action: 'register_stream', ch: 'stream_demo' });
         refreshHealth();
       };
       ws.onclose = () => {
         setConn(false, 'Reconnecting');
         for (const [, c] of state.calls) c.reject(new Error('Control connection closed'));
         state.calls.clear();
+        state.studio.inboundStreams.clear();
+        state.studio.outboundStreams.clear();
         setTimeout(connect, 1500);
       };
       ws.onmessage = (e) => {
+        if (e.data instanceof ArrayBuffer) {
+          const buf = new Uint8Array(e.data);
+          if (buf.byteLength >= 4) {
+            const sid = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(0, false);
+            const rec = state.studio.inboundStreams.get(sid);
+            if (rec) {
+              rec.bytes += buf.byteLength - 4;
+              rec.chunks += 1;
+            }
+          }
+          return;
+        }
         const msg = JSON.parse(e.data);
         switch (msg.event) {
           case 'peer_list':
@@ -2244,6 +2392,48 @@
           case 'request':
             handleIncomingRequest(msg);
             break;
+          case 'stream_open': {
+            const sid = Number(msg.stream_id);
+            const mime = (msg.meta && msg.meta.mime) || 'application/octet-stream';
+            const pol = state.studio.streamPolicy;
+            let rejectReason = null;
+            if (pol === 'reject_video' && mime === 'video/mp4') rejectReason = 'video/mp4 rejected by PC policy';
+            else if (pol === 'png_only' && mime !== 'image/png') rejectReason = 'only image/png accepted by PC policy';
+            if (rejectReason) {
+              wsSend({ action: 'stream_close', stream_id: sid, ok: false, err_code: 'STREAM_REJECTED', err_msg: rejectReason });
+              state.studio.streamHistory.unshift({ time: clock(), sid, src: msg.src, mime, bytes: 0, chunks: 0, ms: 0, ok: false, status: 'REJECTED', reason: rejectReason });
+              if (state.studio.streamHistory.length > 25) state.studio.streamHistory.length = 25;
+              addActivity('ERR', msg.ch || 'stream_demo', `Rejected #${sid} (${mime}): ${rejectReason}`);
+              if (state.studio.method === 'onStream') renderOnStreamLiveResult();
+            } else {
+              state.studio.inboundStreams.set(sid, { sid, src: msg.src, ch: msg.ch || 'stream_demo', mime, bytes: 0, chunks: 0, t0: performance.now() });
+            }
+            break;
+          }
+          case 'stream_close': {
+            const sid = Number(msg.stream_id);
+            const inRec = state.studio.inboundStreams.get(sid);
+            if (inRec) {
+              state.studio.inboundStreams.delete(sid);
+              const ms = performance.now() - inRec.t0;
+              state.studio.streamHistory.unshift({
+                time: clock(), sid, src: inRec.src, mime: inRec.mime,
+                bytes: inRec.bytes, chunks: inRec.chunks, ms,
+                ok: !!msg.ok, status: msg.ok ? 'EOF' : (msg.err_code || 'ERROR'), reason: msg.err_msg || '',
+              });
+              if (state.studio.streamHistory.length > 25) state.studio.streamHistory.length = 25;
+              addActivity('STREAM', inRec.ch, `${shortSrc(inRec.src)} ${DOT} ${fmtBytes(inRec.bytes)} (${inRec.mime}) -> ${msg.ok ? 'EOF' : msg.err_code}`);
+              if (state.studio.method === 'onStream') renderOnStreamLiveResult();
+              break;
+            }
+            const outRec = state.studio.outboundStreams.get(sid);
+            if (outRec && !msg.ok) {
+              outRec.rejected = true;
+              outRec.errCode = msg.err_code || 'STREAM_REJECTED';
+              outRec.errMsg = msg.err_msg || 'stream closed by peer';
+            }
+            break;
+          }
           case 'traffic':
             recordTraffic(msg);
             break;
@@ -2307,6 +2497,27 @@
         const d = e.target.closest('[data-send-dst]');
         if (d) {
           toggleSendTarget(d.dataset.sendDst);
+          return;
+        }
+        const mm = e.target.closest('[data-stream-mime]');
+        if (mm) {
+          state.studio.streamMime = mm.dataset.streamMime;
+          syncStudioControls();
+          renderSdkCode();
+          return;
+        }
+        const sk = e.target.closest('[data-stream-kb]');
+        if (sk) {
+          state.studio.streamKb = Number(sk.dataset.streamKb);
+          syncStudioControls();
+          renderSdkCode();
+          return;
+        }
+        const sp = e.target.closest('[data-stream-policy]');
+        if (sp) {
+          state.studio.streamPolicy = sp.dataset.streamPolicy;
+          syncStudioControls();
+          renderSdkCode();
           return;
         }
         const c = e.target.closest('[data-subch]');

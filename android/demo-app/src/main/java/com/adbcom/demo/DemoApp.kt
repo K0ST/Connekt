@@ -56,6 +56,26 @@ data class TrafficPulse(
     val peers: List<String> = emptyList(),
 )
 
+enum class StreamPolicy(val label: String) {
+    ACCEPT_ALL("Accept all"),
+    REJECT_VIDEO("Reject video/mp4"),
+    PNG_ONLY("PNG only"),
+}
+
+data class StreamRecord(
+    val id: Long,
+    val timestamp: String,
+    val streamId: Int,
+    val src: String,
+    val channel: String,
+    val mime: String,
+    val bytes: Int,
+    val chunks: Int,
+    val elapsedMs: Double,
+    val status: String,
+    val ok: Boolean,
+)
+
 enum class BenchmarkMode(val label: String, val channel: String) {
     UPLOAD("Upload (bench_sink)", "bench_sink"),
     ROUND_TRIP("Round-Trip (bench_echo)", "bench_echo"),
@@ -106,6 +126,22 @@ class DemoApp : Application() {
 
     private val _benchHistory = MutableStateFlow<List<BenchResult>>(emptyList())
     val benchHistory: StateFlow<List<BenchResult>> = _benchHistory.asStateFlow()
+
+    private val _streamPolicy = MutableStateFlow(StreamPolicy.REJECT_VIDEO)
+    val streamPolicy: StateFlow<StreamPolicy> = _streamPolicy.asStateFlow()
+
+    private val _recentStreams = MutableStateFlow<List<StreamRecord>>(emptyList())
+    val recentStreams: StateFlow<List<StreamRecord>> = _recentStreams.asStateFlow()
+
+    fun setStreamPolicy(policy: StreamPolicy) {
+        _streamPolicy.value = policy
+        recordLog(
+            direction = LogDirection.SYSTEM,
+            channel = "stream_demo",
+            peer = "local",
+            summary = "Stream meta policy -> ${policy.label}",
+        )
+    }
 
     @Volatile
     private var toggleSubscription: Subscription? = null
@@ -276,15 +312,38 @@ class DemoApp : Application() {
             Payload.of(reply)
         }
 
-        // Demo Stream Handler: accepts binary streams on `stream_demo`, or rejects if meta["reject"]=="true".
+        // Demo Stream Handler: applies live `streamPolicy` on `meta["mime"]` (accepts or early-rejects).
         Adbcom.channel("stream_demo").onStream { stream ->
-            if (stream.meta["reject"] == "true") {
-                stream.reject("rejected by demo meta policy")
+            val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
+            val rejectReason = when {
+                stream.meta["reject"] == "true" -> "rejected by meta flag"
+                _streamPolicy.value == StreamPolicy.REJECT_VIDEO && mime == "video/mp4" ->
+                    "video/mp4 rejected by policy"
+                _streamPolicy.value == StreamPolicy.PNG_ONLY && mime != "image/png" ->
+                    "only image/png accepted"
+                else -> null
+            }
+            if (rejectReason != null) {
+                stream.reject(rejectReason)
+                val rec = StreamRecord(
+                    id = entryIdSeq.getAndIncrement(),
+                    timestamp = nowTimestamp(),
+                    streamId = stream.streamId,
+                    src = stream.src,
+                    channel = stream.channel,
+                    mime = mime,
+                    bytes = 0,
+                    chunks = 0,
+                    elapsedMs = 0.0,
+                    status = "REJECTED",
+                    ok = false,
+                )
+                _recentStreams.update { (listOf(rec) + it).take(20) }
                 recordLog(
                     direction = LogDirection.SYSTEM,
                     channel = "stream_demo",
                     peer = stream.src,
-                    summary = "Rejected stream #${stream.streamId} (meta=${stream.meta})",
+                    summary = "Rejected stream #${stream.streamId} ($mime): $rejectReason",
                 )
                 return@onStream
             }
@@ -297,22 +356,50 @@ class DemoApp : Application() {
                     chunkCount++
                 }
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+                val rec = StreamRecord(
+                    id = entryIdSeq.getAndIncrement(),
+                    timestamp = nowTimestamp(),
+                    streamId = stream.streamId,
+                    src = stream.src,
+                    channel = stream.channel,
+                    mime = mime,
+                    bytes = totalBytes,
+                    chunks = chunkCount,
+                    elapsedMs = elapsedMs,
+                    status = "EOF",
+                    ok = true,
+                )
+                _recentStreams.update { (listOf(rec) + it).take(20) }
                 recordLog(
                     direction = LogDirection.IN_DATA,
                     channel = "stream_demo",
                     peer = stream.src,
                     summary = String.format(
                         Locale.US,
-                        "Stream #%d EOF: %s (%d chunks, %.1f ms, meta=%s)",
+                        "Stream #%d EOF: %s (%d chunks, %.1f ms, %s)",
                         stream.streamId,
                         formatBytes(totalBytes),
                         chunkCount,
                         elapsedMs,
-                        stream.meta,
+                        mime,
                     ),
                     sizeBytes = totalBytes,
                 )
             } catch (t: Throwable) {
+                val rec = StreamRecord(
+                    id = entryIdSeq.getAndIncrement(),
+                    timestamp = nowTimestamp(),
+                    streamId = stream.streamId,
+                    src = stream.src,
+                    channel = stream.channel,
+                    mime = mime,
+                    bytes = totalBytes,
+                    chunks = chunkCount,
+                    elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0,
+                    status = "ERROR",
+                    ok = false,
+                )
+                _recentStreams.update { (listOf(rec) + it).take(20) }
                 recordLog(
                     direction = LogDirection.ERROR,
                     channel = "stream_demo",
