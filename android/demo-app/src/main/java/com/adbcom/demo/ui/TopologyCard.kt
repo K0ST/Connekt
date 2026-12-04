@@ -188,7 +188,7 @@ fun TopologyCard(
     val latestPulse = pulses.lastOrNull { nowMs - it.createdAtMs < 2_200L }
 
     // Smooth animated stage height when peers join or leave.
-    val rowHeight = 46.dp
+    val rowHeight = 52.dp
     val rowGap = 8.dp
     val padV = 12.dp
     val peerColumnHeight = rowHeight * peerNodes.size + rowGap * (peerNodes.size - 1).coerceAtLeast(0)
@@ -196,7 +196,7 @@ fun TopologyCard(
     val stageHeight by animateDpAsState(targetValue = targetStageHeight, animationSpec = tween(240), label = "topoHeight")
 
     val hubWidth = 86.dp
-    val curveGap = 46.dp
+    val curveGap = 34.dp
     val padH = 10.dp
 
     AppCard {
@@ -462,7 +462,23 @@ fun TopologyCard(
                         maxLines = 1,
                     )
                     if (activeWire != null) {
-                        Tag(transportLabel(activeWire), Tone.Success)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(c.successBg)
+                                .border(0.75.dp, c.success.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            LcIcon(transportIcon(activeWire), tint = c.success, size = 11.dp)
+                            Text(
+                                text = transportLabel(activeWire),
+                                style = AdbComType.tag,
+                                color = c.success,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
 
@@ -487,7 +503,7 @@ fun TopologyCard(
                             node.isSelf -> c.borderStrong
                             else -> c.border
                         }
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(rowHeight)
@@ -499,64 +515,85 @@ fun TopologyCard(
                                     color = cardBorder,
                                     shape = TopoNodeShape,
                                 )
-                                .clickable(enabled = !node.isSelf && !isLeaving) { onSelectPeer(node.peerId) }
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .clickable(enabled = !node.isSelf && !isLeaving) { onSelectPeer(node.peerId) },
                         ) {
-                            LcIcon(
-                                id = Icons.Smartphone,
-                                tint = when {
-                                    isLeaving -> c.danger
-                                    isEntering -> c.success
-                                    node.isSelf -> c.accentText
-                                    else -> c.text2
-                                },
-                                size = 14.dp,
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                LcIcon(
+                                    id = Icons.Smartphone,
+                                    tint = when {
+                                        isLeaving -> c.danger
+                                        isEntering -> c.success
+                                        node.isSelf -> c.accentText
+                                        else -> c.text2
+                                    },
+                                    size = 15.dp,
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Text(
-                                        text = node.title,
-                                        style = AdbComType.label.copy(
-                                            fontSize = 12.sp,
-                                            lineHeight = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = c.text1,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    when {
-                                        isLeaving -> Tag("Offline", Tone.Danger)
-                                        isEntering -> Tag("Joined", Tone.Success)
-                                        node.isSelf -> Tag("You")
+                                    Row(
+                                        modifier = Modifier.padding(end = if (node.dualLink) 42.dp else 24.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = node.title,
+                                            style = AdbComType.label.copy(
+                                                fontSize = 12.5.sp,
+                                                lineHeight = 16.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = c.text1,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        when {
+                                            isLeaving -> Tag("Offline", Tone.Danger)
+                                            isEntering -> Tag("Joined", Tone.Success)
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = if (connected == null && node.isSelf) "${node.device}${DOT}Offline" else node.device,
+                                            style = AdbComType.monoXs.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                                            color = c.text3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (node.isSelf && !isLeaving && !isEntering) {
+                                            Tag("You")
+                                        }
                                     }
                                 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    LcIcon(transportIcon(node.transportWire), tint = c.text3, size = 10.dp)
-                                    Text(
-                                        text = "${node.device}$DOT${node.linksLabel}",
-                                        style = AdbComType.monoXs.copy(fontSize = 10.sp, lineHeight = 13.sp),
-                                        color = c.text3,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                if (!node.isSelf && !isLeaving) {
+                                    LcIcon(
+                                        Icons.ChevronRight,
+                                        tint = c.text3,
+                                        size = 13.dp,
+                                        modifier = Modifier.align(Alignment.Bottom).padding(bottom = 6.dp),
                                     )
                                 }
                             }
-                            if (!node.isSelf && !isLeaving) {
-                                LcIcon(Icons.ChevronRight, tint = c.text3, size = 14.dp)
-                            }
+                            // Prominent green USB / Wi-Fi badge pinned in top-right corner of the node.
+                            TransportCornerBadge(
+                                activeWire = node.transportWire,
+                                dualLink = node.dualLink,
+                                online = connected != null && !isLeaving,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 5.dp, end = 6.dp),
+                            )
                         }
                     }
                 }
@@ -589,6 +626,48 @@ fun TopologyCard(
                     maxLines = 1,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun TransportCornerBadge(
+    activeWire: String,
+    dualLink: Boolean,
+    online: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = AdbComTheme.colors
+    val fg = if (online) c.success else c.text3
+    val bg = if (online) c.successBg else c.surface2
+    val border = if (online) c.success.copy(alpha = 0.4f) else c.border
+    val shape = RoundedCornerShape(6.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(bg)
+            .border(0.75.dp, border, shape)
+            .padding(horizontal = 5.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (dualLink) {
+            LcIcon(
+                id = Icons.Usb,
+                tint = if (activeWire == "adb") fg else fg.copy(alpha = 0.65f),
+                size = 12.dp,
+            )
+            LcIcon(
+                id = Icons.Wifi,
+                tint = if (activeWire == "lan") fg else fg.copy(alpha = 0.65f),
+                size = 12.dp,
+            )
+        } else {
+            LcIcon(
+                id = transportIcon(activeWire),
+                tint = fg,
+                size = 12.dp,
+            )
         }
     }
 }
