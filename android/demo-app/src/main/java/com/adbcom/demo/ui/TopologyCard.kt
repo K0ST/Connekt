@@ -1,5 +1,7 @@
 package com.adbcom.demo.ui
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -51,7 +55,6 @@ import java.util.Locale
 
 private val TopoStageShape = RoundedCornerShape(12.dp)
 private val TopoNodeShape = RoundedCornerShape(10.dp)
-private val TopoPillShape = RoundedCornerShape(4.dp)
 
 private const val DOT = " \u00B7 "
 
@@ -63,6 +66,8 @@ private data class TopoPeerNode(
     val isSelf: Boolean,
     val dualLink: Boolean,
     val transportWire: String,
+    val leavingAtMs: Long? = null,
+    val enteringAtMs: Long? = null,
 )
 
 @Composable
@@ -85,22 +90,80 @@ fun TopologyCard(
     val activeWire = connected?.activeTransport?.wireName
     val selfDual = links.size > 1
 
-    // Drive smooth 60fps animation only while a pulse is active.
-    val hasActivePulse = pulses.any { nowMs - it.createdAtMs < 2_200L }
-    LaunchedEffect(pulses, hasActivePulse) {
-        if (!hasActivePulse) return@LaunchedEffect
-        while (true) {
-            withFrameNanos {
-                nowMs = System.currentTimeMillis()
-            }
-            if (pulses.none { nowMs - it.createdAtMs < 2_200L }) break
-        }
-    }
+    val enteringAt = remember { mutableStateMapOf<String, Long>() }
+    val leavingMap = remember { mutableStateMapOf<String, Pair<TopoPeerNode, Long>>() }
+    var seenPeers by remember { mutableStateOf<Map<String, TopoPeerNode>>(emptyMap()) }
+    var initializedPeers by remember { mutableStateOf(false) }
 
     val selfPeer = peers.firstOrNull { it.peerId == Adbcom.peerId }
     val otherPeers = peers.filter { it.peerId != Adbcom.peerId }
-    val visibleOthers = otherPeers.take(3)
-    val extraCount = (otherPeers.size - visibleOthers.size).coerceAtLeast(0)
+
+    val liveOtherNodes = otherPeers.map { p ->
+        val pLinks = p.transports.ifEmpty { listOf(p.activeTransport) }
+        TopoPeerNode(
+            peerId = p.peerId,
+            title = shortAppLabel(p.appName.ifBlank { p.packageName }),
+            device = shortDeviceLabel(p.model),
+            linksLabel = transportLabel(p.activeTransport.wireName) + if (pLinks.size > 1) " + LAN" else "",
+            isSelf = false,
+            dualLink = pLinks.size > 1,
+            transportWire = p.activeTransport.wireName,
+        )
+    }
+
+    // Detect peers joining or disconnecting (e.g. app killed / unplugged) to trigger visual transitions.
+    LaunchedEffect(peers) {
+        val t = System.currentTimeMillis()
+        nowMs = t
+        val nextMap = liveOtherNodes.associateBy { it.peerId }
+        if (initializedPeers) {
+            nextMap.keys.filter { it !in seenPeers.keys }.forEach { joinedId ->
+                leavingMap.remove(joinedId)
+                enteringAt[joinedId] = t
+            }
+            seenPeers.forEach { (oldId, oldNode) ->
+                if (oldId !in nextMap.keys) {
+                    enteringAt.remove(oldId)
+                    leavingMap[oldId] = oldNode to t
+                }
+            }
+        } else if (peers.isNotEmpty()) {
+            initializedPeers = true
+        }
+        seenPeers = nextMap
+    }
+
+    val hasActiveAnim = pulses.any { nowMs - it.createdAtMs < 2_200L } ||
+        enteringAt.values.any { nowMs - it < 1_100L } ||
+        leavingMap.values.any { nowMs - it.second < 900L }
+
+    LaunchedEffect(pulses, enteringAt.size, leavingMap.size, hasActiveAnim) {
+        if (!hasActiveAnim) return@LaunchedEffect
+        while (true) {
+            withFrameNanos {
+                val t = System.currentTimeMillis()
+                nowMs = t
+                enteringAt.entries.removeAll { t - it.value >= 1_100L }
+                leavingMap.entries.removeAll { t - it.value.second >= 900L }
+            }
+            val stillRunning = pulses.any { nowMs - it.createdAtMs < 2_200L } ||
+                enteringAt.isNotEmpty() ||
+                leavingMap.isNotEmpty()
+            if (!stillRunning) break
+        }
+    }
+
+    val visibleOthers = buildList {
+        liveOtherNodes.take(3).forEach { n ->
+            add(n.copy(enteringAtMs = enteringAt[n.peerId]))
+        }
+        leavingMap.forEach { (id, pair) ->
+            if (none { it.peerId == id } && size < 4) {
+                add(pair.first.copy(leavingAtMs = pair.second))
+            }
+        }
+    }
+    val extraCount = (otherPeers.size - liveOtherNodes.take(3).size).coerceAtLeast(0)
 
     val peerNodes = buildList {
         add(
@@ -118,30 +181,18 @@ fun TopologyCard(
                 transportWire = activeWire ?: "adb",
             ),
         )
-        visibleOthers.forEach { p ->
-            val pLinks = p.transports.ifEmpty { listOf(p.activeTransport) }
-            add(
-                TopoPeerNode(
-                    peerId = p.peerId,
-                    title = shortAppLabel(p.appName.ifBlank { p.packageName }),
-                    device = shortDeviceLabel(p.model),
-                    linksLabel = transportLabel(p.activeTransport.wireName) + if (pLinks.size > 1) " + LAN" else "",
-                    isSelf = false,
-                    dualLink = pLinks.size > 1,
-                    transportWire = p.activeTransport.wireName,
-                ),
-            )
-        }
+        addAll(visibleOthers)
     }
 
     val latestPulse = pulses.lastOrNull { nowMs - it.createdAtMs < 2_200L }
 
-    // Dynamic stage height so every peer card has comfortable breathing room and zero clipping.
+    // Smooth animated stage height when peers join or leave.
     val rowHeight = 46.dp
     val rowGap = 8.dp
     val padV = 12.dp
     val peerColumnHeight = rowHeight * peerNodes.size + rowGap * (peerNodes.size - 1).coerceAtLeast(0)
-    val stageHeight = (peerColumnHeight + padV * 2).coerceAtLeast(156.dp)
+    val targetStageHeight = (peerColumnHeight + padV * 2).coerceAtLeast(156.dp)
+    val stageHeight by animateDpAsState(targetValue = targetStageHeight, animationSpec = tween(240), label = "topoHeight")
 
     val hubWidth = 86.dp
     val curveGap = 46.dp
@@ -244,7 +295,10 @@ fun TopologyCard(
                     val p1 = Offset(hubPort.x + ctrlDx, hubPort.y)
                     val p2 = Offset(dstPt.x - ctrlDx, dstPt.y)
 
-                    val isNodeHot = pulses.any { p ->
+                    val leaveAge = node.leavingAtMs?.let { (nowMs - it).toFloat() / 900f }?.coerceIn(0f, 1f)
+                    val enterAge = node.enteringAtMs?.let { (nowMs - it).toFloat() / 1_100f }?.coerceIn(0f, 1f)
+
+                    val isNodeHot = leaveAge == null && pulses.any { p ->
                         val age = nowMs - p.createdAtMs
                         age in 0L..1_600L && (
                             node.isSelf ||
@@ -253,6 +307,8 @@ fun TopologyCard(
                             )
                     }
                     val edgeColor = when {
+                        leaveAge != null -> c.danger.copy(alpha = 1f - leaveAge)
+                        enterAge != null -> c.success
                         connected == null -> c.border
                         isNodeHot -> c.accent
                         else -> c.borderStrong
@@ -265,10 +321,13 @@ fun TopologyCard(
                     drawPath(
                         path = path,
                         color = edgeColor,
-                        style = Stroke(width = if (isNodeHot) hotStroke else baseStroke),
+                        style = Stroke(
+                            width = if (isNodeHot || enterAge != null) hotStroke else baseStroke,
+                            pathEffect = if (leaveAge != null) dashEffect else null,
+                        ),
                     )
 
-                    if (node.dualLink && connected != null) {
+                    if (leaveAge == null && node.dualLink && connected != null) {
                         val offY = 6.dp.toPx()
                         val standbyPath = Path().apply {
                             moveTo(hubPort.x, hubPort.y + offY)
@@ -281,9 +340,30 @@ fun TopologyCard(
                         )
                     }
 
+                    // Arrival / disconnect ripple ring on the peer port.
+                    if (enterAge != null) {
+                        drawCircle(
+                            color = c.success.copy(alpha = (1f - enterAge) * 0.85f),
+                            radius = (3.dp + 12.dp * enterAge).toPx(),
+                            center = dstPt,
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                    } else if (leaveAge != null) {
+                        drawCircle(
+                            color = c.danger.copy(alpha = (1f - leaveAge) * 0.85f),
+                            radius = (3.dp + 12.dp * leaveAge).toPx(),
+                            center = dstPt,
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                    }
+
                     // Peer left port dot.
                     drawCircle(
-                        color = if (connected != null) c.success else c.text3,
+                        color = when {
+                            leaveAge != null -> c.danger.copy(alpha = 1f - leaveAge)
+                            connected != null -> c.success
+                            else -> c.text3
+                        },
                         radius = 2.8.dp.toPx(),
                         center = dstPt,
                     )
@@ -398,41 +478,8 @@ fun TopologyCard(
                     }
                 }
 
-                // Middle curve lane (with opaque active channel pill at top when traffic flows).
-                Box(
-                    modifier = Modifier
-                        .width(curveGap)
-                        .height(peerColumnHeight),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    if (latestPulse != null) {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .clip(TopoPillShape)
-                                .background(c.bg)
-                                .padding(1.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .height(16.dp)
-                                    .clip(TopoPillShape)
-                                    .background(c.accentSubtle)
-                                    .border(1.dp, c.accent.copy(alpha = 0.45f), TopoPillShape)
-                                    .padding(horizontal = 4.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = latestPulse.channel,
-                                    style = AdbComType.monoXs.copy(fontSize = 9.sp, lineHeight = 11.sp),
-                                    color = c.accentText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
+                // Middle curve lane (kept clear so Bezier links and packet pulses read cleanly).
+                Spacer(Modifier.width(curveGap))
 
                 // Right column: stacked peer cards with clear primary app name + secondary device/link.
                 Column(
@@ -440,25 +487,41 @@ fun TopologyCard(
                     verticalArrangement = Arrangement.spacedBy(rowGap),
                 ) {
                     peerNodes.forEach { node ->
+                        val leaveFrac = node.leavingAtMs?.let { ((nowMs - it).toFloat() / 900f).coerceIn(0f, 1f) }
+                        val isLeaving = leaveFrac != null
+                        val isEntering = node.enteringAtMs != null && !isLeaving
+                        val cardAlpha = if (leaveFrac != null) (1f - leaveFrac).coerceIn(0.05f, 1f) else 1f
+                        val cardBorder = when {
+                            isLeaving -> c.danger
+                            isEntering -> c.success
+                            node.isSelf -> c.accent
+                            else -> c.border
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(rowHeight)
+                                .alpha(cardAlpha)
                                 .clip(TopoNodeShape)
                                 .background(c.surface)
                                 .border(
-                                    width = if (node.isSelf) 1.5.dp else 1.dp,
-                                    color = if (node.isSelf) c.accent else c.border,
+                                    width = if (node.isSelf || isEntering || isLeaving) 1.5.dp else 1.dp,
+                                    color = cardBorder,
                                     shape = TopoNodeShape,
                                 )
-                                .clickable(enabled = !node.isSelf) { onSelectPeer(node.peerId) }
+                                .clickable(enabled = !node.isSelf && !isLeaving) { onSelectPeer(node.peerId) }
                                 .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             LcIcon(
                                 id = Icons.Smartphone,
-                                tint = if (node.isSelf) c.accentText else c.text2,
+                                tint = when {
+                                    isLeaving -> c.danger
+                                    isEntering -> c.success
+                                    node.isSelf -> c.accentText
+                                    else -> c.text2
+                                },
                                 size = 14.dp,
                             )
                             Column(
@@ -481,8 +544,10 @@ fun TopologyCard(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    if (node.isSelf) {
-                                        Tag("You")
+                                    when {
+                                        isLeaving -> Tag("Offline", Tone.Danger)
+                                        isEntering -> Tag("Joined", Tone.Success)
+                                        node.isSelf -> Tag("You")
                                     }
                                 }
                                 Row(
@@ -499,7 +564,7 @@ fun TopologyCard(
                                     )
                                 }
                             }
-                            if (!node.isSelf) {
+                            if (!node.isSelf && !isLeaving) {
                                 LcIcon(Icons.ChevronRight, tint = c.text3, size = 14.dp)
                             }
                         }
@@ -520,10 +585,15 @@ fun TopologyCard(
             if (selfDual) {
                 LegendItem(dotColor = c.text3, label = "Dashed: LAN")
             }
-            if (latestPulse != null && latestPulse.sizeBytes > 0) {
+            if (latestPulse != null) {
                 Spacer(Modifier.weight(1f))
+                val trafficText = if (latestPulse.sizeBytes > 0) {
+                    "${latestPulse.channel}$DOT${DemoApp.formatBytes(latestPulse.sizeBytes)}"
+                } else {
+                    latestPulse.channel
+                }
                 Text(
-                    text = "${latestPulse.channel}$DOT${DemoApp.formatBytes(latestPulse.sizeBytes)}",
+                    text = trafficText,
                     style = AdbComType.monoXs.copy(fontSize = 10.sp),
                     color = c.accentText,
                     maxLines = 1,

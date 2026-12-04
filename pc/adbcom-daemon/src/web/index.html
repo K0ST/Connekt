@@ -412,6 +412,18 @@
     .topo-edge.standby { stroke: var(--text-3); stroke-width: 1.1; stroke-dasharray: 4 4; stroke-opacity: .5; }
     .topo-edge.hot { stroke: var(--accent); stroke-width: 2; }
     .topo-edge.hot-ok { stroke: var(--success); stroke-width: 2; }
+    .topo-edge.entering { stroke: var(--success); stroke-width: 2; stroke-dasharray: 6 4; animation: topoDash .6s linear infinite; }
+    .topo-edge.leaving { stroke: var(--danger); stroke-width: 1.6; stroke-dasharray: 4 4; animation: topoFadeOut .85s var(--ease) forwards; }
+    .topo-peer-group.entering { animation: topoNodeIn .32s var(--ease) both; }
+    .topo-peer-group.entering .topo-peer-box { stroke: var(--success); stroke-width: 1.6; }
+    .topo-peer-group.leaving { pointer-events: none; animation: topoFadeOut .85s var(--ease) forwards; }
+    .topo-peer-group.leaving .topo-peer-box { stroke: var(--danger); stroke-dasharray: 4 3; }
+    .topo-ripple { fill: none; stroke: var(--success); stroke-width: 1.6; animation: topoRipple .75s var(--ease) forwards; }
+    .topo-ripple.err { stroke: var(--danger); }
+    @keyframes topoNodeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes topoFadeOut { 0% { opacity: 1; } 35% { opacity: .88; } 100% { opacity: 0; } }
+    @keyframes topoRipple { from { r: 4; opacity: .95; } to { r: 18; opacity: 0; } }
+    @keyframes topoDash { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
     .topo-port { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.2; }
     .topo-port.on { fill: var(--success); stroke: var(--surface); stroke-width: 1.5; }
     .topo-title { fill: var(--text-1); font: 600 13.5px/18px var(--font-sans); }
@@ -941,6 +953,8 @@
         window: [],
         peerWindow: new Map(),
         edgeHot: new Map(),
+        entering: new Map(),
+        leaving: new Map(),
         pulses: [],
         lastPulseAt: new Map(),
         geom: { hubX: 250, hubY: 160, peers: new Map() },
@@ -1069,9 +1083,24 @@
       const svg = $('topoSvg');
       if (!svg) return;
       const W = 1040;
+      const now = Date.now();
+      for (const [id, ts] of state.topo.entering) {
+        if (now - ts > 1100) state.topo.entering.delete(id);
+      }
+      for (const [id, entry] of state.topo.leaving) {
+        if (now - entry.ts > 850) state.topo.leaving.delete(id);
+      }
+
+      const displayPeers = state.peers.map((p) => ({ ...p, _leaving: false }));
+      for (const [id, entry] of state.topo.leaving) {
+        if (!displayPeers.some((p) => p.peer_id === id)) {
+          displayPeers.push({ ...entry.peer, _leaving: true });
+        }
+      }
+
       const groups = [];
       const byDev = new Map();
-      for (const p of state.peers) {
+      for (const p of displayPeers) {
         const key = p.serial || p.device_id || 'unknown';
         if (!byDev.has(key)) byDev.set(key, []);
         byDev.get(key).push(p);
@@ -1105,7 +1134,6 @@
 
       state.topo.geom = { hubX: hubPortX, hubY: hubPortY, peers: new Map() };
 
-      const now = Date.now();
       const cutoff = now - 2500;
       state.topo.window = state.topo.window.filter((e) => e.ts >= cutoff);
       const hubRate = (state.topo.window.length / 2.5).toFixed(1);
@@ -1142,18 +1170,22 @@
             const portY = py + Math.round(peerH / 2);
             state.topo.geom.peers.set(p.peer_id, { x: portX, y: portY, py, pw, peer: p });
 
+            const isLeaving = !!p._leaving;
+            const isEntering = !isLeaving && state.topo.entering.has(p.peer_id);
             const links = peerLinks(p);
             const dx = (portX - hubPortX) * 0.48;
             const hot = state.topo.edgeHot.get(p.peer_id);
-            const isHot = hot && (now - hot.ts < 1700);
-            const edgeCls = isHot ? (hot.ok ? (hot.kind === 'resp' ? 'hot-ok' : 'hot') : 'hot') : '';
+            const isHot = !isLeaving && hot && (now - hot.ts < 1700);
+            const edgeCls = isLeaving
+              ? 'leaving'
+              : (isEntering ? 'entering' : (isHot ? (hot.ok ? (hot.kind === 'resp' ? 'hot-ok' : 'hot') : 'hot') : ''));
 
             // Active link (solid cubic curve)
             const dActive = `M ${hubPortX} ${hubPortY} C ${hubPortX + dx} ${hubPortY}, ${portX - dx} ${portY}, ${portX} ${portY}`;
             edgesHtml += `<path data-edge="${esc(p.peer_id)}" d="${dActive}" class="topo-edge ${edgeCls}"/>`;
 
             // Standby link (subtle offset dashed curve) if dual-link
-            if (links.length > 1) {
+            if (!isLeaving && links.length > 1) {
               const off = 11;
               const dStandby = `M ${hubPortX} ${hubPortY + off} C ${hubPortX + dx} ${hubPortY + off}, ${portX - dx} ${portY + off}, ${portX} ${portY + 6}`;
               edgesHtml += `<path d="${dStandby}" class="topo-edge standby"/>`;
@@ -1161,29 +1193,47 @@
 
             // Active link label pill near midpoint (opaque mask underneath so edge never crosses text)
             const mid = cubicPoint({ x: hubPortX, y: hubPortY }, { x: hubPortX + dx, y: hubPortY }, { x: portX - dx, y: portY }, { x: portX, y: portY }, 0.52);
-            const pillText = isHot ? `${hot.ch} ${DOT} ${fmtBytes(hot.bytes)}` : (TRANSPORT_LABEL[p.active_transport] || p.active_transport) + (links.length > 1 ? ' + LAN' : '');
-            const pillW = Math.min(180, Math.max(46, pillText.length * 6.8 + 16));
+            const pillText = isLeaving
+              ? 'OFFLINE'
+              : (isEntering ? 'CONNECTED' : (isHot ? `${hot.ch} ${DOT} ${fmtBytes(hot.bytes)}` : (TRANSPORT_LABEL[p.active_transport] || p.active_transport) + (links.length > 1 ? ' + LAN' : '')));
+            const pillW = Math.min(180, Math.max(54, pillText.length * 6.8 + 16));
+            const pillBgStyle = isLeaving
+              ? 'fill:var(--danger-bg); stroke:var(--danger); stroke-opacity:.5'
+              : (isEntering ? 'fill:var(--success-bg); stroke:var(--success); stroke-opacity:.5' : '');
+            const pillTxtStyle = isLeaving
+              ? 'fill:var(--danger)'
+              : (isEntering ? 'fill:var(--success)' : '');
             edgesHtml += `<g transform="translate(${(mid.x - pillW / 2).toFixed(1)}, ${(mid.y - 10).toFixed(1)})">
               <rect x="-2" y="-1" width="${pillW + 4}" height="20" rx="5" fill="var(--bg)"/>
-              <rect width="${pillW}" height="18" rx="4" class="topo-pill-bg ${isHot ? 'hot' : ''}"/>
-              <text x="${pillW / 2}" y="12.5" text-anchor="middle" class="topo-pill-text ${isHot ? 'hot' : ''}">${esc(pillText)}</text>
+              <rect width="${pillW}" height="18" rx="4" class="topo-pill-bg ${isHot ? 'hot' : ''}" style="${pillBgStyle}"/>
+              <text x="${pillW / 2}" y="12.5" text-anchor="middle" class="topo-pill-text ${isHot ? 'hot' : ''}" style="${pillTxtStyle}">${esc(pillText)}</text>
             </g>`;
 
             // Per-peer live rate
             const pwWin = (state.topo.peerWindow.get(p.peer_id) || []).filter((ts) => ts >= cutoff);
             state.topo.peerWindow.set(p.peer_id, pwWin);
-            const peerRate = pwWin.length ? `${(pwWin.length / 2.5).toFixed(1)}/s` : '';
+            const peerRate = !isLeaving && pwWin.length ? `${(pwWin.length / 2.5).toFixed(1)}/s` : '';
 
-            const selected = state.target === p.peer_id;
+            const selected = !isLeaving && state.target === p.peer_id;
             const iconWire = TRANSPORT_ICON[p.active_transport] || 'link';
-            const badgeX = pw - (peerRate ? 86 : 36);
-            nodesHtml += `<g class="topo-peer-group ${selected ? 'selected' : ''}" data-topo-peer="${esc(p.peer_id)}" transform="translate(${px}, ${py})">
+            const groupCls = [
+              'topo-peer-group',
+              selected ? 'selected' : '',
+              isEntering ? 'entering' : '',
+              isLeaving ? 'leaving' : '',
+            ].filter(Boolean).join(' ');
+            const dotFill = isLeaving ? 'var(--danger)' : 'var(--success)';
+            const ripple = isEntering
+              ? `<circle cx="0" cy="${Math.round(peerH / 2)}" r="4" class="topo-ripple"/>`
+              : (isLeaving ? `<circle cx="0" cy="${Math.round(peerH / 2)}" r="4" class="topo-ripple err"/>` : '');
+            nodesHtml += `<g class="${groupCls}" data-topo-peer="${esc(p.peer_id)}" transform="translate(${px}, ${py})">
               <rect width="${pw}" height="${peerH}" rx="9" class="topo-peer-box"/>
-              <circle cx="0" cy="${Math.round(peerH / 2)}" r="4" class="topo-port on"/>
-              <circle cx="18" cy="21" r="3.5" fill="var(--success)"/>
+              ${ripple}
+              <circle cx="0" cy="${Math.round(peerH / 2)}" r="4" class="topo-port ${isLeaving ? '' : 'on'}" style="${isLeaving ? 'fill:var(--danger);stroke:var(--surface)' : ''}"/>
+              <circle cx="18" cy="21" r="3.5" fill="${dotFill}"/>
               <text x="30" y="24" class="topo-title">${esc(peerName(p))}</text>
               <text x="30" y="40" class="topo-sub">${esc(p.peer_id)}</text>
-              ${peerRate ? `<rect x="${pw - 80}" y="16" width="46" height="18" rx="4" class="topo-pill-bg hot"/><text x="${pw - 57}" y="28.5" text-anchor="middle" class="topo-pill-text hot">${esc(peerRate)}</text>` : ''}
+              ${isLeaving ? `<rect x="${pw - 86}" y="16" width="52" height="18" rx="4" style="fill:var(--danger-bg);stroke:var(--danger);stroke-opacity:.45"/><text x="${pw - 60}" y="28.5" text-anchor="middle" class="topo-pill-text" style="fill:var(--danger)">OFFLINE</text>` : (peerRate ? `<rect x="${pw - 80}" y="16" width="46" height="18" rx="4" class="topo-pill-bg hot"/><text x="${pw - 57}" y="28.5" text-anchor="middle" class="topo-pill-text hot">${esc(peerRate)}</text>` : '')}
               <svg x="${pw - 28}" y="18" width="15" height="15" class="i" style="color:var(--text-2)"><use href="#i-${iconWire}"/></svg>
             </g>`;
           });
@@ -1980,9 +2030,12 @@
             renderPeers();
             break;
           case 'peer_online':
+            state.topo.leaving.delete(msg.peer.peer_id);
+            state.topo.entering.set(msg.peer.peer_id, Date.now());
             state.peers = state.peers.filter((p) => p.peer_id !== msg.peer.peer_id).concat([msg.peer]);
             if (state.target === '*') state.target = msg.peer.peer_id;
             renderPeers();
+            setTimeout(renderTopology, 1150);
             addActivity('ONLINE', TRANSPORT_LABEL[msg.peer.active_transport] || msg.peer.active_transport, `${peerName(msg.peer)} ${DOT} ${msg.peer.peer_id}`);
             break;
           case 'peer_updated':
@@ -1990,12 +2043,18 @@
             renderPeers();
             addActivity('LINK', TRANSPORT_LABEL[msg.peer.active_transport] || msg.peer.active_transport, `${peerName(msg.peer)} ${DOT} links ${(msg.peer.transports || []).join(', ')}`);
             break;
-          case 'peer_offline':
+          case 'peer_offline': {
+            const gone = peerById(msg.peer_id);
+            if (gone) {
+              state.topo.leaving.set(msg.peer_id, { peer: gone, ts: Date.now() });
+              setTimeout(renderTopology, 900);
+            }
             state.peers = state.peers.filter((p) => p.peer_id !== msg.peer_id);
             if (state.target === msg.peer_id) state.target = state.peers[0] ? state.peers[0].peer_id : '*';
             renderPeers();
             addActivity('OFFLINE', '-', msg.peer_id);
             break;
+          }
           case 'message':
             recordStreamEvent(msg);
             if (msg.ch !== 'network' && msg.ch !== 'log') addActivity('DATA', msg.ch, `${shortSrc(msg.src)} ${DOT} ${(msg.payload || '').slice(0, 120)}`);
