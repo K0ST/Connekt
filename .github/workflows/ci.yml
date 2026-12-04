@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-and-pc-sdks:
+    name: Rust Core, Daemon, Web JS, TS & Python SDKs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            pc/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('pc/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify pure-ASCII source files and Web Debugger JS syntax
+        run: |
+          python3 -c '
+          import pathlib, re, subprocess, sys, tempfile
+          html = pathlib.Path("pc/adbcom-daemon/src/web/index.html").read_text()
+          m = re.search(r"<script>([\s\S]*?)</script>", html)
+          assert m, "missing inline script block"
+          with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=True) as tf:
+              tf.write(m.group(1)); tf.flush()
+              p = subprocess.run(["node", "--check", tf.name], capture_output=True, text=True)
+              if p.returncode != 0:
+                  print(p.stderr, file=sys.stderr)
+                  sys.exit(1)
+          exts = {".rs", ".kt", ".kts", ".ts", ".py"}
+          bad = []
+          for f in pathlib.Path(".").rglob("*"):
+              if f.suffix in exts and not any(x in f.parts for x in ("target", "build", "node_modules", ".git")):
+                  for i, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
+                      if any(ord(c) > 127 for c in line):
+                          bad.append(f"{f}:{i}: {line[:80]}")
+          if bad:
+              print("\n".join(bad[:20]), file=sys.stderr)
+              sys.exit(1)
+          print("Web JS syntax and pure-ASCII check passed.")
+          '
+
+      - name: Run Rust workspace unit and integration tests
+        run: cargo test --manifest-path pc/Cargo.toml --workspace
+
+      - name: Build adbcom-daemon binary for Sidecar tests
+        run: cargo build --manifest-path pc/Cargo.toml -p adbcom-daemon
+
+      - name: Run TypeScript SDK Sidecar integration tests
+        working-directory: clients/ts
+        run: node --experimental-strip-types --test test/client.test.ts
+
+      - name: Run Python SDK Sidecar integration tests
+        working-directory: clients/python
+        env:
+          PYTHONPATH: .
+        run: python3 -m unittest discover -s tests -v
+
+  android-sdk-and-demo:
+    name: Android SDK Unit Tests, No-Op & Demo APKs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android SDK unit tests, compile no-op, and assemble demo APKs
+        run: |
+          chmod +x android/gradlew
+          ./android/gradlew -p android \
+            :adbcom-sdk:testDebugUnitTest \
+            :adbcom-sdk-no-op:compileReleaseKotlin \
+            :demo-app:assembleAppADebug \
+            :demo-app:assembleAppBDebug \
+            :demo-app:assembleAppARelease \
+            --no-daemon

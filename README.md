@@ -1,118 +1,144 @@
-# adbcom
+# AdbCom
 
-**adbcom** 是一个面向 PC ↔ 多台 Android 设备（以及单台设备内多个 App）的**业务无关双向通信基础库与守护进程**。
+**AdbCom** 是一个面向 PC ↔ 多台 Android 设备（以及单台设备内多个 App）的**业务无关、零拷贝、多链路双向通信基础库与守护进程**。
 
-默认通过 **ADB 反向隧道**（直连本机 ADB Server `127.0.0.1:5037`，零 Root、不阻塞正常 `adb logcat`）传输数据，并将底层链路完整抽象，支持扩展 **局域网 WebSocket** 与 **公网中继 WSS**，同一 App 多链路自动合并并按优先级切换。
+默认通过 **ADB 反向隧道**（直连本机 ADB Server `127.0.0.1:5037`，零 Root、不阻塞正常 `adb logcat`）传输数据，并将底层链路完整抽象，原生支持 **局域网 WebSocket** 与 **公网中继 WSS** 扩展；同一 App 同时通过 USB 与 LAN 接入时自动合并去重，拔线秒级无感切换。
 
-![adbcom 连接架构示意图](docs/assets/architecture.svg)
+![AdbCom Live Hub Topology](docs/assets/web-topology.png)
 
 ## 核心特性
 
-- **自动发现与多机多 App 管理**：实时感知 USB / 局域网设备上线，支持同一台非 Root Android 设备上多个不同 App 同时独立接入。
-- **双语义业务无关通信**：
-  - **数据型（`send`）**：单向推送，适用于实时日志、HTTP 抓包流、性能上报。
-  - **命令型（`request`）**：带 `req_id` 关联与超时控制的请求-响应，适用于下发调试命令、拉取 UI 布局树。
-  - **按 `channel` 模块化分发**：Payload 永远为透明原始字节，不绑定具体业务序列化格式。
-- **星型路由与任意互传**：PC 作为中心 Hub，支持 `PC ↔ 任意 App`、`同手机 App A ↔ App B`、`跨手机 / 跨链路互传` 以及全局广播。
-- **可插拔传输层抽象**：
-  - `AdbTransport`（默认，最高优先级）：直连 `127.0.0.1:5037` + 每设备独立临时端口 `reverse:forward:tcp`。
-  - `LanWsTransport`（局域网，次优先级）：UDP 广播发现 / 手动 IP + WebSocket 长连接。
-  - `RelayWsTransport`（架构预留）：复用 WebSocket 协议无缝延伸至公网中继。
-  - 同一 App 同时在线时自动合并链路，拔线无感切换。
-- **开源友好、跨语言易集成**：
-  - **PC 侧（Rust）**：既提供纯净的核心库 `adbcom-core`（供 Rust/Tauri 嵌入），也提供单文件 Sidecar 守护进程 `adbcom-daemon`（对外暴露标准 HTTP + WebSocket Control API，供 Electron/Node、Python、Go、Swift 等任意语言项目快速集成）。
-  - **Android 侧（Kotlin）**：轻量级 `adbcom-sdk`（无 NDK 依赖），配套 `adbcom-sdk-no-op` 实现 Release 零侵入剥离。
+- **三种正交通信原语（跨 Rust / Kotlin / TypeScript / Python 完全对称）**：
+  - **单向消息（`post` / `send` ↔ `onMessage`）**：支持单播、**一对多子集组播**（`["peerA", "peerB"]`）与全量广播（`Target.ALL` / `"*"`），单帧上行 + Hub 零拷贝 `Bytes` 扇出。
+  - **请求-响应 RPC（`request` / `requestAsync` ↔ `onRequest`）**：带 `req_id` 关联与超时控制，支持 PC ↔ App 与 App A ↔ App B 跨端互调。
+  - **零拷贝多路复用实时流（`openStream` ↔ `onStream`）**：0-RTT 建流 + `meta` 元数据 + **64 KiB 自动切片** + **`STREAM_CHUNK` 零 JSON 头** + 每流独立有界缓冲；支持并发多流交错、1 对多组播推流，以及接收端检查 `meta` 后主动 **`stream.reject(reason)`** 提前拒收（组播单点拒收不影响其他接收端）。
+- **多设备、多 App、多链路热切**：
+  - `AdbTransport`（优先级 100）：每设备独立回环端口 `reverse:forward:tcp`，同一台手机可同时运行多个集成 SDK 的 App。
+  - `LanWsTransport`（优先级 50）：UDP 自动发现或手动 URL 连接；双链路并存时按优先级选路，拔掉 USB 自动热切 LAN。
+- **开箱即用的跨语言集成与可视化调试台**：
+  - **PC 侧（Rust）**：核心库 `adbcom-core`（供 Rust/Tauri 嵌入）+ 单文件 Sidecar `adbcom-daemon`（HTTP REST + 支持二进制流帧的 WS Control API + 内置 Live Topology & API Studio 调试台）。
+  - **跨语言薄客户端**：零依赖 TypeScript（`@adbcom/client`）与 Python 3.9+（纯标准库 `adbcom`），均自带 Sidecar 生命周期托管。
+  - **Android 侧（Kotlin）**：无 NDK 依赖的 `adbcom-sdk`（支持零配置自动初始化），配套 `adbcom-sdk-no-op` 实现 Release 零侵入剥离。
+
+## 界面预览
+
+| Web Debugger — `openStream()` 二进制流式推送 | Web Debugger — `meta` 策略触发实时 `STREAM_REJECTED` |
+| :---: | :---: |
+| ![Web OpenStream](docs/assets/web-stream-studio.png) | ![Web Stream Rejected](docs/assets/web-stream-reject.png) |
+
+| Android Demo — 实时多设备拓扑图 | Android Demo — `onStream()` 实时过滤与流式吞吐 |
+| :---: | :---: |
+| <img src="docs/assets/android-topology.png" width="320" alt="Android Topology" /> | <img src="docs/assets/android-stream.png" width="320" alt="Android Stream" /> |
+
+<details>
+<summary>架构示意图（点击展开）</summary>
+
+![AdbCom Architecture](docs/assets/architecture.svg)
+
+</details>
 
 ## 仓库目录结构
 
 ```text
 adbcom/
+├── .github/workflows/
+│   └── ci.yml               # GitHub Actions 全栈 CI（Rust + TS + Python + Android）
 ├── docs/
-│   ├── protocol.md          # 字节级双端通信协议规范（唯一真相源）
-│   ├── control-api.md       # PC 守护进程本地 HTTP + WebSocket Control API 规范
-│   └── assets/
-│       └── architecture.svg # 连接与路由架构示意图
-├── pc/                      # Rust Workspace (Phase 1 & Phase 3)
-│   ├── adbcom-core/         # 核心库：Transport 抽象、协议编解码、PeerRegistry、HubRouter
-│   └── adbcom-daemon/       # Sidecar 守护进程 + Control API + 内置极简 Web 调试台
-├── clients/                 # 跨语言零依赖 PC 薄客户端 SDK
-│   ├── ts/                  # TypeScript / Node.js / Electron / Browser 客户端 + Sidecar 托管
+│   ├── protocol.md          # 字节级双端通信协议规范（含组播与零拷贝多路复用流）
+│   ├── control-api.md       # PC 守护进程 HTTP + 二进制 WS Control API 规范
+│   ├── design-system.md     # Web 与 Android 统一设计系统规范
+│   └── assets/              # 架构图、品牌图标与界面截图
+├── pc/                      # Rust Workspace
+│   ├── adbcom-core/         # 核心库：Transport、帧编解码、PeerRegistry、HubRouter、StreamTable
+│   └── adbcom-daemon/       # Sidecar 守护进程 + Control API + 内置 Web 调试台
+├── clients/                 # 零依赖跨语言 PC 客户端 SDK
+│   ├── ts/                  # TypeScript / Node.js / Electron / Browser + Sidecar 托管
 │   └── python/              # Python 3.9+ 纯标准库客户端 + Sidecar 托管
-└── android/                 # Kotlin Gradle 工程 (Phase 2 & Phase 4)
-    ├── adbcom-sdk/          # Android 正式 SDK
-    ├── adbcom-sdk-no-op/    # Release 空实现模块
-    └── demo-app/            # 验证 Demo（支持双 flavor 同机多 App 联调）
+├── android/                 # Kotlin Gradle 工程
+│   ├── adbcom-sdk/          # Android 正式 SDK（含完整 JVM 单元测试）
+│   ├── adbcom-sdk-no-op/    # Release 空实现模块
+│   └── demo-app/            # 交互式 Demo（支持 appA / appB 同机双 App 联调）
+└── tools/
+    └── check-all.sh         # 本地一键全栈校验脚本
 ```
 
 ## 文档导航
 
 - [通信协议规范 (docs/protocol.md)](docs/protocol.md)
 - [PC Control API 集成规范 (docs/control-api.md)](docs/control-api.md)
+- [TypeScript SDK 文档 (clients/ts/README.md)](clients/ts/README.md)
+- [Python SDK 文档 (clients/python/README.md)](clients/python/README.md)
 
 ## 快速开始
 
-### 1. Android 侧极简接入（零代码自动初始化）
+### 1. Android 侧接入（零代码自动初始化）
 ```kotlin
 dependencies {
     debugImplementation("com.adbcom:adbcom-sdk:0.1.0")
     releaseImplementation("com.adbcom:adbcom-sdk-no-op:0.1.0")
 }
 ```
-引入依赖后即自动通过 ADB 连接 PC（如需自定义可在 `Application.onCreate()` 调用 `Adbcom.init(this) { ... }`），在任意业务模块通过 `channel` 一行收发：
 ```kotlin
-val net = Adbcom.channel("network")
-net.post("""{"url":"/api/user","status":200}""") // 默认发给 PC，非阻塞，离线返回 false
+// 1) 单向消息（支持单目标、多目标子集、Target.ALL）
+Adbcom.channel("network").post("""{"url":"/api/user","status":200}""")
+Adbcom.channel("notice").send("sync", to = listOf(Target.PC, otherPeerId))
 
-val sub = net.onRequest { req -> Payload.of("echo:${req.text}") }
-sub.cancel() // 唯一反注册方式
+// 2) 请求-响应 RPC
+val reply = Adbcom.channel("echo").request("hello", to = Target.PC)
+val sub = Adbcom.channel("echo").onRequest { req -> Payload.of("ok:${req.text}") }
 
-// 运行期切换局域网（隔离在 transports 命名空间）
+// 3) 零拷贝多路复用实时流（支持 meta 过滤与提前 reject）
+val meta = mapOf("mime" to "image/png")
+Adbcom.channel("files").openStream(to = Target.PC, meta = meta).use { s ->
+    s.writeFrom(file.inputStream()) // 自动 64 KB 零 JSON 分片，恒定 O(1) 内存
+}
+
+Adbcom.channel("files").onStream { stream ->
+    if (stream.meta["mime"] == "video/mp4") {
+        stream.reject("video/mp4 rejected")
+        return@onStream
+    }
+    stream.readTo(outFile.outputStream())
+}
+
+// 4) 运行期切换局域网（自动与 USB 合并、拔线无感切换）
 Adbcom.transports.connectLan("ws://192.168.1.10:9527/ws")
 ```
 
-### 2. PC 侧跨语言 Sidecar 集成（零端口冲突）
-- **TypeScript / Node / Electron**（参见 [clients/ts/README.md](clients/ts/README.md)）：
+### 2. PC 侧集成（TypeScript / Python / 独立 Daemon）
+- **TypeScript / Node / Electron**：
   ```ts
   import { spawnDaemon, Target } from "@adbcom/client/sidecar";
+
   const daemon = await spawnDaemon({ binaryPath: "./adbcom-daemon" });
-  const resp = await daemon.client.channel("echo").request(peerId, "hello");
-  console.log(resp.text); // 或 resp.bytes / resp.json()
+  const { client } = daemon;
+
+  await client.channel("notice").send([peerA, peerB], "group-sync");
+  const s = client.channel("files").openStream(peerA, { mime: "image/png" });
+  await s.write(pngBytes);
+  s.close();
   ```
-- **Python 3.9+**（参见 [clients/python/README.md](clients/python/README.md)）：
+- **Python 3.9+**：
   ```python
-  from adbcom import Target, spawn_daemon
+  from adbcom import spawn_daemon
+
   with spawn_daemon(binary_path="./adbcom-daemon") as daemon:
-      resp = daemon.client.channel("echo").request(peer_id, "hello")
-      print(resp.text)
+      client = daemon.client
+      client.channel("notice").send([peer_a, peer_b], "group-sync")
+      with client.channel("files").open_stream(peer_a, {"mime": "image/png"}) as s:
+          s.write(png_bytes)
   ```
-- **独立启动守护进程与 Web 调试台**：
+- **启动守护进程与内置 Web 调试台**：
   ```bash
   cargo run --manifest-path pc/Cargo.toml -p adbcom-daemon -- --listen 0.0.0.0:9527
   ```
-  浏览器打开 `http://127.0.0.1:9527/` 即可体验调试台。
+  浏览器打开 `http://127.0.0.1:9527/` 即可使用 Live Hub Topology 与交互式 API Studio。
 
-### 3. 运行全栈测试
+### 3. 一键全栈测试与规范检查
 ```bash
-# Rust 核心库 + Daemon 全量测试
-cargo test --manifest-path pc/Cargo.toml --workspace
-
-# Android SDK 单元测试 + Release no-op + mavenLocal 发布校验
-./android/gradlew -p android :adbcom-sdk:testDebugUnitTest :demo-app:assembleAppARelease :adbcom-sdk:publishToMavenLocal :adbcom-sdk-no-op:publishToMavenLocal
-
-# TypeScript / Node Sidecar 集成测试
-node --test clients/ts/test/client.test.ts
-
-# Python Sidecar 集成测试
-PYTHONPATH=clients/python python3 -m unittest discover -s clients/python/tests -v
+./tools/check-all.sh
 ```
-
-## 开发路线图
-
-- [x] **Phase 0**：协议定稿、Control API 规范与 Monorepo 脚手架
-- [x] **Phase 1**：Rust 核心库 (`adbcom-core`) + 协议单测 + ADB 链路打通
-- [x] **Phase 2**：Android SDK (`adbcom-sdk` / `no-op`) + 多 App Demo 端到端联调
-- [x] **Phase 3**：PC Sidecar Daemon + 本地 Control API + 内置极简 Web 调试台
-- [x] **Phase 4**：局域网 WebSocket 链路 + 多链路自动合并与断线无感切换
+包含：全仓源码纯 ASCII 校验、Web JS 语法检查、Rust Workspace 全部 31 项单测/集成测试（含 8 MiB 流式吞吐与并发多路复用测试）、TypeScript & Python Sidecar 集成测试、Android SDK 17 项 JVM 单测、`adbcom-sdk-no-op` Release 编译以及 `demo-app` Debug/Release 打包验证。
 
 ## License
 

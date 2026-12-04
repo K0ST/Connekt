@@ -82,7 +82,10 @@ adbcom-daemon --listen 0.0.0.0:9527 --adb-reverse-port 19527
   "payload": "{\"action\":\"refresh\"}"
 }
 ```
-- `dst` 可为具体 `peer_id`，或 `"*"`（广播给全部在线 App）。
+- `dst` 支持三种形式：
+  - 单个 `peer_id`（单播）
+  - `"*"`（广播给全部在线 App）
+  - 字符串数组 `["peerA", "peerB"]`（一对多子集组播，Hub 自动去重并零拷贝扇出）
 
 **响应 `200 OK`：**
 ```json
@@ -131,7 +134,7 @@ adbcom-daemon --listen 0.0.0.0:9527 --adb-reverse-port 19527
 
 ## 3. WebSocket 实时控制流 (`WS /api/v1/control`)
 
-适合需要**实时接收高频推送**（如抓包、日志流、设备上下线事件）以及**响应来自 Android 的 `REQ` 请求**的外部 PC 客户端。所有消息为 JSON 文本帧。
+适合需要**实时接收高频推送**（如抓包、日志流、拓扑流量遥测、设备上下线事件）、**响应来自 Android 的 `REQ` 请求**，以及进行**零 Base64 开销的双向二进制流式传输**的外部 PC 客户端。控制消息使用 JSON 文本帧，流式数据分片使用 WebSocket **Binary 帧**。
 
 ### 3.1 Daemon → 外部 PC 客户端（事件推送）
 
@@ -180,21 +183,66 @@ adbcom-daemon --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
+#### 4) 路由遥测事件（需 `subscribe` 时开启 `include_traffic: true`）
+```json
+{
+  "event": "traffic",
+  "kind": "data",
+  "src": "pc",
+  "dst": "",
+  "dsts": ["d1/appA", "d2/appB"],
+  "ch": "notice",
+  "bytes": 21,
+  "ok": true,
+  "transport": "adb",
+  "ts_ms": 1764759612400
+}
+```
+> `kind` 取值为 `"data"` / `"req"` / `"resp"` / `"stream"`；`dsts` 仅在子集组播时出现。
+
+#### 5) 实时流生命周期事件（`stream_open` / Binary 分片 / `stream_close`）
+- **收到对端开流**（客户端已通过 `register_stream` 注册该 `ch`）：
+  ```json
+  {
+    "event": "stream_open",
+    "stream_id": 7,
+    "src": "a1b2c3d4/com.demo.shop",
+    "ch": "files",
+    "meta": { "name": "dump.hprof", "mime": "application/octet-stream" }
+  }
+  ```
+- **收到流数据分片（WebSocket Binary Frame，零 Base64 / 零 JSON）**：
+  ```text
+  [ 4 字节大端序 stream_id (u32) ][ 原始分片字节 (raw payload) ]
+  ```
+- **流结束或被远端拒绝/取消**：
+  ```json
+  {
+    "event": "stream_close",
+    "stream_id": 7,
+    "ok": false,
+    "err_code": "STREAM_REJECTED",
+    "err_msg": "video/mp4 rejected by policy"
+  }
+  ```
+
 ### 3.2 外部 PC 客户端 → Daemon（控制指令）
 
-#### 1) 按频道过滤订阅（可选，默认订阅全部）
+#### 1) 按频道/节点过滤订阅及开启流量遥测
 ```json
 {
   "action": "subscribe",
-  "channels": ["network", "log"]
+  "channels": ["network", "log"],
+  "peers": [],
+  "include_traffic": true
 }
 ```
 
-#### 2) 发送单向消息 (`send`)
+#### 2) 发送单向消息 (`send`，支持单播 / 子集数组 / `"*"`)
 ```json
 {
   "action": "send",
-  "dst": "a1b2c3d4/com.demo.shop",
+  "dst": ["d1/appA", "d2/appB"],
   "ch": "cmd",
   "payload_encoding": "utf8",
   "payload": "hello"
@@ -236,6 +284,27 @@ Daemon 收到响应后返回：
   "payload": "{\"mocked\":true}"
 }
 ```
+
+#### 5) 二进制流式发送与接收 (`stream_open` / `register_stream` / Binary / `stream_close`)
+- **注册入站流处理器**：`{"action":"register_stream","ch":"files"}`（反注册：`unregister_stream`）。
+- **发起 0-RTT 出站流**（`dst` 支持单个 `peer_id`、数组或 `"*"`）：
+  ```json
+  {
+    "action": "stream_open",
+    "stream_id": 10,
+    "dst": ["d1/appA", "d2/appB"],
+    "ch": "files",
+    "meta": { "mime": "image/png" }
+  }
+  ```
+- **发送数据分片**：直接发送 WebSocket **Binary Frame**：`[4-byte BE stream_id][raw bytes]`（建议每片 ≤ 64 KiB）。
+- **正常关闭 / 异常中止 / 拒绝入站流**：
+  ```json
+  { "action": "stream_close", "stream_id": 10, "ok": true }
+  ```
+  ```json
+  { "action": "stream_close", "stream_id": 7, "ok": false, "err_code": "STREAM_REJECTED", "err_msg": "unsupported mime" }
+  ```
 
 ---
 

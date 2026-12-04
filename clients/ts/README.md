@@ -1,10 +1,14 @@
 # `@adbcom/client` (TypeScript / Node / Electron / Browser)
 
-Zero-dependency TypeScript client for `adbcom-daemon` with the same orthogonal API model as the Android SDK:
+Zero-dependency TypeScript client for `adbcom-daemon` with the same orthogonal API model as the Android and Python SDKs:
 
 - **Root `AdbcomClient`**: `connect`, `close`, `health`, `peers`, `refreshPeers`, `onPeersChanged`, `subscribeFilter`, `channel(name)`, `onAnyMessage`
-- **Channel `AdbcomChannel`**: `send`, `request`, `onMessage`, `onRequest`
-- **Unified types**: `Payload` (`.text`, `.bytes`, `.json()`), `Target.ALL`, `Subscription.cancel()`
+- **Channel `AdbcomChannel`**:
+  - `send(to, data)` — single `peer_id`, multicast array `string[]`, or `Target.ALL` (`"*"`)
+  - `request(to, data?, timeoutMs?)` — strict 1-to-1 RPC returning `Payload`
+  - `openStream(to, meta?)` — 0-RTT binary WebSocket stream (`write`, `tryWrite`, `close`, `abort`) supporting single peer, subset array, or `Target.ALL`
+  - `onMessage(listener)` / `onRequest(handler)` / `onStream(handler)` — all return `Subscription` (`cancel()`)
+- **Unified types**: `Payload` (`.text`, `.bytes`, `.json()`), `OutboundStream`, `InboundStream` (`AsyncIterable<Payload>`, `meta`, `reject(reason)`, `cancel(reason)`), `Target.ALL`, `Subscription.cancel()`
 
 ## Quick Start (Node / Electron Sidecar)
 
@@ -14,15 +18,37 @@ import { spawnDaemon, Target } from "@adbcom/client/sidecar";
 const daemon = await spawnDaemon({ binaryPath: "./adbcom-daemon" });
 const { client } = daemon;
 
-const net = client.channel("network");
-const sub = net.onMessage((msg) => console.log("HTTP packet:", msg.src, msg.text));
+// 1. Subscribe to incoming DATA & streams
+const msgSub = client.channel("network").onMessage((msg) => {
+  console.log("HTTP packet:", msg.src, msg.text);
+});
 
+const streamSub = client.channel("files").onStream(async (stream) => {
+  if (stream.meta.mime === "video/mp4") {
+    stream.reject("video/mp4 rejected");
+    return;
+  }
+  for await (const chunk of stream) {
+    processChunk(chunk.bytes);
+  }
+});
+
+// 2. RPC, multicast send, and zero-copy binary streaming
 const peers = await client.refreshPeers();
-const resp = await client.channel("layout").request(peers[0].peer_id, "dump");
+const targets = peers.slice(0, 2).map((p) => p.peer_id);
+
+const resp = await client.channel("echo").request(targets[0], "hello");
 console.log(resp.text);
 
+await client.channel("notice").send(targets, "group-sync");
 await client.channel("notice").send(Target.ALL, "reload");
-sub.cancel();
+
+const out = client.channel("files").openStream(targets, { mime: "image/png" });
+await out.write(pngBytes); // auto-chunked into 64 KiB binary WS frames
+out.close();
+
+msgSub.cancel();
+streamSub.cancel();
 await daemon.stop();
 ```
 

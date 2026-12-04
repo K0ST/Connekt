@@ -8,7 +8,7 @@
 
 1. **传输无关**：同一套帧格式直接运行于 ADB 反向隧道（原生 TCP 字节流）、局域网 WebSocket（Binary Message）及未来的公网 WSS 中继之上。
 2. **业务无关**：Payload 永远是透明字节数组（`bytes`），通过 `channel` 字段分派业务模块，协议层不绑定具体业务序列化格式。
-3. **双语义支持**：原生提供单向数据推送（`DATA`）与带 `req_id` 配对及超时的请求-响应（`REQ`/`RESP`），并为大文件/持续流预留 `STREAM_*` 帧类型。
+3. **三语义支持**：原生提供单向数据推送（`DATA`，支持单播 / 子集组播 / 全量广播）、带 `req_id` 配对及超时的请求-响应（`REQ`/`RESP`），以及零拷贝多路复用单向流（`STREAM_OPEN` / `STREAM_CHUNK` / `STREAM_CLOSE`）。
 4. **多设备、多 App、多链路合并**：支持单台手机同时运行多个集成 SDK 的 App，以及同一个 App 同时存在 ADB 与 LAN 两条链路时自动去重合并与故障切换。
 
 ---
@@ -35,9 +35,9 @@
 | `0..2` | 2B | `[u8; 2]` | `magic` | 固定魔数 `0x41 0x43`（ASCII `"AC"`）。不匹配则立即断开连接。 |
 | `2` | 1B | `u8` | `version` | 协议版本，当前固定为 `0x01`。 |
 | `3` | 1B | `u8` | `frame_type` | 帧类型枚举，见 [2.2 帧类型定义](#22-帧类型定义)。 |
-| `4` | 1B | `u8` | `flags` | 位标志，默认 `0x00`：`0x01` 表示 `IS_ERROR`（仅 `RESP` 有效）；其余位预留（加密/压缩）。 |
+| `4` | 1B | `u8` | `flags` | 位标志，默认 `0x00`：`0x01` 表示 `IS_ERROR`（适用于 `RESP` 与 `STREAM_CLOSE`）；其余位预留（加密/压缩）。 |
 | `5..9` | 4B | `u32` | `req_id` | 请求关联 ID。`REQ` 发送方按连接单调递增（从 `1` 开始，跳过 `0`），`RESP` 原样回填；其他帧填 `0`。 |
-| `9..13` | 4B | `u32` | `stream_id` | 流标识。非流式帧填 `0`；为未来 `STREAM_*` 多路复用预留。 |
+| `9..13` | 4B | `u32` | `stream_id` | 流标识。非流式帧填 `0`；`STREAM_*` 帧为非零 `u32`，支持同连接帧级多路复用。 |
 | `13..15` | 2B | `u16` | `header_len` | `Header` 区字节长度（`0..=65535`）。`0` 表示无 JSON Header。 |
 | `15..19` | 4B | `u32` | `payload_len` | `Payload` 区字节长度。默认单帧上限 `16 MiB`（`16_777_216` 字节），超过则拒收并断连。 |
 | `19..` | 变长 | UTF-8 | `header` | UTF-8 编码的 JSON Object（当 `header_len > 0` 时存在）。 |
@@ -54,12 +54,12 @@
 | `0x03` | `PING` | 双向 | 心跳探测（`header_len = 0, payload_len = 0` 或携带时间戳） |
 | `0x04` | `PONG` | 双向 | 心跳响应 |
 | `0x05` | `PEER_LIST` | PC → Client | PC 同步当前在线节点列表（全量快照） |
-| `0x10` | `DATA` | 双向 / 转发 | 单向数据推送（数据型：`send`） |
+| `0x10` | `DATA` | 双向 / 转发 | 单向数据推送（支持单播、`dsts` 子集组播、`"*"` 广播） |
 | `0x11` | `REQ` | 双向 / 转发 | 请求帧（命令型：`request`），期待相同 `req_id` 的 `RESP` |
 | `0x12` | `RESP` | 双向 / 转发 | 响应帧，必须与对应 `REQ` 保持相同 `req_id` |
-| `0x20` | `STREAM_OPEN` | 预留 | 打开分片数据流 |
-| `0x21` | `STREAM_CHUNK` | 预留 | 分片数据块 |
-| `0x22` | `STREAM_CLOSE` | 预留 | 关闭分片数据流 |
+| `0x20` | `STREAM_OPEN` | 双向 / 转发 | 0-RTT 打开单向流（携带 `stream_id`、`RouteHeader` 与可选 `meta`，支持单播 / 子集组播 / 广播） |
+| `0x21` | `STREAM_CHUNK` | 双向 / 转发 | 流分片数据块（**`header_len = 0`，零 JSON 头开销**，仅凭 `stream_id` 零拷贝路由） |
+| `0x22` | `STREAM_CLOSE` | 双向 / 转发 | 关闭流：正常 EOF（`flags = 0, header_len = 0`），或异常中止 / 接收端 `reject` / `cancel`（`flags = 0x01`） |
 
 ### 2.3 标准交叉测试向量（Golden Test Vector）
 
@@ -171,9 +171,19 @@
 }
 ```
 
+- **一对多子集组播（仅 `DATA` 与 `STREAM_OPEN`）**：当发送目标为多个指定 Peer 时，只需发送**单帧**并在 `RouteHeader` 中携带可选字段 `dsts`（为空时省略，单播与广播保持 0 字节额外开销）：
+  ```json
+  {
+    "src": "dev1/com.appA",
+    "dst": "",
+    "dsts": ["pc", "dev2/com.appB"],
+    "ch": "notice"
+  }
+  ```
 - PC 收到来自客户端的 `DATA`/`REQ` 时，**强制校验/覆写 `src` 为该连接已鉴权的 `peer_id`**，防止伪造来源。
 - 若 `dst == "pc"`：交由 PC 本地注册的 handler 及 Control API 订阅者处理。
-- 若 `dst == "*"`（仅 `DATA`）：转发给除 `src` 外的所有在线 Peer，同时通知 PC 侧监听者。
+- 若 `dst == "*"`（仅 `DATA` / `STREAM_OPEN`）：转发给除 `src` 外的所有在线 Peer，同时通知 PC 侧监听者。
+- 若 `dsts` 非空：PC Hub 单次读取注册表去重、过滤 `src` 自身，并将编码后的 `Frame` 通过 `Bytes::clone()` **零拷贝扇出**到全部在线目标（可混合 `"pc"` 与任意多个 `peer_id`）。
 - 若 `dst` 为另一个 `peer_id`：PC Hub 查找 `PeerRegistry`，直接通过目标 Peer 当前最高优先级活跃链路转发。
   - 若是 `REQ` 且目标 `dst` 不在线，PC Hub 立即构造 `RESP`（设置 `flags = 0x01 (IS_ERROR)`，`err_code = "PEER_OFFLINE"`）回传给 `src`。
 
@@ -198,16 +208,37 @@
   }
   ```
 
+#### 6) 零拷贝多路复用流：`STREAM_OPEN` (`0x20`) / `STREAM_CHUNK` (`0x21`) / `STREAM_CLOSE` (`0x22`)
+- **`STREAM_OPEN` (`0x20`)**：0-RTT 建流，携带非零 `stream_id`、`payload_len = 0`，`header` 为标准 `RouteHeader` 加可选 `meta`（`Map<String, String>`，为空时省略）：
+  ```json
+  {
+    "src": "pc",
+    "dst": "a1b2c3d4/com.demo.shop",
+    "ch": "files",
+    "meta": { "name": "dump.hprof", "mime": "application/octet-stream" }
+  }
+  ```
+  - 支持与 `DATA` 相同的 `dst` / `dsts` / `"*"` 路由。
+  - **并发 ID 零冲突**：PC Hub 内部以 `(src_peer_id, upstream_stream_id)` 为主键，为每条下游接收链路分配独立的 `downstream_stream_id`，彻底避免多端同时使用相同 `stream_id` 冲突。
+- **`STREAM_CHUNK` (`0x21`)**：热路径分片帧，**`header_len = 0`（无 JSON 头）**，仅凭 19 字节固定头中的 `stream_id` 路由；SDK 默认按 **64 KiB** 自动切片以防止大流造成队头阻塞，PC Hub 通过 `Bytes::clone()` 零拷贝转发。
+- **`STREAM_CLOSE` (`0x22`)**：
+  - **正常结束（EOF）**：发送端发送 `flags = 0x00, header_len = 0, payload_len = 0`。
+  - **异常中止 / 接收端提前拒收或取消**：设置 `flags = 0x01 (IS_ERROR)`，并在 JSON `header` 中携带 `err_code`（`STREAM_REJECTED` / `STREAM_CANCELLED` / `NO_HANDLER` / `HANDLER_ERROR` / `PEER_OFFLINE`）与 `err_msg`。
+  - **组播单点拒收语义**：一对多组播流中，单个接收端发送 `STREAM_CLOSE(STREAM_REJECTED)` 或断连时，Hub 仅将该接收端从下游列表移除，其余接收端不受影响；当且仅当最后一个接收端退出时，Hub 才向上游发送 `STREAM_CLOSE` 通知停发。
+  - **有界缓冲与防泄漏**：单流默认有界缓冲 `32` 块、单 Hub 默认最大并发活跃流 `64` 条；任意一端物理断线时，Hub 立即向所有关联对端下发 `STREAM_CLOSE(PEER_OFFLINE)` 并清空路由表。
+
 ### 3.3 标准错误码 (`err_code`)
 
 | 错误码 | 含义 |
 | :--- | :--- |
-| `PEER_OFFLINE` | 目标 `dst` 节点不在线 |
+| `PEER_OFFLINE` | 目标 `dst` 节点不在线或传输中途断开 |
 | `TIMEOUT` | 等待 `RESP` 超时（由调用方本地生成） |
-| `NO_HANDLER` | 对端未注册对应 `channel` 的请求处理器 |
-| `HANDLER_ERROR` | 对端业务处理器执行抛出异常或返回错误 |
-| `INVALID_REQUEST` | 请求参数非法（例如对 `REQ` 使用广播地址 `"*"`） |
+| `NO_HANDLER` | 对端未注册对应 `channel` 的请求处理器或流处理器 |
+| `HANDLER_ERROR` | 对端业务处理器执行抛出异常或发送端主动 `abort()` |
+| `INVALID_REQUEST` | 请求参数非法（例如对 `REQ` 使用 `"*"`、空目标列表或超过活跃流上限） |
 | `INTERNAL_ERROR` | 内部路由或传输异常 |
+| `STREAM_REJECTED` | 接收端检查 `meta` 后主动调用 `stream.reject(reason)` 拒收该流 |
+| `STREAM_CANCELLED` | 接收端中途调用 `stream.cancel()` 或提前退出/丢弃未消费完的流 |
 
 ---
 
