@@ -70,7 +70,7 @@
       --accent-hover: #F04E14;
       --accent-text: #C2410C;
       --accent-subtle: rgba(255, 90, 31, .09);
-      --on-accent: #1A0B04;
+      --on-accent: #FFFFFF;
       --success: #15803D;
       --success-bg: rgba(34, 197, 94, .10);
       --warning: #A16207;
@@ -1374,7 +1374,9 @@
     function renderTopology() {
       const svg = $('topoSvg');
       if (!svg) return;
-      const peers = state.peers;
+      const peers = [...state.peers].sort((a, b) =>
+        peerName(a).toLowerCase().localeCompare(peerName(b).toLowerCase()) || a.peer_id.localeCompare(b.peer_id),
+      );
       const hubX = 128, hubY = 220, peerX = 480;
       const span = Math.min(310, Math.max(120, peers.length * 108));
       const startY = hubY - (peers.length > 1 ? span / 2 : 0);
@@ -2567,6 +2569,9 @@
     }
 
     function refreshOnlineUI() {
+      state.peers.sort((a, b) =>
+        peerName(a).toLowerCase().localeCompare(peerName(b).toLowerCase()) || a.peer_id.localeCompare(b.peer_id),
+      );
       const n = state.peers.length;
       const connected = state.ws && state.ws.readyState === WebSocket.OPEN;
       $('wsStatus').className = 'conn' + (connected ? ' ok' : '');

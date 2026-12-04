@@ -183,7 +183,7 @@ fun TopologyCard(
             ),
         )
         addAll(visibleOthers)
-    }
+    }.sortedWith(compareBy<TopoPeerNode> { it.title.lowercase(Locale.ROOT) }.thenBy { it.peerId })
 
     val latestPulse = pulses.lastOrNull { nowMs - it.createdAtMs < 2_200L }
 
@@ -349,7 +349,8 @@ fun TopologyCard(
                 )
 
                 // Render active packet pulses along horizontal cubic curves.
-                val selfPt = targets.firstOrNull()?.second
+                val selfPt = targets.firstOrNull { it.first.isSelf }?.second
+                val otherTargets = targets.filterNot { it.first.isSelf }
                 val durMs = 680f
                 pulses.forEach { p ->
                     val age = (nowMs - p.createdAtMs).toFloat()
@@ -373,24 +374,24 @@ fun TopologyCard(
                             drawDot(selfPt, hubPort, age)
                             if (p.peers.isNotEmpty()) {
                                 if (Target.ALL in p.peers) {
-                                    targets.drop(1).forEach { (_, otherPt) -> drawDot(hubPort, otherPt, age - 260f) }
+                                    otherTargets.forEach { (_, otherPt) -> drawDot(hubPort, otherPt, age - 260f) }
                                 } else {
-                                    targets.drop(1).forEach { (node, otherPt) ->
+                                    otherTargets.forEach { (node, otherPt) ->
                                         if (node.peerId in p.peers) {
                                             drawDot(hubPort, otherPt, age - 260f)
                                         }
                                     }
                                 }
                             } else if (p.peer == Target.ALL) {
-                                targets.drop(1).forEach { (_, otherPt) -> drawDot(hubPort, otherPt, age - 260f) }
+                                otherTargets.forEach { (_, otherPt) -> drawDot(hubPort, otherPt, age - 260f) }
                             } else if (p.peer != Target.PC) {
-                                targets.firstOrNull { it.first.peerId == p.peer }?.second?.let { otherPt ->
+                                otherTargets.firstOrNull { it.first.peerId == p.peer }?.second?.let { otherPt ->
                                     drawDot(hubPort, otherPt, age - 260f)
                                 }
                             }
                         } else {
                             if (p.peer != Target.PC) {
-                                targets.firstOrNull { it.first.peerId == p.peer }?.second?.let { otherPt ->
+                                otherTargets.firstOrNull { it.first.peerId == p.peer }?.second?.let { otherPt ->
                                     drawDot(otherPt, hubPort, age)
                                 }
                                 drawDot(hubPort, selfPt, age - 260f)

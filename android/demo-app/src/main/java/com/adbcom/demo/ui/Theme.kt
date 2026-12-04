@@ -109,7 +109,7 @@ val LightColors = AdbComColors(
     accent = Palette.Ember500,
     accentText = Palette.Ember700,
     accentSubtle = Palette.Ember500.copy(alpha = 0.09f),
-    onAccent = Palette.EmberInk,
+    onAccent = Palette.G0,
     success = Color(0xFF15803D),
     successBg = Color(0xFF22C55E).copy(alpha = 0.10f),
     warning = Color(0xFFA16207),
