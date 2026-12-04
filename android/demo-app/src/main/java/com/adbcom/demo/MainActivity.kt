@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
@@ -143,11 +144,29 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         }
     }
 
+    val exitActiveScene: () -> Unit = {
+        if (activeScene != MiniAppScene.HOME) {
+            app.clearVideoStream()
+            activeScene = MiniAppScene.HOME
+            app.broadcastScene(MiniAppScene.HOME)
+        }
+    }
+
+    BackHandler(enabled = tab == Destination.APPS.ordinal && activeScene != MiniAppScene.HOME) {
+        exitActiveScene()
+    }
+
     LaunchedEffect(sceneSync?.nonce) {
         val ev = sceneSync ?: return@LaunchedEffect
-        tab = Destination.APPS.ordinal
-        activeScene = ev.scene
-        if (ev.scene != MiniAppScene.HOME) {
+        if (ev.scene == MiniAppScene.HOME) {
+            app.clearVideoStream()
+            activeScene = MiniAppScene.HOME
+        } else {
+            if (ev.scene != activeScene) {
+                app.clearVideoStream()
+            }
+            tab = Destination.APPS.ordinal
+            activeScene = ev.scene
             notify("Synced from ${ev.from}: ${ev.scene.label}")
         }
     }
@@ -201,7 +220,12 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                             NavItem(
                                 dest = dest,
                                 selected = tab == index,
-                                onClick = { tab = index },
+                                onClick = {
+                                    if (tab == Destination.APPS.ordinal && index != Destination.APPS.ordinal && activeScene == MiniAppScene.VIDEO_STREAM) {
+                                        exitActiveScene()
+                                    }
+                                    tab = index
+                                },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -235,6 +259,9 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         fileDropProgress = fileDropProgress,
                         videoStreamState = videoStreamState,
                         onOpenScene = { next ->
+                            if (next == MiniAppScene.HOME || activeScene == MiniAppScene.VIDEO_STREAM || next == MiniAppScene.VIDEO_STREAM) {
+                                app.clearVideoStream()
+                            }
                             activeScene = next
                             app.broadcastScene(next)
                         },

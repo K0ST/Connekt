@@ -1,12 +1,15 @@
 package com.adbcom.demo.ui
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.net.Uri
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,12 +31,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,12 +60,17 @@ import com.adbcom.demo.DemoApp
 import com.adbcom.demo.FileDropItem
 import com.adbcom.demo.FileDropProgress
 import com.adbcom.demo.MiniAppScene
+import com.adbcom.demo.VideoStreamRole
 import com.adbcom.demo.VideoStreamState
 import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.Target
 import com.adbcom.sdk.protocol.PeerInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun AppsTab(
@@ -480,6 +494,7 @@ private fun VideoStreamScreen(
     onNotify: (String) -> Unit,
 ) {
     val c = AdbComTheme.colors
+    val ctx = LocalContext.current
     val otherPeers = peers.filter { it.peerId != Adbcom.peerId }
     var selectedTarget by rememberSaveable { mutableStateOf(Target.PC) }
     val effectiveTarget = if (
@@ -499,92 +514,130 @@ private fun VideoStreamScreen(
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            app.sendVideoStreamUri(
+            app.startVideoBroadcast(
                 uri = uri,
                 targets = listOf(effectiveTarget),
                 targetLabel = targetLabel,
-                onDone = onNotify,
+                onError = onNotify,
             )
         }
     }
 
-    var surfaceHolder by remember { mutableStateOf<SurfaceHolder?>(null) }
-    var surfaceReady by remember { mutableStateOf(false) }
+    // Broadcaster-only local MediaPlayer + TextureView state (receiver never touches MediaPlayer).
+    var textureView by remember { mutableStateOf<TextureView?>(null) }
+    var surfaceTexture by remember { mutableStateOf<SurfaceTexture?>(null) }
     var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    val preparedFlag = remember(state.sessionId) { AtomicBoolean(false) }
+    val forceEmitFlag = remember(state.sessionId) { AtomicBoolean(true) }
+    var isPrepared by remember(state.sessionId) { mutableStateOf(false) }
     var isPaused by remember(state.sessionId) { mutableStateOf(false) }
+    var localPosMs by remember(state.sessionId) { mutableIntStateOf(0) }
+    var localDurMs by remember(state.sessionId) { mutableIntStateOf(0) }
+    var localW by remember(state.sessionId) { mutableIntStateOf(0) }
+    var localH by remember(state.sessionId) { mutableIntStateOf(0) }
+    var isScrubbing by remember(state.sessionId) { mutableStateOf(false) }
 
-    val canAttach = state.sessionId > 0L &&
-        state.buffer != null &&
-        surfaceReady &&
-        surfaceHolder != null &&
-        (state.readyToPlay || state.eof)
+    val isBroadcasting = state.role == VideoStreamRole.BROADCASTING && state.localUri != null
 
-    DisposableEffect(state.sessionId, canAttach) {
-        val buf = state.buffer
-        val holder = surfaceHolder
+    DisposableEffect(state.sessionId, isBroadcasting, surfaceTexture) {
+        val uri = state.localUri
+        val st = surfaceTexture
         var mp: MediaPlayer? = null
-        if (canAttach && buf != null && holder != null) {
+        var surface: Surface? = null
+        preparedFlag.set(false)
+        isPrepared = false
+        if (isBroadcasting && uri != null && st != null) {
             runCatching {
+                val s = Surface(st)
+                surface = s
                 val player = MediaPlayer()
-                player.setDisplay(holder)
-                player.setDataSource(buf.createMediaDataSource())
-                player.setOnVideoSizeChangedListener { _, w, h ->
-                    app.reportVideoPlayback(player.isPlaying, w, h, player.currentPosition, player.duration)
-                }
+                player.setSurface(s)
+                player.setDataSource(ctx, uri)
                 player.setOnPreparedListener { p ->
-                    p.start()
+                    preparedFlag.set(true)
+                    isPrepared = true
+                    localDurMs = runCatching { p.duration.coerceAtLeast(0) }.getOrDefault(0)
+                    localW = runCatching { p.videoWidth }.getOrDefault(0)
+                    localH = runCatching { p.videoHeight }.getOrDefault(0)
                     isPaused = false
-                    app.reportVideoPlayback(true, p.videoWidth, p.videoHeight, p.currentPosition, p.duration)
+                    forceEmitFlag.set(true)
+                    runCatching { p.start() }
                 }
-                player.setOnCompletionListener { p ->
+                player.setOnSeekCompleteListener {
+                    forceEmitFlag.set(true)
+                }
+                player.setOnCompletionListener {
                     isPaused = true
-                    app.reportVideoPlayback(false, p.videoWidth, p.videoHeight, p.duration, p.duration)
+                    forceEmitFlag.set(true)
                 }
-                player.setOnErrorListener { _, what, extra ->
-                    onNotify("Player error ($what/$extra)")
+                player.setOnErrorListener { _, _, _ ->
+                    preparedFlag.set(false)
+                    isPrepared = false
                     true
                 }
                 player.prepareAsync()
                 mp = player
                 activePlayer = player
             }.onFailure { err ->
-                onNotify("Video init failed: ${err.message}")
+                onNotify("Cannot play video: ${err.message}")
+                app.clearVideoStream()
             }
         }
         onDispose {
+            preparedFlag.set(false)
+            isPrepared = false
             activePlayer = null
             mp?.let { p ->
-                runCatching { if (p.isPlaying) p.stop() }
+                runCatching { p.reset() }
                 runCatching { p.release() }
             }
+            surface?.let { s -> runCatching { s.release() } }
         }
     }
 
-    LaunchedEffect(activePlayer) {
-        val p = activePlayer ?: return@LaunchedEffect
-        while (activePlayer === p) {
-            runCatching {
-                app.reportVideoPlayback(
-                    playing = p.isPlaying,
-                    width = p.videoWidth,
-                    height = p.videoHeight,
-                    positionMs = p.currentPosition,
-                    durationMs = p.duration.coerceAtLeast(0),
-                )
+    // Live frame capture loop for Phone broadcaster: captures what is currently playing/scrubbed on TextureView.
+    LaunchedEffect(state.sessionId, isBroadcasting, isPrepared, textureView) {
+        val tv = textureView ?: return@LaunchedEffect
+        if (!isBroadcasting || !isPrepared) return@LaunchedEffect
+        val sid = state.sessionId
+        while (state.role == VideoStreamRole.BROADCASTING && state.sessionId == sid && preparedFlag.get()) {
+            val p = activePlayer
+            if (p != null && preparedFlag.get()) {
+                val playingNow = runCatching { p.isPlaying }.getOrDefault(false)
+                val pos = runCatching { p.currentPosition.coerceAtLeast(0) }.getOrDefault(localPosMs)
+                val dur = runCatching { p.duration.coerceAtLeast(0) }.getOrDefault(localDurMs)
+                if (!isScrubbing) localPosMs = pos
+                if (dur > 0) localDurMs = dur
+                val shouldEmit = playingNow || forceEmitFlag.getAndSet(false)
+                if (shouldEmit && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                    val srcW = if (localW > 0) localW else tv.width
+                    val srcH = if (localH > 0) localH else tv.height
+                    val maxEdge = 640
+                    val scale = minOf(1f, maxEdge.toFloat() / maxOf(srcW, srcH).toFloat())
+                    val cw = (srcW * scale).toInt().coerceAtLeast(16)
+                    val ch = (srcH * scale).toInt().coerceAtLeast(16)
+                    val bmp = runCatching { tv.getBitmap(cw, ch) }.getOrNull()
+                    if (bmp != null) {
+                        val jpeg = withContext(Dispatchers.Default) {
+                            val out = ByteArrayOutputStream(32 * 1024)
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                            bmp.recycle()
+                            out.toByteArray()
+                        }
+                        app.pushBroadcastFrame(sid, jpeg, pos, dur, srcW, srcH)
+                    }
+                }
             }
-            delay(400L)
+            delay(45L)
         }
     }
 
-    val aspect = if (state.videoWidth > 0 && state.videoHeight > 0) {
-        (state.videoWidth.toFloat() / state.videoHeight.toFloat()).coerceIn(0.6f, 2.4f)
+    val aspectW = if (isBroadcasting && localW > 0) localW else state.videoWidth
+    val aspectH = if (isBroadcasting && localH > 0) localH else state.videoHeight
+    val aspect = if (aspectW > 0 && aspectH > 0) {
+        (aspectW.toFloat() / aspectH.toFloat()).coerceIn(0.55f, 2.4f)
     } else {
         16f / 9f
-    }
-    val bufFrac = when {
-        state.eof -> 1f
-        state.expectedBytes > 0L -> (state.receivedBytes.toFloat() / state.expectedBytes.toFloat()).coerceIn(0f, 1f)
-        else -> 0f
     }
 
     LazyColumn(
@@ -618,47 +671,71 @@ private fun VideoStreamScreen(
                     .border(1.dp, c.border, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        SurfaceView(ctx).apply {
-                            holder.addCallback(
-                                object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(h: SurfaceHolder) {
-                                        surfaceHolder = h
-                                        surfaceReady = true
-                                    }
+                when (state.role) {
+                    VideoStreamRole.RECEIVING -> {
+                        val bmp = state.frame
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Live video stream",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text("Connecting live stream...", style = AdbComType.bodySm, color = c.text3)
+                        }
+                    }
 
-                                    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
+                    VideoStreamRole.BROADCASTING -> {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { viewCtx ->
+                                TextureView(viewCtx).apply {
+                                    textureView = this
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                            surfaceTexture = st
+                                        }
 
-                                    override fun surfaceDestroyed(h: SurfaceHolder) {
-                                        surfaceReady = false
-                                        surfaceHolder = null
+                                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+
+                                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                            surfaceTexture = null
+                                            return true
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                                     }
-                                },
+                                }
+                            },
+                        )
+                    }
+
+                    VideoStreamRole.IDLE -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(20.dp),
+                        ) {
+                            LcIcon(Icons.Play, tint = c.text3, size = 26.dp)
+                            Text(
+                                text = "Play on PC or pick a local video to stream live.",
+                                style = AdbComType.bodySm,
+                                color = c.text3,
                             )
                         }
-                    },
-                )
-                if (state.sessionId == 0L) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(20.dp),
-                    ) {
-                        LcIcon(Icons.Play, tint = c.text3, size = 26.dp)
-                        Text(
-                            text = "Drop a video on PC Web Apps to play live here.",
-                            style = AdbComType.bodySm,
-                            color = c.text3,
-                        )
                     }
                 }
             }
         }
 
-        if (state.sessionId > 0L) {
+        if (state.role == VideoStreamRole.RECEIVING) {
             item {
+                val frac = if (state.durationMs > 0) {
+                    (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -668,53 +745,32 @@ private fun VideoStreamScreen(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(c.accentSubtle)
-                                .clickable {
-                                    val p = activePlayer ?: return@clickable
-                                    runCatching {
-                                        if (p.isPlaying) {
-                                            p.pause()
-                                            isPaused = true
-                                        } else {
-                                            p.start()
-                                            isPaused = false
-                                        }
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (isPaused) "Play" else "Pause",
-                                style = AdbComType.caption,
-                                color = c.accentText,
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = state.filename,
-                                style = AdbComType.monoSm,
-                                color = c.text1,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val statusLine = if (state.eof) {
-                                "From ${state.fromLabel} | ${fmtTimeMs(state.positionMs)} / ${fmtTimeMs(state.durationMs)}"
-                            } else {
-                                String.format(
-                                    Locale.US,
-                                    "Streaming %s / %s | %.1f MB/s",
-                                    DemoApp.formatBytes(state.receivedBytes.toInt()),
-                                    DemoApp.formatBytes(state.expectedBytes.toInt()),
-                                    state.mbps,
-                                )
-                            }
-                            Text(statusLine, style = AdbComType.monoXs, color = c.text2, maxLines = 1)
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(c.accent))
+                        Text("LIVE", style = AdbComType.monoXs, color = c.accentText)
+                        Text(
+                            text = state.filename,
+                            style = AdbComType.monoSm,
+                            color = c.text1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "From %s | %s / %s | %.0f fps | %.1f MB/s",
+                            state.peerLabel,
+                            fmtTimeMs(state.positionMs),
+                            fmtTimeMs(state.durationMs),
+                            state.fps,
+                            state.mbps,
+                        ),
+                        style = AdbComType.monoXs,
+                        color = c.text2,
+                        maxLines = 1,
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -725,76 +781,147 @@ private fun VideoStreamScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .fillMaxWidth(bufFrac.coerceIn(0.02f, 1f))
-                                .background(if (state.eof) c.success else c.accent),
+                                .fillMaxWidth(frac.coerceIn(0.01f, 1f))
+                                .background(c.accent),
                         )
                     }
                 }
             }
         }
 
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Stream a video to", style = AdbComType.caption, color = c.text2)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Chip(
-                        label = "PC",
-                        icon = Icons.Monitor,
-                        selected = effectiveTarget == Target.PC,
-                        onClick = { selectedTarget = Target.PC },
-                    )
-                    otherPeers.forEach { p ->
-                        Chip(
-                            label = p.appName.ifBlank { p.peerId },
-                            icon = Icons.Smartphone,
-                            selected = effectiveTarget == p.peerId,
-                            onClick = { selectedTarget = p.peerId },
-                        )
-                    }
-                    Chip(
-                        label = "All (${otherPeers.size + 1})",
-                        icon = Icons.Radio,
-                        selected = effectiveTarget == Target.ALL,
-                        onClick = { selectedTarget = Target.ALL },
-                    )
-                }
-            }
-        }
-
-        item {
-            PrimaryButton(
-                text = "Stream a Video",
-                icon = Icons.Play,
-                enabled = state.sendProgress == null,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { videoPicker.launch(arrayOf("video/*")) },
-            )
-        }
-
-        val sp = state.sendProgress
-        if (sp != null) {
+        if (state.role == VideoStreamRole.BROADCASTING) {
             item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(c.surface)
-                        .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .border(1.dp, c.border, RoundedCornerShape(14.dp))
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(sp.title, style = AdbComType.monoXs, color = c.text1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(8.dp))
-                        Text("${sp.rateLabel} ${(sp.fraction * 100).toInt()}%", style = AdbComType.monoXs, color = c.accentText)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.accentSubtle)
+                                .clickable {
+                                    val p = activePlayer ?: return@clickable
+                                    if (!preparedFlag.get()) return@clickable
+                                    runCatching {
+                                        if (p.isPlaying) {
+                                            p.pause()
+                                            isPaused = true
+                                        } else {
+                                            p.start()
+                                            isPaused = false
+                                        }
+                                        forceEmitFlag.set(true)
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(if (isPaused) "Play" else "Pause", style = AdbComType.caption, color = c.accentText)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surface2)
+                                .clickable { app.clearVideoStream() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Stop", style = AdbComType.caption, color = c.text1)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = state.filename,
+                                style = AdbComType.monoSm,
+                                color = c.text1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "LIVE -> %s | %s / %s | %.0f fps",
+                                    state.peerLabel,
+                                    fmtTimeMs(localPosMs),
+                                    fmtTimeMs(localDurMs),
+                                    state.fps,
+                                ),
+                                style = AdbComType.monoXs,
+                                color = c.text2,
+                                maxLines = 1,
+                            )
+                        }
                     }
-                    Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)).background(c.border)) {
-                        Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(sp.fraction.coerceIn(0.02f, 1f)).background(c.accent))
+                    if (localDurMs > 0) {
+                        Slider(
+                            value = localPosMs.toFloat().coerceIn(0f, localDurMs.toFloat()),
+                            onValueChange = { next ->
+                                isScrubbing = true
+                                localPosMs = next.toInt()
+                                val p = activePlayer
+                                if (p != null && preparedFlag.get()) {
+                                    runCatching { p.seekTo(localPosMs) }
+                                    forceEmitFlag.set(true)
+                                }
+                            },
+                            onValueChangeFinished = {
+                                isScrubbing = false
+                                forceEmitFlag.set(true)
+                            },
+                            valueRange = 0f..localDurMs.toFloat(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = c.accent,
+                                activeTrackColor = c.accent,
+                                inactiveTrackColor = c.border,
+                            ),
+                        )
                     }
                 }
+            }
+        }
+
+        if (state.role == VideoStreamRole.IDLE) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Stream live to", style = AdbComType.caption, color = c.text2)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Chip(
+                            label = "PC",
+                            icon = Icons.Monitor,
+                            selected = effectiveTarget == Target.PC,
+                            onClick = { selectedTarget = Target.PC },
+                        )
+                        otherPeers.forEach { p ->
+                            Chip(
+                                label = p.appName.ifBlank { p.peerId },
+                                icon = Icons.Smartphone,
+                                selected = effectiveTarget == p.peerId,
+                                onClick = { selectedTarget = p.peerId },
+                            )
+                        }
+                        Chip(
+                            label = "All (${otherPeers.size + 1})",
+                            icon = Icons.Radio,
+                            selected = effectiveTarget == Target.ALL,
+                            onClick = { selectedTarget = Target.ALL },
+                        )
+                    }
+                }
+            }
+
+            item {
+                PrimaryButton(
+                    text = "Stream a Video",
+                    icon = Icons.Play,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { videoPicker.launch(arrayOf("video/*")) },
+                )
             }
         }
     }

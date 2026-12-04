@@ -3,6 +3,7 @@ package com.adbcom.demo
 import android.app.Application
 import android.content.ContentValues
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -22,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -105,22 +107,27 @@ enum class MiniAppScene(val wireId: String, val label: String) {
     VIDEO_STREAM("video_stream", "Video Stream"),
 }
 
+enum class VideoStreamRole {
+    IDLE,
+    RECEIVING,
+    BROADCASTING,
+}
+
 data class VideoStreamState(
     val sessionId: Long = 0L,
+    val role: VideoStreamRole = VideoStreamRole.IDLE,
     val filename: String = "",
-    val fromLabel: String = "",
-    val receivedBytes: Long = 0L,
-    val expectedBytes: Long = 0L,
+    val peerLabel: String = "",
+    val localUri: Uri? = null,
+    val broadcastTargets: List<String> = emptyList(),
+    val frame: Bitmap? = null,
+    val frameSeq: Long = 0L,
+    val fps: Double = 0.0,
     val mbps: Double = 0.0,
-    val readyToPlay: Boolean = false,
-    val eof: Boolean = false,
-    val buffer: StreamingVideoBuffer? = null,
-    val playing: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val positionMs: Int = 0,
     val durationMs: Int = 0,
-    val sendProgress: FileDropProgress? = null,
 )
 
 data class SceneSyncEvent(
@@ -210,21 +217,123 @@ class DemoApp : Application() {
     private val _videoStreamState = MutableStateFlow(VideoStreamState())
     val videoStreamState: StateFlow<VideoStreamState> = _videoStreamState.asStateFlow()
 
-    fun reportVideoPlayback(playing: Boolean, width: Int, height: Int, positionMs: Int, durationMs: Int) {
-        _videoStreamState.update { cur ->
-            cur.copy(
-                playing = playing,
-                videoWidth = if (width > 0) width else cur.videoWidth,
-                videoHeight = if (height > 0) height else cur.videoHeight,
-                positionMs = positionMs,
-                durationMs = if (durationMs > 0) durationMs else cur.durationMs,
+    @Volatile
+    private var videoBroadcastJob: Job? = null
+
+    @Volatile
+    private var videoBroadcastQueue: Channel<RawLiveFrame>? = null
+
+    @Volatile
+    private var videoReceiveDecodeJob: Job? = null
+
+    fun clearVideoStream() {
+        val oldQueue = videoBroadcastQueue
+        videoBroadcastQueue = null
+        oldQueue?.close()
+        videoBroadcastJob?.cancel()
+        videoBroadcastJob = null
+        videoReceiveDecodeJob?.cancel()
+        videoReceiveDecodeJob = null
+        _videoStreamState.value = VideoStreamState()
+    }
+
+    fun startVideoBroadcast(
+        uri: Uri,
+        targets: List<String>,
+        targetLabel: String,
+        onError: (String) -> Unit,
+    ) {
+        clearVideoStream()
+        var filename = "video.mp4"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && !c.isNull(idx)) filename = c.getString(idx)
+            }
+        }
+        val sid = entryIdSeq.getAndIncrement()
+        val queue = Channel<RawLiveFrame>(Channel.CONFLATED)
+        videoBroadcastQueue = queue
+        _videoStreamState.value = VideoStreamState(
+            sessionId = sid,
+            role = VideoStreamRole.BROADCASTING,
+            filename = filename,
+            peerLabel = targetLabel,
+            localUri = uri,
+            broadcastTargets = targets,
+        )
+        videoBroadcastJob = appScope.launch(Dispatchers.IO) {
+            val meta = mapOf(
+                "mode" to "live_frames",
+                "format" to "jpeg",
+                "filename" to filename,
+                "source" to BuildConfig.DEMO_LABEL,
             )
+            var windowStartNs = System.nanoTime()
+            var windowFrames = 0
+            var windowBytes = 0L
+            var seq = 0L
+            try {
+                Adbcom.channel("video_stream").openStream(to = targets, meta = meta).use { out ->
+                    for (frame in queue) {
+                        val packet = LiveFrameCodec.encode(frame.jpegBytes, frame.posMs, frame.durMs)
+                        var offset = 0
+                        val step = 64 * 1024
+                        while (offset < packet.size) {
+                            val end = minOf(packet.size, offset + step)
+                            out.write(if (offset == 0 && end == packet.size) packet else packet.copyOfRange(offset, end))
+                            offset = end
+                        }
+                        seq += 1
+                        windowFrames += 1
+                        windowBytes += packet.size
+                        val nowNs = System.nanoTime()
+                        val elapsedS = (nowNs - windowStartNs) / 1_000_000_000.0
+                        if (elapsedS >= 0.5) {
+                            val fps = windowFrames / elapsedS
+                            val mbps = (windowBytes / (1024.0 * 1024.0)) / elapsedS
+                            windowStartNs = nowNs
+                            windowFrames = 0
+                            windowBytes = 0L
+                            _videoStreamState.update { cur ->
+                                if (cur.sessionId != sid) cur else cur.copy(
+                                    frameSeq = seq,
+                                    fps = fps,
+                                    mbps = mbps,
+                                    positionMs = frame.posMs,
+                                    durationMs = if (frame.durMs > 0) frame.durMs else cur.durationMs,
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                if (isActive && _videoStreamState.value.sessionId == sid) {
+                    withContext(Dispatchers.Main) { onError("Stream stopped: ${t.message}") }
+                    clearVideoStream()
+                }
+            }
         }
     }
 
-    fun clearVideoStream() {
-        _videoStreamState.value.buffer?.abort()
-        _videoStreamState.value = VideoStreamState()
+    fun pushBroadcastFrame(
+        sessionId: Long,
+        jpegBytes: ByteArray,
+        posMs: Int,
+        durMs: Int,
+        width: Int,
+        height: Int,
+    ) {
+        if (_videoStreamState.value.sessionId != sessionId) return
+        videoBroadcastQueue?.trySend(RawLiveFrame(jpegBytes, posMs, durMs))
+        _videoStreamState.update { cur ->
+            if (cur.sessionId != sessionId) cur else cur.copy(
+                videoWidth = if (width > 0) width else cur.videoWidth,
+                videoHeight = if (height > 0) height else cur.videoHeight,
+                positionMs = posMs,
+                durationMs = if (durMs > 0) durMs else cur.durationMs,
+            )
+        }
     }
 
     fun broadcastScene(scene: MiniAppScene) {
@@ -575,35 +684,31 @@ class DemoApp : Application() {
             val kind = obj.optString("kind", "synthetic")
             val channel = obj.optString("channel", "stream_demo").ifBlank { "stream_demo" }
             val dst = obj.optString("target", "").ifBlank { req.src }
-            if (kind == "cached_video") {
-                val videoFile = File(cacheDir, "adbcom_video").listFiles()
-                    ?.filter { it.isFile && it.length() > 0L }
-                    ?.maxByOrNull { it.lastModified() }
-                    ?: throw IllegalStateException("No cached video available on peer")
-                val vName = obj.optString("filename", videoFile.name).ifBlank { videoFile.name }
+            if (kind == "live_frames") {
+                val frames = obj.optInt("frames", 18).coerceIn(1, 60)
+                val vName = obj.optString("filename", "phone_live.mp4").ifBlank { "phone_live.mp4" }
                 val meta = mapOf(
-                    "mime" to "video/mp4",
+                    "mode" to "live_frames",
+                    "format" to "jpeg",
                     "filename" to vName,
-                    "size" to videoFile.length().toString(),
                     "source" to BuildConfig.DEMO_LABEL,
                 )
-                var sent = 0L
                 val targets = if (dst.contains(",")) dst.split(",").map { it.trim() }.filter { it.isNotEmpty() } else listOf(dst)
+                var sent = 0L
                 withContext(Dispatchers.IO) {
-                    videoFile.inputStream().use { inp ->
-                        Adbcom.channel(channel).openStream(to = targets, meta = meta).use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                val n = inp.read(buf)
-                                if (n <= 0) break
-                                out.write(if (n == buf.size) buf.copyOf() else buf.copyOf(n))
-                                sent += n
-                            }
+                    Adbcom.channel(channel).openStream(to = targets, meta = meta).use { out ->
+                        for (idx in 0 until frames) {
+                            val jpeg = renderLiveTestJpegFrame(idx, frames)
+                            val packet = LiveFrameCodec.encode(jpeg, idx * 1000, frames * 1000)
+                            out.write(packet)
+                            sent += packet.size
+                            delay(45L)
                         }
                     }
                 }
                 val reply = JSONObject().apply {
                     put("ok", true)
+                    put("frames", frames)
                     put("bytes", sent)
                     put("filename", vName)
                     put("channel", channel)
@@ -681,18 +786,17 @@ class DemoApp : Application() {
             Payload.of(arr.toString())
         }
 
-        // Demo RPC 11: return live Video Stream playback status (for live E2E verification).
+        // Demo RPC 11: return live Video Stream status (for live E2E verification).
         Adbcom.channel("video_stream_status").onRequest {
             val s = _videoStreamState.value
             val obj = JSONObject().apply {
                 put("session_id", s.sessionId)
+                put("role", s.role.name)
                 put("filename", s.filename)
-                put("from", s.fromLabel)
-                put("received_bytes", s.receivedBytes)
-                put("expected_bytes", s.expectedBytes)
-                put("ready_to_play", s.readyToPlay)
-                put("eof", s.eof)
-                put("playing", s.playing)
+                put("peer", s.peerLabel)
+                put("frame_seq", s.frameSeq)
+                put("fps", s.fps)
+                put("mbps", s.mbps)
                 put("video_width", s.videoWidth)
                 put("video_height", s.videoHeight)
                 put("position_ms", s.positionMs)
@@ -701,27 +805,19 @@ class DemoApp : Application() {
             Payload.of(obj.toString())
         }
 
-        // Video Stream receiver (`video_stream` channel): progressive MediaDataSource playback.
+        // Video Stream receiver (`video_stream` channel): real-time live frame decoder (zero MediaPlayer).
         Adbcom.channel("video_stream").onStream { stream ->
             val rawName = stream.meta["filename"].orEmpty().trim()
-            val safeName = sanitizeFileName(rawName, "video_${stream.streamId}.mp4")
-            val expectedBytes = stream.meta["size"]?.toLongOrNull() ?: 0L
+            val safeName = sanitizeFileName(rawName, "live_video")
             val fromLabel = resolvePeerLabel(stream.src)
+            clearVideoStream()
             val sid = entryIdSeq.getAndIncrement()
-
-            // Abort previous stream and clean old cached stream files.
-            _videoStreamState.value.buffer?.abort()
-            val videoDir = File(cacheDir, "adbcom_video").apply { mkdirs() }
-            videoDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
-            val tempFile = File(videoDir, "live_$sid.mp4")
-            val buf = StreamingVideoBuffer(tempFile, expectedBytes)
 
             _videoStreamState.value = VideoStreamState(
                 sessionId = sid,
+                role = VideoStreamRole.RECEIVING,
                 filename = safeName,
-                fromLabel = fromLabel,
-                expectedBytes = expectedBytes,
-                buffer = buf,
+                peerLabel = fromLabel,
             )
             // Bring user straight into Video Stream scene if not already viewing it.
             _sceneSync.value = SceneSyncEvent(
@@ -730,54 +826,61 @@ class DemoApp : Application() {
                 nonce = entryIdSeq.getAndIncrement(),
             )
 
-            val startNs = System.nanoTime()
-            var received = 0L
-            var readySent = false
-            val readyThreshold = 256L * 1024L
-            try {
-                stream.chunks.collect { chunk ->
-                    val data = chunk.bytes
-                    withContext(Dispatchers.IO) { buf.append(data) }
-                    received += data.size
-                    val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
-                    val mbps = (received / (1024.0 * 1024.0)) / elapsedS
-                    if (!readySent && received >= readyThreshold) {
-                        readySent = true
+            val decodeQueue = Channel<RawLiveFrame>(Channel.CONFLATED)
+            val parser = LiveFrameParser()
+            var windowStartNs = System.nanoTime()
+            var windowBytes = 0L
+            var windowFrames = 0
+            var seq = 0L
+
+            val decodeJob = appScope.launch(Dispatchers.Default) {
+                for (raw in decodeQueue) {
+                    val bmp = BitmapFactory.decodeByteArray(raw.jpegBytes, 0, raw.jpegBytes.size) ?: continue
+                    seq += 1
+                    windowFrames += 1
+                    val nowNs = System.nanoTime()
+                    val elapsedS = (nowNs - windowStartNs) / 1_000_000_000.0
+                    var nextFps: Double? = null
+                    var nextMbps: Double? = null
+                    if (elapsedS >= 0.5) {
+                        nextFps = windowFrames / elapsedS
+                        nextMbps = (windowBytes / (1024.0 * 1024.0)) / elapsedS
+                        windowStartNs = nowNs
+                        windowFrames = 0
+                        windowBytes = 0L
                     }
                     _videoStreamState.update { cur ->
                         if (cur.sessionId != sid) cur else cur.copy(
-                            receivedBytes = received,
-                            mbps = mbps,
-                            readyToPlay = readySent,
+                            frame = bmp,
+                            frameSeq = seq,
+                            fps = nextFps ?: cur.fps,
+                            mbps = nextMbps ?: cur.mbps,
+                            videoWidth = bmp.width,
+                            videoHeight = bmp.height,
+                            positionMs = raw.posMs,
+                            durationMs = if (raw.durMs > 0) raw.durMs else cur.durationMs,
                         )
                     }
                 }
-                buf.markEof()
-                val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
-                val mbps = (received / (1024.0 * 1024.0)) / elapsedS
-                _videoStreamState.update { cur ->
-                    if (cur.sessionId != sid) cur else cur.copy(
-                        receivedBytes = received,
-                        mbps = mbps,
-                        readyToPlay = true,
-                        eof = true,
-                    )
+            }
+            videoReceiveDecodeJob = decodeJob
+
+            try {
+                stream.chunks.collect { chunk ->
+                    val data = chunk.bytes
+                    windowBytes += data.size
+                    parser.feed(data) { rawFrame ->
+                        decodeQueue.trySend(rawFrame)
+                    }
                 }
-                recordLog(
-                    direction = LogDirection.IN_DATA,
-                    channel = "video_stream",
-                    peer = stream.src,
-                    summary = "Video stream ready: $safeName (${formatBytes(received.toInt())})",
-                    sizeBytes = received.toInt(),
-                )
-            } catch (t: Throwable) {
-                buf.abort()
-                recordLog(
-                    direction = LogDirection.ERROR,
-                    channel = "video_stream",
-                    peer = stream.src,
-                    summary = "Video stream stopped: ${t.message}",
-                )
+            } catch (_: Throwable) {
+                // Stream cancelled or closed by sender.
+            } finally {
+                decodeQueue.close()
+                decodeJob.cancel()
+                if (_videoStreamState.value.sessionId == sid) {
+                    _videoStreamState.value = VideoStreamState()
+                }
             }
         }
 
@@ -786,6 +889,9 @@ class DemoApp : Application() {
             if (msg.src == Adbcom.peerId) return@onMessage
             val sceneId = runCatching { JSONObject(msg.text).optString("scene", "") }.getOrDefault("")
             val scene = MiniAppScene.entries.firstOrNull { it.wireId == sceneId } ?: return@onMessage
+            if (scene == MiniAppScene.HOME) {
+                clearVideoStream()
+            }
             _sceneSync.value = SceneSyncEvent(
                 scene = scene,
                 from = resolvePeerLabel(msg.src),
@@ -1320,61 +1426,24 @@ class DemoApp : Application() {
         }
     }
 
-    fun sendVideoStreamUri(uri: Uri, targets: List<String>, targetLabel: String, onDone: (String) -> Unit) {
-        appScope.launch(Dispatchers.IO) {
-            var filename = "video.mp4"
-            var totalBytes = 0L
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !c.isNull(nameIdx)) filename = c.getString(nameIdx)
-                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) totalBytes = c.getLong(sizeIdx)
-                }
-            }
-            val mime = contentResolver.getType(uri).orEmpty().ifBlank { "video/mp4" }
-            val meta = mapOf(
-                "filename" to filename,
-                "mime" to mime,
-                "size" to totalBytes.toString(),
-                "source" to BuildConfig.DEMO_LABEL,
-            )
-            val startNs = System.nanoTime()
-            var sent = 0L
-            try {
-                val input = contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Cannot read selected video")
-                input.use { streamIn ->
-                    Adbcom.channel("video_stream").openStream(to = targets, meta = meta).use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = streamIn.read(buf)
-                            if (n <= 0) break
-                            val chunk = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
-                            out.write(chunk)
-                            sent += n
-                            val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
-                            val mbps = (sent / (1024.0 * 1024.0)) / elapsedS
-                            val frac = if (totalBytes > 0L) (sent.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 1f
-                            _videoStreamState.update { cur ->
-                                cur.copy(
-                                    sendProgress = FileDropProgress(
-                                        title = "$filename -> $targetLabel",
-                                        fraction = frac,
-                                        rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-                withContext(Dispatchers.Main) { onDone("Streamed $filename to $targetLabel") }
-            } catch (t: Throwable) {
-                withContext(Dispatchers.Main) { onDone("Video stream failed: ${t.message}") }
-            } finally {
-                _videoStreamState.update { cur -> cur.copy(sendProgress = null) }
-            }
-        }
+    private fun renderLiveTestJpegFrame(idx: Int, total: Int): ByteArray {
+        val w = 480
+        val h = 270
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.parseColor("#111318"))
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = Color.parseColor("#FF5A1F")
+        val frac = (idx + 1).toFloat() / total.coerceAtLeast(1).toFloat()
+        canvas.drawRoundRect(24f, 200f, 24f + (w - 48f) * frac, 224f, 10f, 10f, p)
+        p.color = Color.WHITE
+        p.textSize = 36f
+        p.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        canvas.drawText("LIVE ${BuildConfig.DEMO_LABEL} #${idx + 1}/$total", 28f, 128f, p)
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 76, out)
+        bmp.recycle()
+        return out.toByteArray()
     }
 
     private fun currentTransportLabel(): String {

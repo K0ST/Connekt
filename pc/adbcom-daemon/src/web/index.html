@@ -610,7 +610,8 @@
       background: #000; border: 1px solid var(--border);
       aspect-ratio: 16 / 9; display: grid; place-items: center;
     }
-    .vs-player-box video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+    .vs-player-box video, .vs-player-box canvas { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+    .vs-player-box video[hidden], .vs-player-box canvas[hidden], .vs-empty[hidden] { display: none; }
     .vs-empty { display: grid; place-items: center; gap: 8px; color: var(--text-3); font-size: 13px; text-align: center; padding: 24px; }
     .vs-tip { font: 11.5px/17px var(--font-mono); color: var(--text-3); text-align: center; }
     .vs-tip code { color: var(--text-2); background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
@@ -1100,15 +1101,15 @@
       <div id="vsDropzone" class="fd-drop">
         <div class="app-icon blue"><svg class="i" width="22" height="22"><use href="#i-play"/></svg></div>
         <div class="fd-drop-title">Drop a video here, or click to stream live</div>
-        <div class="fd-drop-sub">Streams 64 KB zero-JSON binary chunks straight into Android's hardware video player</div>
+        <div class="fd-drop-sub">Plays here and mirrors live frames to phones &mdash; pause or scrub the timeline and phones follow in real time</div>
       </div>
       <input id="vsFileInput" type="file" accept="video/*" hidden />
 
       <div id="vsActiveWrap" class="fd-active" hidden>
         <div class="fd-active-row">
-          <span id="vsActiveTitle">Streaming...</span>
+          <span id="vsActiveTitle">LIVE</span>
           <div style="display:flex; align-items:center; gap:10px">
-            <span id="vsActiveRate" class="fd-active-rate">0%</span>
+            <span id="vsActiveRate" class="fd-active-rate">0 fps</span>
             <button id="vsStopBtn" class="btn btn-danger" style="height:26px; padding:0 10px; font-size:11.5px">Stop</button>
           </div>
         </div>
@@ -1116,10 +1117,11 @@
       </div>
 
       <div class="vs-player-box">
-        <video id="vsVideoEl" controls muted playsinline hidden></video>
+        <video id="vsVideoEl" controls playsinline hidden></video>
+        <canvas id="vsCanvasEl" hidden></canvas>
         <div id="vsEmpty" class="vs-empty">
           <svg class="i" width="26" height="26"><use href="#i-play"/></svg>
-          <div>Preview appears here when streaming from PC or receiving a video from a phone.</div>
+          <div>Pick a video above to stream live to phones, or stream live from any phone to play here.</div>
         </div>
       </div>
 
@@ -1255,7 +1257,7 @@
       rpc: { pending: new Map(), handled: 0, auto: true, recent: [] },
       apps: {
         topMode: 'debugger', scene: 'home', targets: ['*'], busy: false, recent: [], inbound: new Map(),
-        vsTargets: ['*'], vsActiveSid: null, vsPreviewUrl: null, vsInbound: new Map(),
+        vsTargets: ['*'], vsActiveSid: null, vsPreviewUrl: null, vsInbound: new Map(), vsCleanup: null,
       },
     };
 
@@ -2754,6 +2756,17 @@
     // ---------- Standalone Apps Module & File Drop ----------
     const MAX_FILEDROP_BYTES = 128 * 1024 * 1024;
     function setTopMode(mode) {
+      const leavingVideo = state.apps.topMode === 'apps' && mode !== 'apps' && state.apps.scene === 'video_stream';
+      if (leavingVideo) {
+        stopVideoStreamSession();
+        state.apps.scene = 'home';
+        $('appsHome').hidden = false;
+        $('appsFileDrop').hidden = true;
+        $('appsVideoStream').hidden = true;
+        if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          wsSend({ action: 'send', dst: '*', ch: 'scene_sync', payload_encoding: 'utf8', payload: JSON.stringify({ scene: 'home' }) });
+        }
+      }
       state.apps.topMode = mode;
       document.querySelectorAll('#topModeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.topmode === mode));
       $('debuggerShell').hidden = mode !== 'debugger';
@@ -2761,6 +2774,12 @@
       if (mode === 'apps') renderFileDrop();
     }
     function openAppScene(scene, broadcast = true) {
+      const prevScene = state.apps.scene;
+      if (prevScene === 'video_stream' && scene !== 'video_stream') {
+        stopVideoStreamSession();
+      } else if (scene === 'video_stream' && prevScene !== 'video_stream') {
+        stopVideoStreamSession();
+      }
       state.apps.scene = scene;
       if (state.apps.topMode !== 'apps') setTopMode('apps');
       $('appsHome').hidden = scene !== 'home';
@@ -2982,23 +3001,158 @@
       }
       chipsEl.innerHTML = html;
     }
-    function setVideoPreviewUrl(url) {
-      if (state.apps.vsPreviewUrl) URL.revokeObjectURL(state.apps.vsPreviewUrl);
-      state.apps.vsPreviewUrl = url;
+    const ADBF_MAGIC = 0x41444246;
+    const ADBF_HEADER = 16;
+
+    function fmtMediaMs(ms) {
+      const s = Math.max(0, Math.floor((ms || 0) / 1000));
+      const m = Math.floor(s / 60);
+      return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    }
+
+    function stopVideoStreamSession() {
+      if (typeof state.apps.vsCleanup === 'function') {
+        const fn = state.apps.vsCleanup;
+        state.apps.vsCleanup = null;
+        try { fn(); } catch (_) {}
+      }
+      if (state.apps.vsActiveSid != null) {
+        const sid = state.apps.vsActiveSid;
+        state.apps.vsActiveSid = null;
+        state.studio.outboundStreams.delete(sid);
+        wsSend({ action: 'stream_close', stream_id: sid, ok: true });
+      }
+      state.apps.vsInbound.clear();
+      if (state.apps.vsPreviewUrl) {
+        URL.revokeObjectURL(state.apps.vsPreviewUrl);
+        state.apps.vsPreviewUrl = null;
+      }
       const vid = $('vsVideoEl');
-      const empty = $('vsEmpty');
-      if (url) {
-        vid.src = url;
-        vid.hidden = false;
-        empty.hidden = true;
-        vid.play().catch(() => {});
-      } else {
+      if (vid) {
         vid.pause();
         vid.removeAttribute('src');
+        vid.load();
         vid.hidden = true;
-        empty.hidden = false;
+      }
+      const cvs = $('vsCanvasEl');
+      if (cvs) {
+        const ctx = cvs.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, cvs.width, cvs.height);
+        cvs.hidden = true;
+      }
+      const empty = $('vsEmpty');
+      if (empty) empty.hidden = false;
+      const wrap = $('vsActiveWrap');
+      if (wrap) wrap.hidden = true;
+    }
+
+    function vsFeedFrames(rec, chunk) {
+      if (!chunk || !chunk.byteLength) return;
+      const merged = new Uint8Array(rec.buf.byteLength + chunk.byteLength);
+      merged.set(rec.buf, 0);
+      merged.set(chunk, rec.buf.byteLength);
+      let pos = 0;
+      const view = new DataView(merged.buffer, merged.byteOffset, merged.byteLength);
+      while (merged.byteLength - pos >= ADBF_HEADER) {
+        const magic = view.getUint32(pos, false);
+        if (magic !== ADBF_MAGIC) {
+          pos += 1;
+          continue;
+        }
+        const len = view.getUint32(pos + 4, false);
+        if (len <= 0 || len > 4 * 1024 * 1024) {
+          pos += 4;
+          continue;
+        }
+        if (merged.byteLength - pos < ADBF_HEADER + len) break;
+        const posMs = view.getUint32(pos + 8, false);
+        const durMs = view.getUint32(pos + 12, false);
+        const jpeg = merged.slice(pos + ADBF_HEADER, pos + ADBF_HEADER + len);
+        pos += ADBF_HEADER + len;
+        rec.pendingFrame = { jpeg, posMs, durMs };
+        rec.winFrames += 1;
+        rec.totalFrames += 1;
+      }
+      rec.buf = pos > 0 ? merged.slice(pos) : merged;
+      if (rec.pendingFrame && !rec.decoding) {
+        vsDrainInboundFrame(rec);
       }
     }
+
+    async function vsDrainInboundFrame(rec) {
+      rec.decoding = true;
+      try {
+        while (rec.pendingFrame && state.apps.vsInbound.has(rec.sid)) {
+          const frame = rec.pendingFrame;
+          rec.pendingFrame = null;
+          const bmp = await createImageBitmap(new Blob([frame.jpeg], { type: 'image/jpeg' }));
+          if (!state.apps.vsInbound.has(rec.sid)) {
+            bmp.close();
+            break;
+          }
+          const cvs = $('vsCanvasEl');
+          const vid = $('vsVideoEl');
+          const empty = $('vsEmpty');
+          if (vid) vid.hidden = true;
+          if (empty) empty.hidden = true;
+          if (cvs) {
+            if (cvs.width !== bmp.width || cvs.height !== bmp.height) {
+              cvs.width = bmp.width;
+              cvs.height = bmp.height;
+            }
+            const ctx = cvs.getContext('2d');
+            if (ctx) ctx.drawImage(bmp, 0, 0);
+            cvs.hidden = false;
+            cvs.dataset.frames = String(rec.totalFrames);
+            cvs.dataset.posMs = String(frame.posMs);
+            cvs.dataset.durMs = String(frame.durMs);
+          }
+          bmp.close();
+          const now = performance.now();
+          const dt = (now - rec.winT0) / 1000;
+          if (dt >= 0.45) {
+            rec.fps = rec.winFrames / dt;
+            rec.mbps = (rec.winBytes / (1024 * 1024)) / dt;
+            rec.winT0 = now;
+            rec.winFrames = 0;
+            rec.winBytes = 0;
+          }
+          const wrap = $('vsActiveWrap');
+          if (wrap) {
+            wrap.hidden = false;
+            $('vsActiveTitle').textContent = `LIVE ${rec.filename} <- ${shortSrc(rec.src)}`;
+            const pct = frame.durMs > 0 ? Math.min(100, (frame.posMs / frame.durMs) * 100) : 100;
+            $('vsActiveFill').style.width = `${pct.toFixed(1)}%`;
+            $('vsActiveRate').textContent = `${rec.fps.toFixed(0)} fps ${DOT} ${rec.mbps.toFixed(1)} MB/s ${DOT} ${fmtMediaMs(frame.posMs)} / ${fmtMediaMs(frame.durMs)}`;
+          }
+        }
+      } catch (_) {
+        // Ignore transient decode errors on cancelled streams.
+      } finally {
+        rec.decoding = false;
+      }
+    }
+
+    function sendLiveFramePacket(sid, jpegBuf, posMs, durMs) {
+      const total = ADBF_HEADER + jpegBuf.byteLength;
+      const packet = new Uint8Array(total);
+      const dv = new DataView(packet.buffer);
+      dv.setUint32(0, ADBF_MAGIC, false);
+      dv.setUint32(4, jpegBuf.byteLength, false);
+      dv.setUint32(8, Math.max(0, Math.round(posMs || 0)), false);
+      dv.setUint32(12, Math.max(0, Math.round(durMs || 0)), false);
+      packet.set(jpegBuf, ADBF_HEADER);
+      const chunkBytes = 64 * 1024;
+      for (let off = 0; off < total; off += chunkBytes) {
+        const end = Math.min(total, off + chunkBytes);
+        const frame = new Uint8Array(4 + (end - off));
+        new DataView(frame.buffer).setUint32(0, sid, false);
+        frame.set(packet.subarray(off, end), 4);
+        state.ws.send(frame);
+      }
+      return total;
+    }
+
     async function streamVideoFile(file) {
       if (!file) return;
       if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
@@ -3009,35 +3163,37 @@
         toast('No devices connected');
         return;
       }
-      if (state.apps.vsActiveSid != null) {
-        const prev = state.studio.outboundStreams.get(state.apps.vsActiveSid);
-        if (prev) prev.cancelled = true;
-      }
+      stopVideoStreamSession();
+
       const picked = vsEffectiveTargets();
       const allOn = picked.includes('*');
       const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
       const targetLabel = allOn
         ? `All (${state.peers.length})`
         : (picked.length > 1 ? `${picked.length} devices` : shortSrc(picked[0]));
-      const mime = file.type || guessMime(file.name);
       const sid = webStreamSeq++;
-      const totalBytes = file.size;
-      const chunkBytes = 64 * 1024;
-      const totalChunks = Math.max(1, Math.ceil(totalBytes / chunkBytes));
-      const t0 = performance.now();
       const tracker = { sid, ch: 'video_stream', rejected: false, cancelled: false, errMsg: '' };
       state.studio.outboundStreams.set(sid, tracker);
       state.apps.vsActiveSid = sid;
 
-      setVideoPreviewUrl(URL.createObjectURL(file));
+      const url = URL.createObjectURL(file);
+      state.apps.vsPreviewUrl = url;
+      const vid = $('vsVideoEl');
+      const cvs = $('vsCanvasEl');
+      const empty = $('vsEmpty');
+      if (cvs) cvs.hidden = true;
+      if (empty) empty.hidden = true;
+      vid.muted = false;
+      vid.src = url;
+      vid.hidden = false;
 
       const wrap = $('vsActiveWrap');
       const titleEl = $('vsActiveTitle');
       const rateEl = $('vsActiveRate');
       const fillEl = $('vsActiveFill');
       wrap.hidden = false;
-      titleEl.textContent = `Streaming ${file.name} -> ${targetLabel}`;
-      rateEl.textContent = '0%';
+      titleEl.textContent = `LIVE ${file.name} -> ${targetLabel}`;
+      rateEl.textContent = 'Starting...';
       fillEl.style.width = '0%';
 
       state.ws.send(JSON.stringify({
@@ -3045,49 +3201,93 @@
         stream_id: sid,
         dst: wireDst,
         ch: 'video_stream',
-        meta: { filename: file.name, mime, size: String(totalBytes), source: 'pc-web' },
+        meta: { mode: 'live_frames', format: 'jpeg', filename: file.name, source: 'pc-web' },
       }));
 
-      let sent = 0;
-      try {
-        for (let i = 0; i < totalChunks; i++) {
-          if (tracker.rejected || tracker.cancelled || !state.ws || state.ws.readyState !== WebSocket.OPEN) break;
-          const start = i * chunkBytes;
-          const end = Math.min(totalBytes, start + chunkBytes);
-          const buf = totalBytes === 0 ? new Uint8Array(0) : new Uint8Array(await file.slice(start, end).arrayBuffer());
-          const frame = new Uint8Array(4 + buf.byteLength);
-          new DataView(frame.buffer).setUint32(0, sid, false);
-          frame.set(buf, 4);
-          while (state.ws.bufferedAmount > 4 * 1024 * 1024 && !tracker.rejected && !tracker.cancelled) {
-            await new Promise((r) => setTimeout(r, 12));
-          }
-          if (tracker.rejected || tracker.cancelled) break;
-          state.ws.send(frame);
-          sent += buf.byteLength;
-          const pct = totalBytes > 0 ? Math.min(100, (sent / totalBytes) * 100) : 100;
-          const mbps = (sent / (1024 * 1024)) / Math.max((performance.now() - t0) / 1000, 0.001);
-          fillEl.style.width = `${pct.toFixed(1)}%`;
-          rateEl.textContent = `${mbps.toFixed(1)} MB/s ${DOT} ${pct.toFixed(0)}%`;
-          if (i % 8 === 7) await new Promise((r) => setTimeout(r, 0));
-        }
-      } finally {
-        state.studio.outboundStreams.delete(sid);
-        if (state.apps.vsActiveSid === sid) {
-          state.apps.vsActiveSid = null;
-          wrap.hidden = true;
-        }
-      }
+      const capCanvas = document.createElement('canvas');
+      const capCtx = capCanvas.getContext('2d');
+      let alive = true;
+      let busy = false;
+      let forceEmit = true;
+      let winT0 = performance.now();
+      let winFrames = 0;
+      let winBytes = 0;
+      let curFps = 0;
+      let curMbps = 0;
 
-      if (tracker.cancelled) {
-        wsSend({ action: 'stream_close', stream_id: sid, ok: false, err_code: 'STREAM_CANCELLED', err_msg: 'Stopped by user' });
-        toast('Video stream stopped');
-      } else if (!tracker.rejected) {
-        wsSend({ action: 'stream_close', stream_id: sid, ok: true });
-        const mbps = (sent / (1024 * 1024)) / Math.max((performance.now() - t0) / 1000, 0.001);
-        toast(`Streamed ${file.name} (${fmtBytes(sent)}, ${mbps.toFixed(1)} MB/s)`);
-      } else {
-        toast(`Video stream error: ${tracker.errMsg || 'rejected'}`);
-      }
+      const captureOnce = () => {
+        if (!alive || busy || tracker.rejected || tracker.cancelled) return;
+        if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+        if (vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return;
+        const playing = !vid.paused && !vid.ended;
+        if (!playing && !forceEmit) return;
+        if (state.ws.bufferedAmount > 512 * 1024) return;
+        forceEmit = false;
+        busy = true;
+
+        const maxEdge = 720;
+        const scale = Math.min(1, maxEdge / Math.max(vid.videoWidth, vid.videoHeight));
+        const cw = Math.max(16, Math.round(vid.videoWidth * scale));
+        const ch = Math.max(16, Math.round(vid.videoHeight * scale));
+        if (capCanvas.width !== cw || capCanvas.height !== ch) {
+          capCanvas.width = cw;
+          capCanvas.height = ch;
+        }
+        capCtx.drawImage(vid, 0, 0, cw, ch);
+        const posMs = Math.round((vid.currentTime || 0) * 1000);
+        const durMs = Number.isFinite(vid.duration) ? Math.round(vid.duration * 1000) : 0;
+
+        capCanvas.toBlob(async (blob) => {
+          try {
+            if (!alive || !blob || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            if (!alive || tracker.rejected || tracker.cancelled) return;
+            const sent = sendLiveFramePacket(sid, bytes, posMs, durMs);
+            winFrames += 1;
+            winBytes += sent;
+            const now = performance.now();
+            const dt = (now - winT0) / 1000;
+            if (dt >= 0.45) {
+              curFps = winFrames / dt;
+              curMbps = (winBytes / (1024 * 1024)) / dt;
+              winT0 = now;
+              winFrames = 0;
+              winBytes = 0;
+            }
+            const pct = durMs > 0 ? Math.min(100, (posMs / durMs) * 100) : 0;
+            fillEl.style.width = `${pct.toFixed(1)}%`;
+            rateEl.textContent = `${curFps.toFixed(0)} fps ${DOT} ${curMbps.toFixed(1)} MB/s ${DOT} ${fmtMediaMs(posMs)} / ${fmtMediaMs(durMs)}`;
+          } finally {
+            busy = false;
+          }
+        }, 'image/jpeg', 0.74);
+      };
+
+      const onTrigger = () => {
+        forceEmit = true;
+        captureOnce();
+      };
+      vid.addEventListener('loadeddata', onTrigger);
+      vid.addEventListener('seeked', onTrigger);
+      vid.addEventListener('seeking', onTrigger);
+      vid.addEventListener('play', onTrigger);
+      vid.addEventListener('pause', onTrigger);
+
+      const timer = setInterval(captureOnce, 42);
+      state.apps.vsCleanup = () => {
+        alive = false;
+        clearInterval(timer);
+        vid.removeEventListener('loadeddata', onTrigger);
+        vid.removeEventListener('seeked', onTrigger);
+        vid.removeEventListener('seeking', onTrigger);
+        vid.removeEventListener('play', onTrigger);
+        vid.removeEventListener('pause', onTrigger);
+      };
+
+      vid.play().catch(() => {
+        vid.muted = true;
+        vid.play().catch(() => {});
+      });
     }
 
     // ---------- Health & connection ----------
@@ -3147,23 +3347,8 @@
             const vsRec = state.apps.vsInbound.get(sid);
             if (vsRec) {
               const payload = buf.subarray(4);
-              vsRec.bytes += payload.byteLength;
-              if (vsRec.chunksBuf && vsRec.bytes <= MAX_FILEDROP_BYTES) {
-                vsRec.chunksBuf.push(payload.slice());
-              } else {
-                vsRec.chunksBuf = null;
-              }
-              if (state.apps.vsActiveSid == null) {
-                const wrap = $('vsActiveWrap');
-                if (wrap) {
-                  wrap.hidden = false;
-                  $('vsActiveTitle').textContent = `Receiving ${vsRec.filename} from ${shortSrc(vsRec.src)}`;
-                  const pct = vsRec.expected > 0 ? Math.min(100, (vsRec.bytes / vsRec.expected) * 100) : 100;
-                  const mbps = (vsRec.bytes / (1024 * 1024)) / Math.max((performance.now() - vsRec.t0) / 1000, 0.001);
-                  $('vsActiveFill').style.width = `${pct.toFixed(1)}%`;
-                  $('vsActiveRate').textContent = `${mbps.toFixed(1)} MB/s ${DOT} ${fmtBytes(vsRec.bytes)}`;
-                }
-              }
+              vsRec.winBytes += payload.byteLength;
+              vsFeedFrames(vsRec, payload);
               return;
             }
             const fdRec = state.apps.inbound.get(sid);
@@ -3247,8 +3432,9 @@
                 } else if (sc.scene === 'video_stream') {
                   openAppScene('video_stream', false);
                   toast(`Synced with ${shortSrc(msg.src)}: Video Stream`);
-                } else if (sc.scene === 'home' && state.apps.topMode === 'apps') {
-                  openAppScene('home', false);
+                } else if (sc.scene === 'home') {
+                  stopVideoStreamSession();
+                  if (state.apps.topMode === 'apps') openAppScene('home', false);
                 }
               } catch (_) {}
               break;
@@ -3265,11 +3451,14 @@
             const mime = (msg.meta && msg.meta.mime) || 'application/octet-stream';
             const filename = (msg.meta && msg.meta.filename) || '';
             if (ch === 'video_stream') {
-              const safeName = filename || `video-${sid}.mp4`;
+              const safeName = filename || `live-${sid}`;
+              stopVideoStreamSession();
+              openAppScene('video_stream', false);
               state.apps.vsInbound.set(sid, {
-                sid, src: msg.src, filename: safeName, mime,
-                expected: Number((msg.meta && msg.meta.size) || 0),
-                bytes: 0, chunksBuf: [], t0: performance.now(),
+                sid, src: msg.src, filename: safeName,
+                buf: new Uint8Array(0), pendingFrame: null, decoding: false,
+                winT0: performance.now(), winFrames: 0, winBytes: 0,
+                totalFrames: 0, fps: 0, mbps: 0,
               });
               break;
             }
@@ -3307,17 +3496,7 @@
             const sid = Number(msg.stream_id);
             const vsIn = state.apps.vsInbound.get(sid);
             if (vsIn) {
-              state.apps.vsInbound.delete(sid);
-              if (state.apps.vsActiveSid == null) {
-                const wrap = $('vsActiveWrap');
-                if (wrap) wrap.hidden = true;
-              }
-              if (msg.ok && vsIn.chunksBuf) {
-                openAppScene('video_stream', false);
-                const url = URL.createObjectURL(new Blob(vsIn.chunksBuf, { type: vsIn.mime || 'video/mp4' }));
-                setVideoPreviewUrl(url);
-                toast(`Playing ${vsIn.filename} from ${shortSrc(vsIn.src)}`);
-              }
+              stopVideoStreamSession();
               break;
             }
             const fdIn = state.apps.inbound.get(sid);
@@ -3428,10 +3607,8 @@
         }
       });
       $('vsStopBtn').addEventListener('click', () => {
-        if (state.apps.vsActiveSid != null) {
-          const t = state.studio.outboundStreams.get(state.apps.vsActiveSid);
-          if (t) t.cancelled = true;
-        }
+        stopVideoStreamSession();
+        toast('Video stream stopped');
       });
       $('fdTargetChips').addEventListener('click', (e) => {
         const c = e.target.closest('[data-fd-dst]');
