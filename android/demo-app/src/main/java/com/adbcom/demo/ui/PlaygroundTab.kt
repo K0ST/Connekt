@@ -270,7 +270,7 @@ fun PlaygroundTab(
                         )
                     }
                 }
-                Text(text = method.summary, style = AdbComType.bodySm, color = c.text2)
+                Text(text = method.summary, style = AdbComType.desc, color = c.text3)
             }
         }
 

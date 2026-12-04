@@ -96,8 +96,8 @@ fun OverviewTab(
                             is ConnectionState.Connecting -> "Waiting for adbcom-daemon on the PC"
                             is ConnectionState.Disconnected -> "No transport is configured"
                         },
-                        style = AdbComType.bodySm,
-                        color = c.text2,
+                        style = AdbComType.desc,
+                        color = c.text3,
                     )
                 }
                 Divider()

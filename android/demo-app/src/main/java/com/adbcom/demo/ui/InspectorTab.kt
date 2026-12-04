@@ -72,7 +72,7 @@ fun InspectorTab(
                 Text("Nothing logged yet", style = AdbComType.heading, color = c.text2)
                 Text(
                     "Frames, RPCs, and transport changes appear here in real time.",
-                    style = AdbComType.bodySm,
+                    style = AdbComType.desc,
                     color = c.text3,
                 )
             }

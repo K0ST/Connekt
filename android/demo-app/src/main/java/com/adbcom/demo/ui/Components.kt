@@ -172,7 +172,7 @@ fun CardHeader(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(text = title, style = AdbComType.heading, color = c.text1)
             if (subtitle != null) {
-                Text(text = subtitle, style = AdbComType.bodySm, color = c.text2)
+                Text(text = subtitle, style = AdbComType.desc, color = c.text3)
             }
         }
         if (trailing != null) {
@@ -437,7 +437,7 @@ fun SwitchRow(
                 style = if (monoTitle) AdbComType.mono.copy(fontWeight = FontWeight.Medium) else AdbComType.heading,
                 color = c.text1,
             )
-            Text(text = description, style = AdbComType.bodySm, color = c.text2)
+            Text(text = description, style = AdbComType.desc, color = c.text3)
         }
         Switch(
             checked = checked,
