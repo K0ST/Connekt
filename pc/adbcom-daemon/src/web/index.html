@@ -25,6 +25,7 @@
       --surface: #161619;
       --surface-2: #1D1D22;
       --surface-3: #27272D;
+      --code-bg: #0A0A0C;
       --border-subtle: #202025;
       --border: #27272D;
       --border-strong: #3A3A42;
@@ -44,6 +45,11 @@
       --danger-bg: rgba(239, 68, 68, .12);
       --info: #60A5FA;
       --info-bg: rgba(59, 130, 246, .12);
+      --syn-kw: #C084FC;
+      --syn-str: #4ADE80;
+      --syn-type: #FF8A5B;
+      --syn-fn: #60A5FA;
+      --syn-cm: #6E6E79;
       --card-shadow: none;
       --thumb-shadow: none;
     }
@@ -53,6 +59,7 @@
       --surface: #FFFFFF;
       --surface-2: #F4F4F6;
       --surface-3: #ECECEF;
+      --code-bg: #F6F6F9;
       --border-subtle: #ECECEF;
       --border: #DEDEE3;
       --border-strong: #C4C4CC;
@@ -72,6 +79,11 @@
       --danger-bg: rgba(239, 68, 68, .10);
       --info: #2563EB;
       --info-bg: rgba(59, 130, 246, .10);
+      --syn-kw: #7C3AED;
+      --syn-str: #15803D;
+      --syn-type: #C2410C;
+      --syn-fn: #2563EB;
+      --syn-cm: #82828E;
       --card-shadow: 0 1px 2px rgba(14, 14, 16, .04);
       --thumb-shadow: 0 1px 2px rgba(14, 14, 16, .12), 0 0 0 1px rgba(14, 14, 16, .06);
     }
@@ -81,57 +93,65 @@
     body {
       background: var(--bg); color: var(--text-1);
       font: 400 14px/20px var(--font-sans);
-      display: flex; flex-direction: column; overflow: hidden;
+      display: grid; grid-template-columns: 224px minmax(0, 1fr);
+      height: 100%; overflow: hidden;
       -webkit-font-smoothing: antialiased;
     }
     .i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
     [hidden] { display: none !important; }
 
-    /* ---------- Unified Topbar ---------- */
-    .topbar {
-      height: 56px; flex-shrink: 0;
-      background: var(--surface); border-bottom: 1px solid var(--border);
-      display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
-      padding: 0 20px; gap: 16px;
+    /* ---------- Left Vertical Sidebar ---------- */
+    .sidebar {
+      background: var(--surface); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0; padding: 18px 12px 14px;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
+    .side-brand {
+      display: flex; align-items: center; padding: 4px 10px 18px;
+      border-bottom: 1px solid var(--border-subtle); margin-bottom: 14px;
+    }
     .brand-logo { height: 22px; width: auto; color: var(--text-1); display: block; }
-    .top-nav {
-      display: inline-flex; padding: 3px; gap: 2px;
-      background: var(--surface-2); border: 1px solid var(--border);
-      border-radius: 10px;
-    }
-    .top-nav button {
-      height: 30px; padding: 0 14px; border: 0; border-radius: 7px;
+    .side-nav { display: grid; gap: 4px; }
+    .side-nav button {
+      width: 100%; height: 38px; padding: 0 12px; border: 0; border-radius: var(--r-ctl);
       background: transparent; color: var(--text-2);
-      font: 500 13px/1 var(--font-sans); cursor: pointer;
-      display: inline-flex; align-items: center; gap: 6px;
-      transition: background 140ms var(--ease), color 140ms var(--ease);
+      font: 500 13.5px/1 var(--font-sans); cursor: pointer;
+      display: flex; align-items: center; gap: 10px; text-align: left;
+      transition: background 120ms var(--ease), color 120ms var(--ease);
     }
-    .top-nav button:hover { color: var(--text-1); }
-    .top-nav button.on {
+    .side-nav button:hover { background: var(--surface-2); color: var(--text-1); }
+    .side-nav button.on {
       background: var(--accent-subtle); color: var(--accent-text); font-weight: 600;
     }
-    .topbar-right { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+    .side-spacer { flex: 1; }
+    .side-foot {
+      border-top: 1px solid var(--border-subtle); padding-top: 12px;
+      display: grid; gap: 10px;
+    }
     .conn {
-      display: inline-flex; align-items: center; gap: 7px;
+      display: flex; align-items: center; gap: 8px; padding: 0 8px;
       font: 500 12px/1 var(--font-mono); color: var(--text-2);
       font-variant-numeric: tabular-nums;
     }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex-shrink: 0; }
     .conn.ok .dot { background: var(--success); }
+    .side-links {
+      display: grid; gap: 5px; padding: 0 8px;
+      font: 400 11.5px/16px var(--font-mono); color: var(--text-3);
+    }
+    .side-link-row { display: flex; align-items: center; justify-content: space-between; }
+    .state-on { color: var(--success); }
     .theme-btn {
-      height: 32px; padding: 0 11px; border-radius: var(--r-ctl);
+      width: 100%; height: 34px; padding: 0 12px; border-radius: var(--r-ctl);
       border: 1px solid var(--border); background: var(--surface-2); color: var(--text-1);
-      display: inline-flex; align-items: center; gap: 6px;
-      font: 500 12px/1 var(--font-sans); cursor: pointer;
+      display: flex; align-items: center; justify-content: center; gap: 7px;
+      font: 500 12.5px/1 var(--font-sans); cursor: pointer;
       transition: border-color 120ms var(--ease), background 120ms var(--ease);
     }
     .theme-btn:hover { border-color: var(--border-strong); background: var(--surface-3); }
 
     /* ---------- Main Viewport ---------- */
-    .viewport { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 36px; }
-    .view { max-width: 1240px; margin: 0 auto; }
+    .viewport { min-width: 0; height: 100%; overflow-y: auto; padding: 24px 28px 40px; }
+    .view { max-width: 1180px; margin: 0 auto; }
 
     /* ---------- Common Primitives ---------- */
     .card {
@@ -233,24 +253,18 @@
     .btn-ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text-1); }
     .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
 
-    /* ---------- View 1: Hub (Interactive Topology + Node Console) ---------- */
+    /* ---------- View 1: Hub ---------- */
     .hub-grid {
-      display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(360px, 1fr); gap: 16px;
+      display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(350px, 1fr); gap: 16px;
       align-items: start;
     }
     .topo-stage {
       background: var(--bg); border: 1px solid var(--border-subtle);
       border-radius: 10px; overflow: hidden;
     }
-    .topo-svg { width: 100%; height: 420px; display: block; }
+    .topo-svg { width: 100%; height: 440px; display: block; }
     .topo-node { cursor: pointer; }
     .topo-node:hover .node-box { stroke: var(--border-strong); }
-    .topo-foot {
-      margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center;
-      justify-content: space-between; gap: 10px; font-size: 12px; color: var(--text-3);
-    }
-    .topo-links-meta { display: inline-flex; gap: 14px; font-family: var(--font-mono); font-size: 11.5px; }
-    .state-on { color: var(--success); }
 
     .target-banner {
       display: flex; align-items: center; gap: 10px; padding: 12px 14px;
@@ -273,8 +287,8 @@
     .feed-meta { font: 400 11px/14px var(--font-mono); color: var(--text-3); margin-top: 2px; }
 
     /* ---------- View 2: Apps ---------- */
-    .apps-home { max-width: 920px; margin: 12px auto 0; display: grid; gap: 22px; }
-    .apps-title { font: 600 22px/28px var(--font-display); letter-spacing: -.015em; }
+    .apps-home { max-width: 920px; margin: 0 auto; display: grid; gap: 20px; }
+    .page-title { font: 600 22px/28px var(--font-display); letter-spacing: -.015em; }
     .apps-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
     .app-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
@@ -282,10 +296,7 @@
       box-shadow: var(--card-shadow); transition: border-color 140ms var(--ease);
     }
     .app-card.live:hover { border-color: var(--border-strong); }
-    .app-icon {
-      width: 40px; height: 40px; border-radius: 10px;
-      display: grid; place-items: center;
-    }
+    .app-icon { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; }
     .app-icon.ember { background: var(--accent-subtle); color: var(--accent-text); }
     .app-icon.blue { background: var(--info-bg); color: var(--info); }
     .app-icon.green { background: var(--success-bg); color: var(--success); }
@@ -293,13 +304,13 @@
     .app-card-desc { font: 400 13px/18px var(--font-sans); color: var(--text-2); flex: 1; }
     .app-card-proto { font: 500 11.5px/15px var(--font-mono); color: var(--text-3); }
 
-    .fd-wrap { max-width: 760px; margin: 0 auto; display: grid; gap: 16px; }
+    .fd-wrap { max-width: 780px; margin: 0 auto; display: grid; gap: 16px; }
     .fd-head { display: flex; align-items: center; gap: 12px; }
     .fd-title { font: 600 18px/24px var(--font-display); }
     .fd-online { margin-left: auto; font: 500 12px/1 var(--font-mono); color: var(--text-3); }
     .fd-drop {
       border: 1.5px dashed var(--border-strong); border-radius: var(--r-card);
-      background: var(--surface); padding: 28px 20px; text-align: center;
+      background: var(--surface); padding: 26px 20px; text-align: center;
       display: grid; place-items: center; gap: 8px; cursor: pointer;
       transition: border-color 140ms var(--ease), background 140ms var(--ease);
     }
@@ -340,7 +351,7 @@
     .vs-tip { font: 400 11.5px/17px var(--font-mono); color: var(--text-3); text-align: center; }
     .vs-tip code { color: var(--text-2); background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
 
-    /* ---------- View 3: Bench (Mutually Exclusive) ---------- */
+    /* ---------- View 3: Bench (Mutually Exclusive + Live Receiver) ---------- */
     .bench-wrap { max-width: 820px; margin: 0 auto; display: grid; gap: 16px; }
     .bench-hero {
       display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 16px;
@@ -355,6 +366,11 @@
     .stat-k { font: 500 11px/14px var(--font-sans); color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
     .stat-v { font: 600 15px/20px var(--font-mono); color: var(--text-1); font-variant-numeric: tabular-nums; margin-top: 2px; }
     .spark-svg { width: 100%; height: 110px; display: block; }
+    .rx-banner {
+      display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+      border-radius: 10px; background: var(--accent-subtle); color: var(--accent-text);
+      font: 600 12px/16px var(--font-mono); text-transform: uppercase; letter-spacing: .04em;
+    }
 
     .flow-banner {
       display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px;
@@ -371,40 +387,46 @@
     .range-row { display: flex; align-items: center; gap: 12px; }
     .range-row input[type="range"] { flex: 1; accent-color: var(--accent); }
 
-    /* ---------- View 4: API Reference (Read-Only Accordion) ---------- */
-    .api-wrap { max-width: 900px; margin: 0 auto; display: grid; gap: 14px; }
+    /* ---------- View 4: API Reference (Expanded + Syntax Highlighted) ---------- */
+    .api-wrap { max-width: 900px; margin: 0 auto; display: grid; gap: 16px; }
     .api-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
-    .api-acc {
+    .api-sec {
       background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--r-card); overflow: hidden; box-shadow: var(--card-shadow);
-    }
-    .api-acc.open { border-color: rgba(255, 90, 31, .45); }
-    .api-acc-btn {
-      width: 100%; padding: 15px 18px; border: 0; background: transparent; color: inherit;
-      display: flex; align-items: center; gap: 12px; text-align: left; cursor: pointer;
-    }
-    .api-acc-btn:hover { background: var(--surface-2); }
-    .api-acc-btn .chev { color: var(--text-3); transition: transform 160ms var(--ease); }
-    .api-acc.open .api-acc-btn .chev { transform: rotate(90deg); color: var(--accent-text); }
-    .api-acc-title { font: 600 14.5px/20px var(--font-sans); color: var(--text-1); }
-    .api-acc-sub { font: 400 12px/16px var(--font-mono); color: var(--text-3); margin-left: 8px; }
-    .api-acc-body {
-      padding: 16px 18px 18px; border-top: 1px solid var(--border-subtle);
+      border-radius: var(--r-card); padding: 20px; box-shadow: var(--card-shadow);
       display: grid; gap: 14px;
     }
-    .api-method { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.2fr); gap: 12px; align-items: baseline; }
-    .api-sig { font: 500 12.5px/18px var(--font-mono); color: var(--accent-text); }
-    .api-desc { font: 400 13px/18px var(--font-sans); color: var(--text-2); }
-    .code-box {
-      position: relative; padding: 14px 16px; border-radius: 10px;
-      background: var(--bg); border: 1px solid var(--border);
-      font: 400 12.5px/19px var(--font-mono); color: var(--text-1);
-      overflow-x: auto; white-space: pre;
+    .api-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .api-methods { display: grid; gap: 10px; }
+    .api-method { display: grid; gap: 4px; }
+    .api-sig {
+      display: inline-block; width: fit-content; max-width: 100%; overflow-x: auto;
+      padding: 3px 8px; border-radius: 6px;
+      background: var(--accent-subtle); color: var(--accent-text);
+      font: 500 12.5px/18px var(--font-mono);
     }
-    .copy-btn { position: absolute; top: 10px; right: 10px; }
+    .api-desc { font: 400 13px/18px var(--font-sans); color: var(--text-2); }
+    .code-card {
+      border-radius: 10px; overflow: hidden;
+      border: 1px solid var(--border); background: var(--code-bg);
+    }
+    .code-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 7px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border-subtle);
+      font: 500 11px/14px var(--font-mono); color: var(--text-3); text-transform: uppercase;
+    }
+    .code-pre {
+      margin: 0; padding: 14px 16px; overflow-x: auto;
+      font: 400 12.5px/20px var(--font-mono); color: var(--text-1);
+      tab-size: 2;
+    }
+    .tok-kw { color: var(--syn-kw); font-weight: 500; }
+    .tok-str { color: var(--syn-str); }
+    .tok-type { color: var(--syn-type); font-weight: 500; }
+    .tok-fn { color: var(--syn-fn); }
+    .tok-cm { color: var(--syn-cm); }
 
     /* ---------- View 5: Logs ---------- */
-    .logs-wrap { max-width: 1100px; margin: 0 auto; display: grid; gap: 14px; }
+    .logs-wrap { max-width: 1060px; margin: 0 auto; display: grid; gap: 14px; }
     .table-wrap { overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: 10px; }
     table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     th {
@@ -420,7 +442,6 @@
     tr:last-child td { border-bottom: 0; }
     .empty-row td { text-align: center; padding: 28px; font-family: var(--font-sans); color: var(--text-3); }
 
-    /* ---------- Toast ---------- */
     .toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(16px);
       background: var(--surface-3); color: var(--text-1); border: 1px solid var(--border-strong);
@@ -430,21 +451,28 @@
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
     @media (max-width: 960px) {
-      .topbar { grid-template-columns: auto 1fr auto; padding: 0 12px; }
+      body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+      .sidebar { flex-direction: row; align-items: center; border-right: 0; border-bottom: 1px solid var(--border); padding: 10px 14px; gap: 10px; }
+      .side-brand { padding: 0; border-bottom: 0; margin-bottom: 0; }
+      .side-nav { display: flex; gap: 4px; }
+      .side-nav button { width: auto; height: 32px; padding: 0 10px; }
+      .side-foot { border-top: 0; padding-top: 0; display: flex; align-items: center; gap: 8px; }
+      .side-links { display: none; }
+      .theme-btn { width: auto; }
       .hub-grid, .apps-grid { grid-template-columns: 1fr; }
-      .api-method { grid-template-columns: 1fr; gap: 3px; }
     }
   </style>
 </head>
 <body>
   <!-- ICONS:BEGIN --><svg xmlns="http://www.w3.org/2000/svg" style="display:none"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0 -1.93 1.46l-2.35 8.36a.25 .25 0 0 1 -.48 0L9.24 2.18a.25 .25 0 0 0 -.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol><symbol id="i-arrow-down-left" viewBox="0 0 24 24"><path d="M17 7 7 17"/><path d="M17 17H7V7"/></symbol><symbol id="i-arrow-left-right" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4 -4 -4 -4"/><path d="M20 17H4"/></symbol><symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7 -7 7"/></symbol><symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol><symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0 -2 2v5a2 2 0 0 1 -2 2 2 2 0 0 1 2 2v5c0 1.1 .9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2 -2v-5c0 -1.1 .9 -2 2 -2a2 2 0 0 1 -2 -2V5a2 2 0 0 0 -2 -2h-1"/></symbol><symbol id="i-cable" viewBox="0 0 24 24"><path d="M17 21v-2a1 1 0 0 1 -1 -1v-1a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v1a1 1 0 0 1 -1 1"/><path d="M19 15V6.5a1 1 0 0 0 -7 0v11a1 1 0 0 1 -7 0V9"/><path d="M21 21v-2h-4"/><path d="M3 5h4V3"/><path d="M7 5a1 1 0 0 1 1 1v1a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V6a1 1 0 0 1 1 -1V3"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5 -5"/></symbol><symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6 -6 -6 -6"/></symbol><symbol id="i-circle-alert" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="M12 8L12 12"/><path d="M12 16L12.01 16"/></symbol><symbol id="i-circle-check" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="m9 12 2 2 4 -4"/></symbol><symbol id="i-code-xml" viewBox="0 0 24 24"><path d="m18 16 4 -4 -4 -4"/><path d="m6 8 -4 4 4 4"/><path d="m14.5 4 -5 16"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8H20A2 2 0 0 1 22 10V20A2 2 0 0 1 20 22H10A2 2 0 0 1 8 20V10A2 2 0 0 1 10 8Z"/><path d="M4 16c-1.1 0 -2 -.9 -2 -2V4c0 -1.1 .9 -2 2 -2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4 -4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol><symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12L16 12L14 15L10 15L8 12L2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2 -2v-6l-3.45 -6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0 -1.79 1.11z"/></symbol><symbol id="i-layout-grid" viewBox="0 0 24 24"><path d="M4 3H9A1 1 0 0 1 10 4V9A1 1 0 0 1 9 10H4A1 1 0 0 1 3 9V4A1 1 0 0 1 4 3Z"/><path d="M15 3H20A1 1 0 0 1 21 4V9A1 1 0 0 1 20 10H15A1 1 0 0 1 14 9V4A1 1 0 0 1 15 3Z"/><path d="M15 14H20A1 1 0 0 1 21 15V20A1 1 0 0 1 20 21H15A1 1 0 0 1 14 20V15A1 1 0 0 1 15 14Z"/><path d="M4 14H9A1 1 0 0 1 10 15V20A1 1 0 0 1 9 21H4A1 1 0 0 1 3 20V15A1 1 0 0 1 4 14Z"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54 .54l3 -3a5 5 0 0 0 -7.07 -7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0 -7.54 -.54l-3 3a5 5 0 0 0 7.07 7.07l1.71 -1.71"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><path d="M4 3H20A2 2 0 0 1 22 5V15A2 2 0 0 1 20 17H4A2 2 0 0 1 2 15V5A2 2 0 0 1 4 3Z"/><path d="M8 21L16 21"/><path d="M12 17L12 21"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1 -9 -9Z"/></symbol><symbol id="i-network" viewBox="0 0 24 24"><path d="M17 16H21A1 1 0 0 1 22 17V21A1 1 0 0 1 21 22H17A1 1 0 0 1 16 21V17A1 1 0 0 1 17 16Z"/><path d="M3 16H7A1 1 0 0 1 8 17V21A1 1 0 0 1 7 22H3A1 1 0 0 1 2 21V17A1 1 0 0 1 3 16Z"/><path d="M10 2H14A1 1 0 0 1 15 3V7A1 1 0 0 1 14 8H10A1 1 0 0 1 9 7V3A1 1 0 0 1 10 2Z"/><path d="M5 16v-3a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><path d="M15 4H17A1 1 0 0 1 18 5V19A1 1 0 0 1 17 20H15A1 1 0 0 1 14 19V5A1 1 0 0 1 15 4Z"/><path d="M7 4H9A1 1 0 0 1 10 5V19A1 1 0 0 1 9 20H7A1 1 0 0 1 6 19V5A1 1 0 0 1 7 4Z"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M6 3L20 12L6 21L6 3Z"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1 -4 4h-4a4 4 0 0 1 -4 -4V8Z"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3 -2.3 -2.3 -6.1 0 -8.5"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol><symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9 -9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1 -9 9 9.75 9.75 0 0 1 -6.74 -2.74L3 16"/><path d="M8 16H3v5"/></symbol><symbol id="i-scroll-text" viewBox="0 0 24 24"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0 -2 -2H4"/><path d="M8 21h12a2 2 0 0 0 2 -2v-1a1 1 0 0 0 -1 -1H11a1 1 0 0 0 -1 1v1a2 2 0 1 1 -4 0V5a2 2 0 1 0 -4 0v2a1 1 0 0 0 1 1h3"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0"/><path d="m21 21 -4.3 -4.3"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5 .5 0 0 0 .937 -.024l6.5 -19a.496 .496 0 0 0 -.635 -.635l-19 6.5a.5 .5 0 0 0 -.024 .937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147 -10.94 10.939"/></symbol><symbol id="i-smartphone" viewBox="0 0 24 24"><path d="M7 2H17A2 2 0 0 1 19 4V20A2 2 0 0 1 17 22H7A2 2 0 0 1 5 20V4A2 2 0 0 1 7 2Z"/><path d="M12 18h.01"/></symbol><symbol id="i-square" viewBox="0 0 24 24"><path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66 -1.41 1.41"/><path d="m19.07 4.93 -1.41 1.41"/></symbol><symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17L10 11L4 5"/><path d="M12 19L20 19"/></symbol><symbol id="i-trash-2" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1 -1 2 -2 2H7c-1 0 -2 -1 -2 -2V6"/><path d="M8 6V4c0 -1 1 -2 2 -2h4c1 0 2 1 2 2v2"/><path d="M10 11L10 17"/><path d="M14 11L14 17"/></symbol><symbol id="i-unlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72 -1.71h-.02a5.004 5.004 0 0 0 -.12 -7.07 5.006 5.006 0 0 0 -6.95 0l-1.72 1.71"/><path d="m5.17 11.75 -1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71 -1.71"/><path d="M8 2L8 5"/><path d="M2 8L5 8"/><path d="M16 19L16 22"/><path d="M19 16L22 16"/></symbol><symbol id="i-usb" viewBox="0 0 24 24"><path d="M9 7a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M3 20a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M4.7 19.3 19 5"/><path d="m21 3 -3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5 -3.5"/><path d="m18 12 1 -1 1 1 -1 1Z"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1 -.78 -1.63l9.9 -10.2a.5 .5 0 0 1 .86 .46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5 .5 0 0 1 -.86 -.46l1.92 -6.02A1 1 0 0 0 11 14z"/></symbol></svg><!-- ICONS:END -->
 
-  <header class="topbar">
-    <div class="brand">
+  <!-- Left Vertical Navigation Panel -->
+  <aside class="sidebar">
+    <div class="side-brand">
       <!-- LOGO:BEGIN --><svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="12.329 12.329 181.851 39.342" role="img" aria-label="AdbCom"><defs><clipPath id="wl-vb"><path d="M0 0H64L32 32Z M0 64H64L32 32Z"/></clipPath><clipPath id="wl-hb"><path d="M0 0V64L32 32Z M64 0V64L32 32Z"/></clipPath><mask id="wl-ma" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><g clip-path="url(#wl-vb)"><rect x="12" y="22" width="40" height="20" rx="10" transform="rotate(-45 32 32)" fill="none" stroke="#000" stroke-width="10"/></g></mask><mask id="wl-mb" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><g clip-path="url(#wl-hb)"><rect x="12" y="22" width="40" height="20" rx="10" transform="rotate(45 32 32)" fill="none" stroke="#000" stroke-width="10"/></g></mask></defs><g fill="none" stroke="currentColor" stroke-width="5.2"><g mask="url(#wl-ma)"><rect x="12" y="22" width="40" height="20" rx="10" transform="rotate(45 32 32)"/></g><g mask="url(#wl-mb)"><rect x="12" y="22" width="40" height="20" rx="10" transform="rotate(-45 32 32)"/></g></g><path fill="currentColor" d="M64.328 43.5 70.637 20.5H77.504L83.812 43.5H79.738L78.358 38.243H69.782L68.402 43.5ZM70.702 34.629H77.438L74.35 22.964H73.791ZM93.177 43.96Q91.205 43.96 89.497 42.991Q87.788 42.021 86.77 40.149Q85.751 38.276 85.751 35.647V35.121Q85.751 32.493 86.77 30.62Q87.788 28.747 89.48 27.778Q91.172 26.809 93.177 26.809Q94.688 26.809 95.74 27.17Q96.791 27.531 97.432 28.09Q98.072 28.649 98.434 29.306H98.992V20.5H102.738V43.5H99.058V41.364H98.5Q97.908 42.35 96.692 43.155Q95.477 43.96 93.177 43.96ZM94.294 40.674Q96.331 40.674 97.678 39.344Q99.025 38.013 99.025 35.549V35.22Q99.025 32.723 97.695 31.409Q96.364 30.094 94.294 30.094Q92.257 30.094 90.893 31.409Q89.53 32.723 89.53 35.22V35.549Q89.53 38.013 90.893 39.344Q92.257 40.674 94.294 40.674ZM116.801 43.96Q114.501 43.96 113.269 43.155Q112.037 42.35 111.478 41.364H110.92V43.5H107.207V20.5H110.985V29.306H111.544Q111.905 28.649 112.546 28.09Q113.187 27.531 114.222 27.17Q115.257 26.809 116.801 26.809Q118.805 26.809 120.481 27.778Q122.157 28.747 123.175 30.62Q124.194 32.493 124.194 35.121V35.647Q124.194 38.276 123.175 40.149Q122.157 42.021 120.465 42.991Q118.772 43.96 116.801 43.96ZM115.684 40.674Q117.721 40.674 119.068 39.344Q120.415 38.013 120.415 35.549V35.22Q120.415 32.723 119.085 31.409Q117.754 30.094 115.684 30.094Q113.647 30.094 112.283 31.409Q110.92 32.723 110.92 35.22V35.549Q110.92 38.013 112.283 39.344Q113.647 40.674 115.684 40.674ZM136.384 43.96Q132.178 43.96 129.681 41.578Q127.184 39.196 127.184 34.727V29.273Q127.184 24.804 129.681 22.422Q132.178 20.04 136.384 20.04Q140.59 20.04 142.873 22.34Q145.157 24.64 145.157 28.649V28.846H141.28V28.55Q141.28 26.381 140.08 24.985Q138.881 23.589 136.384 23.589Q133.952 23.589 132.556 25.084Q131.16 26.579 131.16 29.207V34.793Q131.16 37.389 132.556 38.9Q133.952 40.411 136.384 40.411Q138.881 40.411 140.08 39.015Q141.28 37.619 141.28 35.45V34.891H145.157V35.351Q145.157 39.36 142.873 41.66Q140.59 43.96 136.384 43.96ZM156.361 43.96Q153.93 43.96 152.007 42.958Q150.085 41.956 148.985 40.099Q147.884 38.243 147.884 35.647V35.121Q147.884 32.526 148.985 30.653Q150.085 28.78 152.007 27.794Q153.93 26.809 156.361 26.809Q158.792 26.809 160.698 27.794Q162.604 28.78 163.705 30.653Q164.805 32.526 164.805 35.121V35.647Q164.805 38.243 163.705 40.099Q162.604 41.956 160.698 42.958Q158.792 43.96 156.361 43.96ZM156.361 40.609Q158.431 40.609 159.745 39.278Q161.06 37.947 161.06 35.549V35.22Q161.06 32.821 159.745 31.491Q158.431 30.16 156.361 30.16Q154.291 30.16 152.977 31.491Q151.662 32.821 151.662 35.22V35.549Q151.662 37.947 152.977 39.278Q154.291 40.609 156.361 40.609ZM168.485 43.5V27.269H172.198V29.076H172.757Q173.184 28.254 174.186 27.614Q175.188 26.973 176.864 26.973Q178.638 26.973 179.722 27.696Q180.807 28.419 181.365 29.536H181.891Q182.45 28.419 183.501 27.696Q184.552 26.973 186.491 26.973Q188.002 26.973 189.235 27.63Q190.467 28.287 191.206 29.569Q191.945 30.85 191.945 32.756V43.5H188.167V33.019Q188.167 31.606 187.411 30.866Q186.655 30.127 185.308 30.127Q183.83 30.127 182.959 31.096Q182.088 32.066 182.088 33.873V43.5H178.342V33.019Q178.342 31.606 177.587 30.866Q176.831 30.127 175.484 30.127Q173.972 30.127 173.118 31.096Q172.264 32.066 172.264 33.873V43.5Z"/></svg><!-- LOGO:END -->
     </div>
 
-    <nav id="topNav" class="top-nav" role="tablist" aria-label="Primary navigation">
+    <nav id="sideNav" class="side-nav" role="tablist" aria-label="Primary navigation">
       <button class="on" data-tab="hub"><svg class="i"><use href="#i-network"/></svg>Hub</button>
       <button data-tab="apps"><svg class="i"><use href="#i-layout-grid"/></svg>Apps</button>
       <button data-tab="bench"><svg class="i"><use href="#i-gauge"/></svg>Bench</button>
@@ -452,11 +480,17 @@
       <button data-tab="logs"><svg class="i"><use href="#i-scroll-text"/></svg>Logs</button>
     </nav>
 
-    <div class="topbar-right">
-      <span id="wsStatus" class="conn"><span class="dot"></span><span id="wsStatusText">Connecting</span></span>
+    <div class="side-spacer"></div>
+
+    <div class="side-foot">
+      <div id="wsStatus" class="conn"><span class="dot"></span><span id="wsStatusText">Connecting</span></div>
+      <div class="side-links">
+        <div class="side-link-row"><span>ADB</span><span id="footAdb">--</span></div>
+        <div class="side-link-row"><span>LAN</span><span id="footLan">--</span></div>
+      </div>
       <button id="themeBtn" class="theme-btn" title="Toggle theme across all devices"></button>
     </div>
-  </header>
+  </aside>
 
   <main class="viewport">
     <!-- ==================== 1. HUB ==================== -->
@@ -466,19 +500,12 @@
           <div class="card-head">
             <div>
               <div class="card-title">Live topology</div>
-              <div class="card-desc">Click any phone node (or All *) to send messages, call RPC, or subscribe.</div>
+              <div class="card-desc">Click any peer node (or All *) to send messages, call RPC, or subscribe.</div>
             </div>
             <button id="topoAllBtn" class="chip mono" data-peer="*"><svg class="i"><use href="#i-radio"/></svg>All (*) &middot; <span id="topoPeerCount">0</span></button>
           </div>
           <div class="topo-stage">
-            <svg id="topoSvg" class="topo-svg" viewBox="0 0 680 420" preserveAspectRatio="xMidYMid meet"></svg>
-          </div>
-          <div class="topo-foot">
-            <div class="topo-links-meta">
-              <span>ADB <span id="footAdb">--</span></span>
-              <span>LAN <span id="footLan">--</span></span>
-            </div>
-            <span class="muted">Active pulse animates on every routed frame</span>
+            <svg id="topoSvg" class="topo-svg" viewBox="0 0 680 440" preserveAspectRatio="xMidYMid meet"></svg>
           </div>
         </div>
 
@@ -498,7 +525,6 @@
             <button data-action="subscribe">Subscribe</button>
           </div>
 
-          <!-- Action: Request -->
           <div id="hubPanelRequest" class="field" style="gap:12px">
             <div class="field">
               <div class="field-label"><span>Channel</span></div>
@@ -514,10 +540,9 @@
               <textarea id="hubReqPayload" rows="2">hello from PC Hub!</textarea>
             </div>
             <button id="hubReqBtn" class="btn btn-primary"><svg class="i"><use href="#i-arrow-left-right"/></svg><span id="hubReqBtnLbl">Send Request</span></button>
-            <div id="hubReqHint" class="card-desc" hidden>RPC requires a single phone target. Click a phone node in the topology.</div>
+            <div id="hubReqHint" class="card-desc" hidden>RPC requires a single phone target. Click a peer node in the topology.</div>
           </div>
 
-          <!-- Action: Send -->
           <div id="hubPanelSend" class="field" style="gap:12px" hidden>
             <div class="field">
               <div class="field-label"><span>Channel</span></div>
@@ -535,7 +560,6 @@
             <button id="hubSendBtn" class="btn btn-primary"><svg class="i"><use href="#i-send"/></svg><span id="hubSendBtnLbl">Send Message</span></button>
           </div>
 
-          <!-- Action: Subscribe -->
           <div id="hubPanelSubscribe" class="field" style="gap:12px" hidden>
             <div class="field">
               <div class="field-label"><span>Channel to listen</span></div>
@@ -566,7 +590,7 @@
     <section id="view-apps" class="view" hidden>
       <div id="appsHome" class="apps-home">
         <div>
-          <div class="apps-title">Apps</div>
+          <div class="page-title">Apps</div>
           <div class="card-desc">Open a demo below &mdash; all connected phones jump to the same screen automatically.</div>
         </div>
         <div class="apps-grid">
@@ -596,7 +620,6 @@
         </div>
       </div>
 
-      <!-- Apps: File Drop -->
       <div id="appsFileDrop" class="fd-wrap" hidden>
         <div class="fd-head">
           <button id="fdBackBtn" class="btn btn-sm">&larr; Apps</button>
@@ -626,7 +649,6 @@
         </div>
       </div>
 
-      <!-- Apps: Video Stream -->
       <div id="appsVideoStream" class="fd-wrap" hidden>
         <div class="fd-head">
           <button id="vsBackBtn" class="btn btn-sm">&larr; Apps</button>
@@ -665,7 +687,7 @@
       </div>
     </section>
 
-    <!-- ==================== 3. BENCH (Mutually Exclusive) ==================== -->
+    <!-- ==================== 3. BENCH (Mutually Exclusive + Live Receiver) ==================== -->
     <section id="view-bench" class="view" hidden>
       <div class="bench-wrap">
         <div id="benchModeSeg" class="seg" style="max-width:440px; margin:0 auto">
@@ -673,103 +695,121 @@
           <button data-bmode="events">Live Events</button>
         </div>
 
-        <!-- Mode A: Throughput Test -->
+        <!-- Mode A: Throughput Test (auto-switches to Live Receiver when a phone benchmarks PC) -->
         <div id="benchThroughputCard" class="card" style="display:grid; gap:16px">
-          <div class="card-head" style="margin-bottom:0">
-            <div>
-              <div class="card-title">Throughput test</div>
-              <div class="card-desc">CRC32-verified binary transfer speed. Use Continuous mode for infinite live speed tracking.</div>
+          <!-- Live Inbound Throughput Receiver View -->
+          <div id="benchInboundView" style="display:grid; gap:16px" hidden>
+            <div class="rx-banner">
+              <span class="dot" style="background:var(--accent)"></span>
+              <span id="benchRxBannerText">RECEIVING FROM PHONE</span>
+              <span class="tag ok" style="margin-left:auto">CRC32 OK</span>
             </div>
-            <span id="benchCrcTag" class="tag">IDLE</span>
+            <div class="bench-hero">
+              <div><span id="benchRxSpeed" class="display-num">0.0</span><span class="display-unit">MB/s</span></div>
+              <div class="stats-row">
+                <div><div class="stat-k">Average</div><div id="benchRxAvg" class="stat-v">0.0 MB/s</div></div>
+                <div><div class="stat-k">Received</div><div id="benchRxTotal" class="stat-v">0 B</div></div>
+                <div><div class="stat-k">Packets</div><div id="benchRxPackets" class="stat-v">0</div></div>
+              </div>
+              <svg id="benchRxSparkSvg" class="spark-svg" viewBox="0 0 760 110" preserveAspectRatio="none"></svg>
+            </div>
+            <div class="card-desc">Live inbound throughput benchmark in progress. Restores automatically when sender stops.</div>
           </div>
 
-          <div class="field">
-            <div class="field-label"><span>Target device</span></div>
-            <div id="benchTargetChips" class="chips"></div>
-          </div>
+          <!-- Normal / Outbound Throughput Sender View -->
+          <div id="benchOutboundView" style="display:grid; gap:16px">
+            <div class="card-head" style="margin-bottom:0">
+              <div>
+                <div class="card-title">Throughput test</div>
+                <div class="card-desc">CRC32-verified binary transfer speed. Use Continuous mode for infinite live speed tracking.</div>
+              </div>
+              <span id="benchCrcTag" class="tag">IDLE</span>
+            </div>
 
-          <div style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap:12px">
             <div class="field">
-              <div class="field-label"><span>Packet size</span></div>
-              <div id="benchSizeSeg" class="seg mono">
-                <button data-kb="256">256K</button>
-                <button class="on" data-kb="1024">1M</button>
-                <button data-kb="4096">4M</button>
+              <div class="field-label"><span>Target device</span></div>
+              <div id="benchTargetChips" class="chips"></div>
+            </div>
+
+            <div style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap:12px">
+              <div class="field">
+                <div class="field-label"><span>Packet size</span></div>
+                <div id="benchSizeSeg" class="seg mono">
+                  <button data-kb="256">256K</button>
+                  <button class="on" data-kb="1024">1M</button>
+                  <button data-kb="4096">4M</button>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-label"><span>Mode</span></div>
+                <div id="benchRunSeg" class="seg">
+                  <button data-run="single">Single</button>
+                  <button class="on" data-run="continuous">&infin; Continuous</button>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-label"><span>Direction</span></div>
+                <div id="benchDirSeg" class="seg">
+                  <button class="on" data-dir="upload">Upload</button>
+                  <button data-dir="roundtrip">Round-trip</button>
+                </div>
               </div>
             </div>
-            <div class="field">
-              <div class="field-label"><span>Mode</span></div>
-              <div id="benchRunSeg" class="seg">
-                <button data-run="single">Single</button>
-                <button class="on" data-run="continuous">&infin; Continuous</button>
-              </div>
-            </div>
-            <div class="field">
-              <div class="field-label"><span>Direction</span></div>
-              <div id="benchDirSeg" class="seg">
-                <button class="on" data-dir="upload">Upload</button>
-                <button data-dir="roundtrip">Round-trip</button>
-              </div>
-            </div>
-          </div>
 
-          <div class="bench-hero">
-            <div>
-              <span id="benchCurSpeed" class="display-num">0.0</span><span class="display-unit">MB/s</span>
+            <div class="bench-hero">
+              <div><span id="benchCurSpeed" class="display-num">0.0</span><span class="display-unit">MB/s</span></div>
+              <div class="stats-row">
+                <div><div class="stat-k">Average</div><div id="benchAvgSpeed" class="stat-v">0.0 MB/s</div></div>
+                <div><div class="stat-k">Total sent</div><div id="benchTotalBytes" class="stat-v">0 B</div></div>
+                <div><div class="stat-k">Last RTT</div><div id="benchLastRtt" class="stat-v">--</div></div>
+              </div>
+              <svg id="benchSparkSvg" class="spark-svg" viewBox="0 0 760 110" preserveAspectRatio="none"></svg>
             </div>
-            <div class="stats-row">
-              <div><div class="stat-k">Average</div><div id="benchAvgSpeed" class="stat-v">0.0 MB/s</div></div>
-              <div><div class="stat-k">Total sent</div><div id="benchTotalBytes" class="stat-v">0 B</div></div>
-              <div><div class="stat-k">Last RTT</div><div id="benchLastRtt" class="stat-v">--</div></div>
-            </div>
-            <svg id="benchSparkSvg" class="spark-svg" viewBox="0 0 760 110" preserveAspectRatio="none"></svg>
-          </div>
 
-          <button id="benchActionBtn" class="btn btn-primary"><svg class="i"><use href="#i-zap"/></svg><span id="benchActionLbl">Start Continuous Test (1 MB)</span></button>
+            <button id="benchActionBtn" class="btn btn-primary"><svg class="i"><use href="#i-zap"/></svg><span>Start Continuous Test (1 MB)</span></button>
+          </div>
         </div>
 
-        <!-- Mode B: Live Events -->
+        <!-- Mode B: Live Events (auto-switches to Live Receiver when a phone streams to PC) -->
         <div id="benchEventsCard" class="card" style="display:grid; gap:16px" hidden>
           <div class="card-head" style="margin-bottom:0">
             <div>
-              <div class="card-title">Live events</div>
-              <div class="card-desc">Visual sender-to-receiver event stream on channel <code>live_events</code>. Mutually exclusive with Throughput.</div>
+              <div id="evCardTitle" class="card-title">Live events</div>
+              <div id="evCardDesc" class="card-desc">Visual sender-to-receiver event stream on channel <code>live_events</code>. Mutually exclusive with Throughput.</div>
             </div>
             <span id="evStatusTag" class="tag">IDLE</span>
           </div>
 
           <div class="flow-banner">
             <div class="flow-box">
-              <div class="flow-role">Sender (This PC)</div>
-              <div class="flow-name">PC Hub</div>
+              <div id="evSenderRole" class="flow-role">Sender (This PC)</div>
+              <div id="evSenderName" class="flow-name">PC Hub</div>
             </div>
             <div class="flow-mid">
               <span id="evFlowRateTag" class="tag accent">20 msg/s</span>
               <svg class="i"><use href="#i-arrow-right"/></svg>
             </div>
             <div class="flow-box rx">
-              <div class="flow-role">Receiver</div>
+              <div id="evReceiverRole" class="flow-role">Receiver</div>
               <div id="evFlowReceiver" class="flow-name">All peers</div>
             </div>
           </div>
 
-          <div class="field">
-            <div class="field-label"><span>Send to</span></div>
-            <div id="evTargetChips" class="chips"></div>
-          </div>
-
-          <div class="field">
-            <div class="field-label"><span>Rate</span><span id="evRateLabel" class="muted">20 msg/s</span></div>
-            <div class="range-row">
-              <input id="evRateRange" type="range" min="1" max="60" value="20" />
+          <div id="evSenderControls" style="display:grid; gap:14px">
+            <div class="field">
+              <div class="field-label"><span>Send to</span></div>
+              <div id="evTargetChips" class="chips"></div>
             </div>
+            <div class="field">
+              <div class="field-label"><span>Rate</span><span id="evRateLabel" class="muted">20 msg/s</span></div>
+              <div class="range-row"><input id="evRateRange" type="range" min="1" max="60" value="20" /></div>
+            </div>
+            <button id="evActionBtn" class="btn btn-primary"><svg class="i"><use href="#i-play"/></svg><span>Start Live Event Stream</span></button>
           </div>
-
-          <button id="evActionBtn" class="btn btn-primary"><svg class="i"><use href="#i-play"/></svg><span id="evActionLbl">Start Live Event Stream</span></button>
 
           <div class="stats-row" style="padding:12px 14px; background:var(--bg); border:1px solid var(--border-subtle); border-radius:10px">
-            <div><div class="stat-k">Sent (PC &rarr; Phone)</div><div id="evSentCount" class="stat-v">0</div></div>
-            <div><div class="stat-k">Received (Phone &rarr; PC)</div><div id="evRxCount" class="stat-v">0</div></div>
+            <div><div class="stat-k">Sent</div><div id="evSentCount" class="stat-v">0</div></div>
+            <div><div class="stat-k">Received</div><div id="evRxCount" class="stat-v">0</div></div>
             <div><div class="stat-k">Rx Rate</div><div id="evRxRate" class="stat-v">0 /s</div></div>
             <div style="margin-left:auto"><button id="evClearBtn" class="btn btn-ghost btn-sm">Clear</button></div>
           </div>
@@ -781,13 +821,13 @@
       </div>
     </section>
 
-    <!-- ==================== 4. API REFERENCE (Read-Only) ==================== -->
+    <!-- ==================== 4. API REFERENCE (Expanded + Highlighted) ==================== -->
     <section id="view-api" class="view" hidden>
       <div class="api-wrap">
         <div class="api-head">
           <div>
-            <div class="apps-title">SDK API Reference</div>
-            <div class="card-desc">Unified channel-based API across Android, TypeScript, Python, and Rust. Read-only reference.</div>
+            <div class="page-title">SDK API Reference</div>
+            <div class="card-desc">Consistent channel-based API across Android, TypeScript, Python, and Rust.</div>
           </div>
           <div id="apiLangSeg" class="seg mono" style="width:340px">
             <button class="on" data-lang="kotlin">Kotlin</button>
@@ -796,7 +836,7 @@
             <button data-lang="rust">Rust</button>
           </div>
         </div>
-        <div id="apiList" style="display:grid; gap:10px"></div>
+        <div id="apiList" style="display:grid; gap:14px"></div>
       </div>
     </section>
 
@@ -822,7 +862,7 @@
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th style="width:100px">Time</th><th style="width:90px">Kind</th><th style="width:130px">Channel</th><th style="width:180px">Peer</th><th>Summary</th></tr></thead>
+              <thead><tr><th style="width:100px">Time</th><th style="width:90px">Kind</th><th style="width:130px">Channel</th><th style="width:150px">Peer</th><th>Summary</th></tr></thead>
               <tbody id="logsBody"><tr class="empty-row"><td colspan="5">No traffic yet</td></tr></tbody>
             </table>
           </div>
@@ -893,7 +933,7 @@
       el.textContent = msg;
       el.classList.add('show');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2000);
     }
 
     // ---------- Global State ----------
@@ -904,10 +944,11 @@
       tab: 'hub',
       theme: localStorage.getItem('adbcom_theme') || 'dark',
       peers: [],
-      health: null,
+      aliases: {},
       calls: new Map(),
       hub: {
         target: '*',
+        userPickedAll: false,
         action: 'request',
         reqCh: 'echo',
         sendCh: 'chat',
@@ -930,11 +971,11 @@
         vsCleanup: null,
       },
       bench: {
-        mode: 'throughput', // 'throughput' | 'events' (strictly mutually exclusive)
+        mode: 'throughput',
         target: '',
         kb: 1024,
-        runMode: 'continuous', // 'single' | 'continuous'
-        dir: 'upload', // 'upload' | 'roundtrip'
+        runMode: 'continuous',
+        dir: 'upload',
         running: false,
         stopFlag: false,
         samples: [],
@@ -943,41 +984,49 @@
         totalBytes: 0,
         lastRtt: 0,
         crcOk: null,
+        // Live inbound Throughput receiver (when a phone tests PC)
+        inbound: {
+          active: false,
+          from: '',
+          startMs: 0,
+          lastMs: 0,
+          curMbps: 0,
+          avgMbps: 0,
+          totalBytes: 0,
+          packets: 0,
+          samples: [],
+          watchdog: null,
+        },
+        // Live Events
         evTarget: '*',
         evRate: 20,
         evRunning: false,
         evTimer: null,
         evSeq: 0,
         evSent: 0,
+        evRxActive: false,
+        evRxFrom: '',
+        evRxWatchdog: null,
         evRx: 0,
         evRxWinStart: performance.now(),
         evRxWinCnt: 0,
         evRxHz: 0,
         evFeed: [],
       },
-      api: {
-        lang: 'kotlin',
-        openIdx: 1,
-      },
-      logs: {
-        filter: 'ALL',
-        items: [],
-      },
+      api: { lang: 'kotlin' },
+      logs: { filter: 'ALL', items: [] },
     };
 
     const peerById = (id) => state.peers.find((p) => p.peer_id === id);
-    const peerLabel = (p) => {
+    const peerName = (p) => {
       if (!p) return 'Unknown';
-      const m = (p.model || '').trim();
-      const app = (p.app_name || '').replace(/^AdbCom\s+/i, '').trim();
-      return m ? `${m} (${app || p.package_name})` : (p.app_name || p.peer_id);
+      return (state.aliases[p.peer_id] || p.app_name || p.model || p.peer_id).trim();
     };
     const peerShort = (id) => {
       if (id === 'pc') return 'PC Hub';
       if (id === '*') return `All (${state.peers.length})`;
       const p = peerById(id);
-      if (!p) return String(id).slice(0, 18);
-      return (p.model || p.app_name || p.peer_id).trim();
+      return p ? peerName(p) : (state.aliases[id] || String(id).slice(0, 16));
     };
     const transportName = (t) => (t === 'adb' ? 'USB' : t === 'lan' ? 'LAN' : String(t || '').toUpperCase());
 
@@ -996,30 +1045,44 @@
           return;
         }
         const callId = `c${callSeq++}`;
-        const encoding = opts.encoding || 'utf8';
-        const timeoutMs = opts.timeoutMs || 10000;
         state.calls.set(callId, { resolve, reject, startedAt: performance.now() });
         state.ws.send(JSON.stringify({
           action: 'request',
           call_id: callId,
           dst,
           ch,
-          payload_encoding: encoding,
+          payload_encoding: opts.encoding || 'utf8',
           payload,
-          timeout_ms: timeoutMs,
+          timeout_ms: opts.timeoutMs || 10000,
         }));
       });
     }
 
-    // ---------- Theme Sync (Cross-Device) ----------
+    // ---------- Full Silent Sync (Tab, Scene, Bench Mode, API Lang, Theme) ----------
+    function broadcastNavSync() {
+      wsSend({
+        action: 'send',
+        dst: '*',
+        ch: 'scene_sync',
+        payload_encoding: 'utf8',
+        payload: JSON.stringify({
+          tab: state.tab,
+          scene: state.tab === 'apps' ? state.apps.scene : 'home',
+          bench_mode: state.bench.mode,
+          api_lang: state.api.lang,
+        }),
+      });
+    }
+
     function applyTheme(theme, broadcast = false) {
       const t = theme === 'light' ? 'light' : 'dark';
       state.theme = t;
       document.documentElement.dataset.theme = t;
       localStorage.setItem('adbcom_theme', t);
-      $('themeBtn').innerHTML = `${icon(t === 'dark' ? 'sun' : 'moon', 15)}<span>${t === 'dark' ? 'Light' : 'Dark'}</span>`;
+      $('themeBtn').innerHTML = `${icon(t === 'dark' ? 'sun' : 'moon', 15)}<span>${t === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>`;
       renderTopology();
-      renderBenchSparkline();
+      renderSparkline('benchSparkSvg', state.bench.samples);
+      renderSparkline('benchRxSparkSvg', state.bench.inbound.samples);
       if (broadcast) {
         wsSend({
           action: 'send',
@@ -1031,8 +1094,7 @@
       }
     }
 
-    // ---------- Navigation (Unified 5-Tab Topbar) ----------
-    function setTab(tab) {
+    function setTab(tab, broadcast = true) {
       const leavingVideo = state.tab === 'apps' && tab !== 'apps' && state.apps.scene === 'video_stream';
       if (leavingVideo) {
         stopVideoStreamSession();
@@ -1040,18 +1102,16 @@
         $('appsHome').hidden = false;
         $('appsFileDrop').hidden = true;
         $('appsVideoStream').hidden = true;
-        wsSend({ action: 'send', dst: '*', ch: 'scene_sync', payload_encoding: 'utf8', payload: JSON.stringify({ scene: 'home' }) });
       }
       state.tab = tab;
-      document.querySelectorAll('#topNav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-      ['hub', 'apps', 'bench', 'api', 'logs'].forEach((id) => {
-        $(`view-${id}`).hidden = id !== tab;
-      });
-      if (tab === 'hub') renderTopology();
+      document.querySelectorAll('#sideNav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+      ['hub', 'apps', 'bench', 'api', 'logs'].forEach((id) => { $(`view-${id}`).hidden = id !== tab; });
+      if (tab === 'hub') { renderTopology(); renderHubPanel(); }
       if (tab === 'apps') { renderFileDrop(); renderVideoStream(); }
       if (tab === 'bench') renderBenchUi();
       if (tab === 'api') renderApiDocs();
       if (tab === 'logs') renderLogs();
+      if (broadcast) broadcastNavSync();
     }
 
     // ---------- Logs ----------
@@ -1073,7 +1133,7 @@
       }).join('');
     }
 
-    // ---------- 1. Hub: Live Interactive Topology + Action Panel ----------
+    // ---------- 1. Hub: Live Interactive Topology ----------
     function ensureHubTarget() {
       if (state.hub.target !== '*' && !peerById(state.hub.target)) {
         state.hub.target = state.peers[0] ? state.peers[0].peer_id : '*';
@@ -1085,9 +1145,7 @@
     function selectHubTarget(id, explicitAll = false) {
       state.hub.userPickedAll = explicitAll && id === '*';
       state.hub.target = id;
-      if (id === '*' && state.hub.action === 'request') {
-        setHubAction('send');
-      }
+      if (id === '*' && state.hub.action === 'request') setHubAction('send');
       renderTopology();
       renderHubPanel();
     }
@@ -1120,8 +1178,8 @@
         $('hubTargetSub').textContent = 'Broadcast target (*)';
       } else if (p) {
         $('hubTargetDot').style.background = 'var(--success)';
-        $('hubTargetName').textContent = peerLabel(p);
-        $('hubTargetSub').textContent = `${p.peer_id} ${DOT} ${transportName(p.active_transport)}`;
+        $('hubTargetName').textContent = peerName(p);
+        $('hubTargetSub').textContent = `${p.model || 'Android'} ${DOT} ${transportName(p.active_transport)}`;
       }
 
       const targetLbl = isAll ? `All (${state.peers.length})` : peerShort(t);
@@ -1163,9 +1221,7 @@
     function addTopoPulse(peerId, inbound = false) {
       const targets = peerId === '*' ? state.peers.map((p) => p.peer_id) : [peerId];
       const now = performance.now();
-      for (const pid of targets) {
-        state.hub.pulses.push({ pid, inbound, t0: now, dur: 650 });
-      }
+      for (const pid of targets) state.hub.pulses.push({ pid, inbound, t0: now, dur: 650 });
       if (!state.hub.rafId) animateTopoPulses();
     }
 
@@ -1173,66 +1229,54 @@
       const now = performance.now();
       state.hub.pulses = state.hub.pulses.filter((p) => now - p.t0 < p.dur);
       renderTopology();
-      if (state.hub.pulses.length && state.tab === 'hub') {
-        state.hub.rafId = requestAnimationFrame(animateTopoPulses);
-      } else {
-        state.hub.rafId = 0;
-      }
+      if (state.hub.pulses.length && state.tab === 'hub') state.hub.rafId = requestAnimationFrame(animateTopoPulses);
+      else state.hub.rafId = 0;
     }
 
     function renderTopology() {
       const svg = $('topoSvg');
       if (!svg) return;
       const peers = state.peers;
-      const hubX = 128, hubY = 210;
-      const peerX = 480;
-      const span = Math.min(300, Math.max(120, peers.length * 104));
+      const hubX = 128, hubY = 220, peerX = 480;
+      const span = Math.min(310, Math.max(120, peers.length * 108));
       const startY = hubY - (peers.length > 1 ? span / 2 : 0);
       const stepY = peers.length > 1 ? span / (peers.length - 1) : 0;
 
-      // Subtle dot grid
       let dots = '<g opacity="0.22" fill="var(--text-3)">';
       for (let gx = 36; gx < 660; gx += 40) {
-        for (let gy = 30; gy < 400; gy += 40) {
-          dots += `<circle cx="${gx}" cy="${gy}" r="1.1"/>`;
-        }
+        for (let gy = 30; gy < 420; gy += 40) dots += `<circle cx="${gx}" cy="${gy}" r="1.1"/>`;
       }
       dots += '</g>';
 
-      let linksSvg = '';
-      let nodesSvg = '';
+      let linksSvg = '', nodesSvg = '';
       const peerPos = new Map();
 
       peers.forEach((p, idx) => {
         const py = peers.length === 1 ? hubY : startY + idx * stepY;
         peerPos.set(p.peer_id, { x: peerX, y: py });
         const selected = state.hub.target === p.peer_id || state.hub.target === '*';
-        const sx = hubX + 68, sy = hubY;
-        const ex = peerX - 96, ey = py;
+        const sx = hubX + 68, sy = hubY, ex = peerX - 96, ey = py;
         const cx1 = sx + (ex - sx) * 0.45, cx2 = ex - (ex - sx) * 0.45;
-        const pathD = `M ${sx} ${sy} C ${cx1} ${sy}, ${cx2} ${ey}, ${ex} ${ey}`;
-        const stroke = selected ? 'var(--accent)' : 'var(--border-strong)';
-        linksSvg += `<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${selected ? 2.2 : 1.5}" stroke-opacity="${selected ? 0.85 : 0.7}"/>`;
+        linksSvg += `<path d="M ${sx} ${sy} C ${cx1} ${sy}, ${cx2} ${ey}, ${ex} ${ey}" fill="none" stroke="${selected ? 'var(--accent)' : 'var(--border-strong)'}" stroke-width="${selected ? 2.2 : 1.5}" stroke-opacity="${selected ? 0.85 : 0.7}"/>`;
         const mx = (sx + ex) / 2, my = (sy + ey) / 2;
         const tr = transportName(p.active_transport);
         linksSvg += `<rect x="${mx - 24}" y="${my - 10}" width="48" height="20" rx="10" fill="var(--surface-2)" stroke="${selected ? 'var(--accent)' : 'var(--border)'}" stroke-opacity="${selected ? 0.5 : 1}"/>`;
         linksSvg += `<text x="${mx}" y="${my + 3.5}" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="${selected ? 'var(--accent-text)' : 'var(--text-2)'}">${esc(tr)}</text>`;
 
-        // Peer node card
+        // Display friendly English name as primary title, device model as secondary subtitle
         const isPicked = state.hub.target === p.peer_id;
-        const title = (p.model || p.app_name || p.peer_id).slice(0, 18);
-        const sub = (p.app_name || p.package_name || '').slice(0, 22);
+        const title = peerName(p).slice(0, 18);
+        const sub = (p.model || 'Android').slice(0, 22);
         nodesSvg += `<g class="topo-node" data-node-peer="${esc(p.peer_id)}" transform="translate(${peerX - 96}, ${py - 42})">
           ${isPicked ? `<rect x="-5" y="-5" width="202" height="94" rx="15" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-opacity="0.45"/>` : ''}
           <rect class="node-box" width="192" height="84" rx="12" fill="${isPicked ? 'var(--accent-subtle)' : 'var(--surface)'}" stroke="${isPicked ? 'var(--accent)' : 'var(--border)'}" stroke-width="${isPicked ? 1.8 : 1.2}"/>
           <circle cx="18" cy="20" r="4" fill="var(--success)"/>
           <text x="28" y="23.5" font-family="var(--font-mono)" font-size="9.5" fill="${isPicked ? 'var(--accent-text)' : 'var(--text-3)'}">${isPicked ? 'SELECTED' : 'ONLINE'}</text>
-          <text x="16" y="46" font-family="var(--font-sans)" font-size="13.5" font-weight="600" fill="var(--text-1)">${esc(title)}</text>
-          <text x="16" y="66" font-family="var(--font-mono)" font-size="10.5" fill="var(--text-2)">${esc(sub)}</text>
+          <text x="16" y="47" font-family="var(--font-sans)" font-size="14.5" font-weight="600" fill="var(--text-1)">${esc(title)}</text>
+          <text x="16" y="67" font-family="var(--font-mono)" font-size="10.5" fill="var(--text-2)">${esc(sub)}</text>
         </g>`;
       });
 
-      // Active animated pulses
       const now = performance.now();
       let pulseSvg = '';
       for (const pl of state.hub.pulses) {
@@ -1248,7 +1292,6 @@
         pulseSvg += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5" fill="${pl.inbound ? 'var(--success)' : 'var(--accent)'}"/>`;
       }
 
-      // PC Hub anchor node
       const hubNode = `<g transform="translate(${hubX - 68}, ${hubY - 46})">
         <rect width="136" height="92" rx="13" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.4"/>
         <circle cx="68" cy="30" r="15" fill="var(--surface-2)"/>
@@ -1259,27 +1302,25 @@
       </g>`;
 
       const emptyMsg = peers.length === 0
-        ? `<text x="430" y="214" text-anchor="middle" font-family="var(--font-sans)" font-size="13" fill="var(--text-3)">Waiting for Android devices over USB or LAN...</text>`
+        ? `<text x="430" y="224" text-anchor="middle" font-family="var(--font-sans)" font-size="13" fill="var(--text-3)">Waiting for Android devices over USB or LAN...</text>`
         : '';
 
       svg.innerHTML = dots + linksSvg + pulseSvg + hubNode + nodesSvg + emptyMsg;
     }
 
-    // ---------- 2. Apps: File Drop + True Live Video Stream ----------
+    // ---------- 2. Apps: File Drop + Live Video Stream ----------
     function openAppScene(scene, broadcast = true) {
       const prev = state.apps.scene;
       if (prev === 'video_stream' && scene !== 'video_stream') stopVideoStreamSession();
       else if (scene === 'video_stream' && prev !== 'video_stream') stopVideoStreamSession();
       state.apps.scene = scene;
-      if (state.tab !== 'apps') setTab('apps');
+      if (state.tab !== 'apps') setTab('apps', false);
       $('appsHome').hidden = scene !== 'home';
       $('appsFileDrop').hidden = scene !== 'file_drop';
       $('appsVideoStream').hidden = scene !== 'video_stream';
       if (scene === 'file_drop') renderFileDrop();
       if (scene === 'video_stream') renderVideoStream();
-      if (broadcast) {
-        wsSend({ action: 'send', dst: '*', ch: 'scene_sync', payload_encoding: 'utf8', payload: JSON.stringify({ scene }) });
-      }
+      if (broadcast) broadcastNavSync();
     }
 
     function effectiveMultiTargets(list) {
@@ -1291,12 +1332,8 @@
       if (id === '*') return ['*'];
       const cur = effectiveMultiTargets(list).filter((x) => x !== '*');
       const idx = cur.indexOf(id);
-      if (idx >= 0) {
-        if (cur.length > 1) cur.splice(idx, 1);
-        else return ['*'];
-      } else {
-        cur.push(id);
-      }
+      if (idx >= 0) { if (cur.length > 1) cur.splice(idx, 1); else return ['*']; }
+      else cur.push(id);
       return cur;
     }
 
@@ -1306,7 +1343,7 @@
       const allOn = picked.includes('*');
       let html = `<button class="chip ${allOn ? 'on' : ''}" data-fd-dst="*">All (${state.peers.length})</button>`;
       for (const p of state.peers) {
-        html += `<button class="chip ${!allOn && picked.includes(p.peer_id) ? 'on' : ''}" data-fd-dst="${esc(p.peer_id)}">${esc(peerLabel(p))}</button>`;
+        html += `<button class="chip ${!allOn && picked.includes(p.peer_id) ? 'on' : ''}" data-fd-dst="${esc(p.peer_id)}">${esc(peerName(p))}</button>`;
       }
       $('fdTargetChips').innerHTML = html;
       if (!state.apps.fdRecent.length) {
@@ -1339,8 +1376,7 @@
       try {
         for (const file of files) {
           const sid = streamSeq++;
-          const total = file.size;
-          const step = 64 * 1024;
+          const total = file.size, step = 64 * 1024;
           const chunks = Math.max(1, Math.ceil(total / step));
           const t0 = performance.now();
           $('fdActiveTitle').textContent = `Sending ${file.name} -> ${targetLabel}`;
@@ -1368,7 +1404,6 @@
           addTopoPulse(allOn ? '*' : picked[0], false);
           renderFileDrop();
         }
-        toast(`Sent ${files.length} file${files.length > 1 ? 's' : ''}`);
       } finally {
         state.apps.fdBusy = false;
         $('fdActiveWrap').hidden = true;
@@ -1381,35 +1416,26 @@
       const allOn = picked.includes('*');
       let html = `<button class="chip ${allOn ? 'on' : ''}" data-vs-dst="*">All (${state.peers.length})</button>`;
       for (const p of state.peers) {
-        html += `<button class="chip ${!allOn && picked.includes(p.peer_id) ? 'on' : ''}" data-vs-dst="${esc(p.peer_id)}">${esc(peerLabel(p))}</button>`;
+        html += `<button class="chip ${!allOn && picked.includes(p.peer_id) ? 'on' : ''}" data-vs-dst="${esc(p.peer_id)}">${esc(peerName(p))}</button>`;
       }
       $('vsTargetChips').innerHTML = html;
     }
 
     function stopVideoStreamSession() {
       if (typeof state.apps.vsCleanup === 'function') {
-        const fn = state.apps.vsCleanup;
-        state.apps.vsCleanup = null;
+        const fn = state.apps.vsCleanup; state.apps.vsCleanup = null;
         try { fn(); } catch (_) {}
       }
       if (state.apps.vsActiveSid != null) {
-        const sid = state.apps.vsActiveSid;
-        state.apps.vsActiveSid = null;
+        const sid = state.apps.vsActiveSid; state.apps.vsActiveSid = null;
         wsSend({ action: 'stream_close', stream_id: sid, ok: true });
       }
       state.apps.vsInbound.clear();
-      if (state.apps.vsPreviewUrl) {
-        URL.revokeObjectURL(state.apps.vsPreviewUrl);
-        state.apps.vsPreviewUrl = null;
-      }
+      if (state.apps.vsPreviewUrl) { URL.revokeObjectURL(state.apps.vsPreviewUrl); state.apps.vsPreviewUrl = null; }
       const vid = $('vsVideoEl');
       if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); vid.hidden = true; }
       const cvs = $('vsCanvasEl');
-      if (cvs) {
-        const ctx = cvs.getContext('2d');
-        if (ctx) ctx.clearRect(0, 0, cvs.width, cvs.height);
-        cvs.hidden = true;
-      }
+      if (cvs) { const ctx = cvs.getContext('2d'); if (ctx) ctx.clearRect(0, 0, cvs.width, cvs.height); cvs.hidden = true; }
       $('vsEmpty').hidden = false;
       $('vsActiveWrap').hidden = true;
     }
@@ -1537,8 +1563,7 @@
       rec.decoding = true;
       try {
         while (rec.pendingFrame && state.apps.vsInbound.has(rec.sid)) {
-          const frame = rec.pendingFrame;
-          rec.pendingFrame = null;
+          const frame = rec.pendingFrame; rec.pendingFrame = null;
           const bmp = await createImageBitmap(new Blob([frame.jpeg], { type: 'image/jpeg' }));
           if (!state.apps.vsInbound.has(rec.sid)) { bmp.close(); break; }
           const cvs = $('vsCanvasEl');
@@ -1548,7 +1573,6 @@
           cvs.getContext('2d').drawImage(bmp, 0, 0);
           cvs.hidden = false;
           cvs.dataset.frames = String(rec.totalFrames);
-          cvs.dataset.posMs = String(frame.posMs);
           bmp.close();
           const now = performance.now();
           const dt = (now - rec.winT0) / 1000;
@@ -1562,13 +1586,91 @@
       } catch (_) {} finally { rec.decoding = false; }
     }
 
-    // ---------- 3. Bench (Mutually Exclusive Throughput vs Live Events) ----------
-    function setBenchMode(mode) {
+    // ---------- 3. Bench (Mutually Exclusive + Live Receiver + Auto-Restore) ----------
+    function postBenchSync(kind, st, dst) {
+      wsSend({ action: 'send', dst, ch: 'bench_sync', payload_encoding: 'utf8', payload: JSON.stringify({ kind, state: st, from: 'PC Hub' }) });
+    }
+
+    function setBenchMode(mode, broadcast = true) {
       if (mode === state.bench.mode) return;
       if (mode === 'throughput') stopLiveEvents();
       else stopThroughputBench();
       state.bench.mode = mode;
       renderBenchUi();
+      if (broadcast) broadcastNavSync();
+    }
+
+    function clearInboundBench() {
+      const ib = state.bench.inbound;
+      if (ib.watchdog) { clearTimeout(ib.watchdog); ib.watchdog = null; }
+      ib.active = false;
+      ib.from = '';
+      ib.startMs = 0;
+      ib.lastMs = 0;
+      ib.curMbps = 0;
+      ib.avgMbps = 0;
+      ib.totalBytes = 0;
+      ib.packets = 0;
+      ib.samples = [];
+      if (state.tab === 'bench') renderBenchUi();
+    }
+
+    function recordInboundBenchPacket(srcPeerId, byteLen, isRoundtrip) {
+      const ib = state.bench.inbound;
+      const from = peerShort(srcPeerId);
+      const now = performance.now();
+      const fresh = !ib.active || ib.from !== from || ib.startMs === 0;
+      if (fresh) {
+        ib.active = true;
+        ib.from = from;
+        ib.startMs = now;
+        ib.lastMs = now;
+        ib.totalBytes = 0;
+        ib.packets = 0;
+        ib.samples = [];
+      }
+      const dtS = Math.max(0.005, (now - ib.lastMs) / 1000);
+      ib.lastMs = now;
+      const roundBytes = isRoundtrip ? byteLen * 2 : byteLen;
+      ib.totalBytes += roundBytes;
+      ib.packets += 1;
+      const allS = Math.max(0.01, (now - ib.startMs) / 1000);
+      ib.avgMbps = (ib.totalBytes / (1024 * 1024)) / allS;
+      ib.curMbps = fresh ? ib.avgMbps : Math.min(500, (roundBytes / (1024 * 1024)) / dtS);
+      ib.samples.push(ib.curMbps);
+      if (ib.samples.length > 36) ib.samples.shift();
+
+      if (ib.watchdog) clearTimeout(ib.watchdog);
+      ib.watchdog = setTimeout(clearInboundBench, 1800);
+      if (state.tab === 'bench' && state.bench.mode === 'throughput') renderBenchUi();
+    }
+
+    function clearInboundEvents() {
+      const b = state.bench;
+      if (b.evRxWatchdog) { clearTimeout(b.evRxWatchdog); b.evRxWatchdog = null; }
+      b.evRxActive = false;
+      b.evRxFrom = '';
+      b.evRx = 0;
+      b.evRxHz = 0;
+      b.evFeed = b.evFeed.filter((x) => x.dir !== 'in');
+      if (state.tab === 'bench') renderBenchUi();
+    }
+
+    function renderSparkline(svgId, samples) {
+      const svg = $(svgId);
+      if (!svg) return;
+      if (!samples || samples.length < 2) {
+        svg.innerHTML = `<line x1="0" y1="108" x2="760" y2="108" stroke="var(--border)" stroke-width="1"/>`;
+        return;
+      }
+      const maxV = Math.max(1, ...samples) * 1.15;
+      const pts = samples.map((v, i) => `${((i / (samples.length - 1)) * 760).toFixed(1)},${(104 - (v / maxV) * 94).toFixed(1)}`);
+      const lineD = `M ${pts.join(' L ')}`;
+      const gid = `${svgId}_g`;
+      svg.innerHTML = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.32"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+        <path d="${lineD} L 760,108 L 0,108 Z" fill="url(#${gid})"/>
+        <path d="${lineD}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round"/>
+        <line x1="0" y1="108" x2="760" y2="108" stroke="var(--border)" stroke-width="1"/>`;
     }
 
     function renderBenchUi() {
@@ -1580,58 +1682,86 @@
       $('benchThroughputCard').hidden = b.mode !== 'throughput';
       $('benchEventsCard').hidden = b.mode !== 'events';
 
-      // Throughput target chips
-      $('benchTargetChips').innerHTML = state.peers.length
-        ? state.peers.map((p) => `<button class="chip ${b.target === p.peer_id ? 'on' : ''}" data-bt="${esc(p.peer_id)}">${esc(peerLabel(p))}</button>`).join('')
-        : `<span class="card-desc">No phones connected</span>`;
-
-      document.querySelectorAll('#benchSizeSeg button').forEach((btn) => btn.classList.toggle('on', Number(btn.dataset.kb) === b.kb));
-      document.querySelectorAll('#benchRunSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.run === b.runMode));
-      document.querySelectorAll('#benchDirSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.dir === b.dir));
-
-      $('benchCurSpeed').textContent = b.curMbps.toFixed(1);
-      $('benchAvgSpeed').textContent = `${b.avgMbps.toFixed(1)} MB/s`;
-      $('benchTotalBytes').textContent = fmtBytes(b.totalBytes);
-      $('benchLastRtt').textContent = b.lastRtt > 0 ? `${b.lastRtt.toFixed(1)} ms` : '--';
-      const tag = $('benchCrcTag');
-      if (b.running) { tag.className = 'tag accent'; tag.textContent = 'RUNNING'; }
-      else if (b.crcOk === true) { tag.className = 'tag ok'; tag.textContent = 'CRC32 OK'; }
-      else if (b.crcOk === false) { tag.className = 'tag err'; tag.textContent = 'MISMATCH'; }
-      else { tag.className = 'tag'; tag.textContent = 'IDLE'; }
-
-      const actBtn = $('benchActionBtn');
-      const szLbl = b.kb >= 1024 ? `${b.kb / 1024} MB` : `${b.kb} KB`;
-      if (b.running) {
-        actBtn.className = 'btn btn-danger';
-        actBtn.disabled = false;
-        actBtn.innerHTML = `${icon('square', 15)}<span>Stop Continuous Test</span>`;
+      // Throughput: Live Receiver vs Normal Sender
+      const showRxBench = b.inbound.active && !b.running;
+      $('benchInboundView').hidden = !showRxBench;
+      $('benchOutboundView').hidden = showRxBench;
+      if (showRxBench) {
+        $('benchRxBannerText').textContent = `RECEIVING FROM ${b.inbound.from}`;
+        $('benchRxSpeed').textContent = b.inbound.curMbps.toFixed(1);
+        $('benchRxAvg').textContent = `${b.inbound.avgMbps.toFixed(1)} MB/s`;
+        $('benchRxTotal').textContent = fmtBytes(b.inbound.totalBytes);
+        $('benchRxPackets').textContent = String(b.inbound.packets);
+        renderSparkline('benchRxSparkSvg', b.inbound.samples);
       } else {
-        actBtn.className = 'btn btn-primary';
-        actBtn.disabled = !b.target;
-        actBtn.innerHTML = `${icon('zap', 15)}<span>${b.runMode === 'continuous' ? `Start Continuous Test (${szLbl})` : `Run ${szLbl} Once`}</span>`;
+        $('benchTargetChips').innerHTML = state.peers.length
+          ? state.peers.map((p) => `<button class="chip ${b.target === p.peer_id ? 'on' : ''}" data-bt="${esc(p.peer_id)}">${esc(peerName(p))}</button>`).join('')
+          : `<span class="card-desc">No phones connected</span>`;
+        document.querySelectorAll('#benchSizeSeg button').forEach((btn) => btn.classList.toggle('on', Number(btn.dataset.kb) === b.kb));
+        document.querySelectorAll('#benchRunSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.run === b.runMode));
+        document.querySelectorAll('#benchDirSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.dir === b.dir));
+        $('benchCurSpeed').textContent = b.curMbps.toFixed(1);
+        $('benchAvgSpeed').textContent = `${b.avgMbps.toFixed(1)} MB/s`;
+        $('benchTotalBytes').textContent = fmtBytes(b.totalBytes);
+        $('benchLastRtt').textContent = b.lastRtt > 0 ? `${b.lastRtt.toFixed(1)} ms` : '--';
+        const tag = $('benchCrcTag');
+        if (b.running) { tag.className = 'tag accent'; tag.textContent = 'RUNNING'; }
+        else if (b.crcOk === true) { tag.className = 'tag ok'; tag.textContent = 'CRC32 OK'; }
+        else if (b.crcOk === false) { tag.className = 'tag err'; tag.textContent = 'MISMATCH'; }
+        else { tag.className = 'tag'; tag.textContent = 'IDLE'; }
+
+        const actBtn = $('benchActionBtn');
+        const szLbl = b.kb >= 1024 ? `${b.kb / 1024} MB` : `${b.kb} KB`;
+        if (b.running) {
+          actBtn.className = 'btn btn-danger';
+          actBtn.disabled = false;
+          actBtn.innerHTML = `${icon('square', 15)}<span>Stop Continuous Test</span>`;
+        } else {
+          actBtn.className = 'btn btn-primary';
+          actBtn.disabled = !b.target;
+          actBtn.innerHTML = `${icon('zap', 15)}<span>${b.runMode === 'continuous' ? `Start Continuous Test (${szLbl})` : `Run ${szLbl} Once`}</span>`;
+        }
+        renderSparkline('benchSparkSvg', b.samples);
       }
-      renderBenchSparkline();
 
-      // Live Events UI
-      const evDstName = b.evTarget === '*' ? `All (${state.peers.length} phones)` : peerShort(b.evTarget);
-      $('evFlowReceiver').textContent = evDstName;
-      $('evFlowRateTag').textContent = `${b.evRate} msg/s`;
-      $('evRateLabel').textContent = `${b.evRate} msg/s`;
-      $('evRateRange').value = String(b.evRate);
-      $('evStatusTag').className = b.evRunning ? 'tag ok' : 'tag';
-      $('evStatusTag').textContent = b.evRunning ? 'LIVE' : 'IDLE';
-      $('evTargetChips').innerHTML = `<button class="chip ${b.evTarget === '*' ? 'on' : ''}" data-evt="*">All (${state.peers.length})</button>` +
-        state.peers.map((p) => `<button class="chip ${b.evTarget === p.peer_id ? 'on' : ''}" data-evt="${esc(p.peer_id)}">${esc(peerLabel(p))}</button>`).join('');
-
-      const evBtn = $('evActionBtn');
-      if (b.evRunning) {
-        evBtn.className = 'btn btn-danger';
-        evBtn.disabled = false;
-        evBtn.innerHTML = `${icon('square', 15)}<span>Stop Live Event Stream</span>`;
+      // Live Events: Live Receiver vs Normal Sender
+      const showRxEvents = b.evRxActive && !b.evRunning;
+      $('evSenderControls').hidden = showRxEvents;
+      if (showRxEvents) {
+        $('evCardTitle').textContent = `Receiving live events from ${b.evRxFrom}`;
+        $('evCardDesc').textContent = 'Restores automatically when sender stops.';
+        $('evSenderRole').textContent = 'Sender';
+        $('evSenderName').textContent = b.evRxFrom || 'Phone';
+        $('evReceiverRole').textContent = 'Receiver (This PC)';
+        $('evFlowReceiver').textContent = 'PC Hub';
+        $('evFlowRateTag').textContent = `${b.evRxHz.toFixed(0)} msg/s`;
+        $('evStatusTag').className = 'tag ok';
+        $('evStatusTag').textContent = 'RECEIVING';
       } else {
-        evBtn.className = 'btn btn-primary';
-        evBtn.disabled = state.peers.length === 0;
-        evBtn.innerHTML = `${icon('play', 15)}<span>Start Stream -> ${esc(evDstName)}</span>`;
+        const evDstName = b.evTarget === '*' ? `All (${state.peers.length} phones)` : peerShort(b.evTarget);
+        $('evCardTitle').textContent = 'Live events';
+        $('evCardDesc').innerHTML = 'Visual sender-to-receiver event stream on channel <code>live_events</code>. Mutually exclusive with Throughput.';
+        $('evSenderRole').textContent = 'Sender (This PC)';
+        $('evSenderName').textContent = 'PC Hub';
+        $('evReceiverRole').textContent = 'Receiver';
+        $('evFlowReceiver').textContent = evDstName;
+        $('evFlowRateTag').textContent = `${b.evRate} msg/s`;
+        $('evRateLabel').textContent = `${b.evRate} msg/s`;
+        $('evRateRange').value = String(b.evRate);
+        $('evStatusTag').className = b.evRunning ? 'tag ok' : 'tag';
+        $('evStatusTag').textContent = b.evRunning ? 'LIVE' : 'IDLE';
+        $('evTargetChips').innerHTML = `<button class="chip ${b.evTarget === '*' ? 'on' : ''}" data-evt="*">All (${state.peers.length})</button>` +
+          state.peers.map((p) => `<button class="chip ${b.evTarget === p.peer_id ? 'on' : ''}" data-evt="${esc(p.peer_id)}">${esc(peerName(p))}</button>`).join('');
+        const evBtn = $('evActionBtn');
+        if (b.evRunning) {
+          evBtn.className = 'btn btn-danger';
+          evBtn.disabled = false;
+          evBtn.innerHTML = `${icon('square', 15)}<span>Stop Live Event Stream</span>`;
+        } else {
+          evBtn.className = 'btn btn-primary';
+          evBtn.disabled = state.peers.length === 0;
+          evBtn.innerHTML = `${icon('play', 15)}<span>Start Stream -> ${esc(evDstName)}</span>`;
+        }
       }
       $('evSentCount').textContent = String(b.evSent);
       $('evRxCount').textContent = String(b.evRx);
@@ -1647,38 +1777,19 @@
       }
     }
 
-    function renderBenchSparkline() {
-      const svg = $('benchSparkSvg');
-      if (!svg) return;
-      const samples = state.bench.samples;
-      if (samples.length < 2) {
-        svg.innerHTML = `<line x1="0" y1="108" x2="760" y2="108" stroke="var(--border)" stroke-width="1"/>`;
-        return;
-      }
-      const maxV = Math.max(1, ...samples) * 1.15;
-      const pts = samples.map((v, i) => {
-        const x = (i / (samples.length - 1)) * 760;
-        const y = 104 - (v / maxV) * 94;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      });
-      const lineD = `M ${pts.join(' L ')}`;
-      const areaD = `${lineD} L 760,108 L 0,108 Z`;
-      svg.innerHTML = `<defs><linearGradient id="spG" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent)" stop-opacity="0.32"/><stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
-        <path d="${areaD}" fill="url(#spG)"/>
-        <path d="${lineD}" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linejoin="round"/>
-        <line x1="0" y1="108" x2="760" y2="108" stroke="var(--border)" stroke-width="1"/>`;
-    }
-
     function stopThroughputBench() {
+      const wasRunning = state.bench.running;
+      const dst = state.bench.target;
       state.bench.stopFlag = true;
       state.bench.running = false;
+      if (wasRunning && dst) postBenchSync('throughput', 'stop', dst);
     }
 
     async function runThroughputBench() {
       const b = state.bench;
       if (b.running) { stopThroughputBench(); renderBenchUi(); return; }
       if (!b.target) return;
-      stopLiveEvents(); // Strictly mutually exclusive
+      stopLiveEvents();
       b.running = true;
       b.stopFlag = false;
       b.samples = [];
@@ -1686,6 +1797,7 @@
       b.curMbps = 0;
       b.avgMbps = 0;
       b.crcOk = null;
+      postBenchSync('throughput', 'start', b.target);
       renderBenchUi();
 
       const sizeBytes = b.kb * 1024;
@@ -1725,26 +1837,31 @@
           if (b.runMode === 'single') break;
         } while (!b.stopFlag && state.ws && state.ws.readyState === WebSocket.OPEN);
       } catch (err) {
-        toast(`Benchmark error: ${err.message}`);
         pushLog('ERR', ch, peerShort(b.target), err.message);
       } finally {
+        const dst = b.target;
         b.running = false;
+        if (dst) postBenchSync('throughput', 'stop', dst);
         renderBenchUi();
       }
     }
 
     function stopLiveEvents() {
       const b = state.bench;
+      const wasRunning = b.evRunning;
+      const dst = b.evTarget;
       if (b.evTimer) { clearInterval(b.evTimer); b.evTimer = null; }
       b.evRunning = false;
+      if (wasRunning) postBenchSync('events', 'stop', dst);
     }
 
     function startLiveEvents() {
       const b = state.bench;
       if (b.evRunning) { stopLiveEvents(); renderBenchUi(); return; }
       if (!state.peers.length) return;
-      stopThroughputBench(); // Strictly mutually exclusive
+      stopThroughputBench();
       b.evRunning = true;
+      postBenchSync('events', 'start', b.evTarget);
       const periodMs = Math.max(16, Math.round(1000 / b.evRate));
       const tick = () => {
         if (!b.evRunning || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
@@ -1753,8 +1870,7 @@
         const load = (0.25 + ((b.evSeq * 17) % 60) / 100).toFixed(2);
         const dst = b.evTarget;
         const dstLbl = dst === '*' ? `All (${state.peers.length})` : peerShort(dst);
-        const body = JSON.stringify({ seq: b.evSeq, from: 'PC Hub', to: dstLbl, ts, load });
-        wsSend({ action: 'send', dst, ch: 'live_events', payload_encoding: 'utf8', payload: body });
+        wsSend({ action: 'send', dst, ch: 'live_events', payload_encoding: 'utf8', payload: JSON.stringify({ seq: b.evSeq, from: 'PC Hub', to: dstLbl, ts, load }) });
         b.evSent += 1;
         b.evFeed.unshift({ dir: 'out', peer: `-> ${dstLbl}`, summary: `seq=${b.evSeq}  ts=${ts}  load=${load}`, time: ts });
         if (b.evFeed.length > 30) b.evFeed.length = 30;
@@ -1766,86 +1882,75 @@
       renderBenchUi();
     }
 
-    // ---------- 4. API Reference (Read-Only Collapsible Docs) ----------
+    // ---------- 4. API Reference (All Expanded + Syntax Highlighting) ----------
     const API_DOCS = [
       {
         title: '1. Connection & Lifecycle',
-        sub: 'init() / connectSidecar() / peers / LAN failover',
-        count: '4 APIs',
+        sub: 'Initialize SDK, observe online peers, and enable LAN failover',
         methods: {
           kotlin: [
             ['Adbcom.init(context) { ... }', 'Initialize SDK once in Application.onCreate() with ADB & LAN config.'],
-            ['Adbcom.state: StateFlow<ConnectionState>', 'Observe live connection status and active link (USB or LAN).'],
-            ['Adbcom.peers: StateFlow<List<PeerInfo>>', 'Live list of all online Android peers connected to PC Hub.'],
+            ['Adbcom.state / Adbcom.peers', 'StateFlows of live link status and every connected peer.'],
             ['Adbcom.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for seamless USB-unplug failover.'],
           ],
           ts: [
             ['const client = await connectSidecar()', 'Spawn managed adbcom-daemon on an ephemeral port and connect.'],
-            ['await client.peers()', 'Snapshot all online peers with device model, package, and links.'],
+            ['await client.peers()', 'Snapshot all online peers with name, model, and active links.'],
             ['client.onPeersChanged(cb)', 'Subscribe to peer online, offline, and link-switch events.'],
-            ['await client.close()', 'Disconnect cleanly and stop the managed sidecar daemon.'],
           ],
           python: [
             ['client = connect_sidecar()', 'Spawn managed adbcom-daemon and return a ready AdbcomClient.'],
             ['client.peers()', 'List all online PeerInfo objects across USB and LAN.'],
             ['client.on_peers_changed(cb)', 'Register callback for peer join, leave, and transport changes.'],
-            ['client.close()', 'Close WebSocket session and terminate the sidecar process.'],
           ],
           rust: [
             ['Hub::builder().enable_adb(19527).build().await', 'Start an embedded Hub with USB ADB reverse + LAN WebSocket.'],
-            ['hub.peers().await', 'Return live list of all online peers and their links.'],
+            ['hub.peers().await', 'Return live list of all online peers and their active links.'],
             ['hub.subscribe_events()', 'Broadcast stream of PeerOnline / PeerUpdated / PeerOffline.'],
-            ['hub.shutdown().await', 'Gracefully drain streams and stop listeners.'],
           ],
         },
         code: {
-          kotlin: `Adbcom.init(this) {\n    enableAdb = true\n    adbReversePort = 19527\n    appName = "My App"\n}\nval peers = Adbcom.peers.value`,
-          ts: `import { connectSidecar } from "@adbcom/client";\n\nconst client = await connectSidecar();\nconsole.log(await client.peers());`,
-          python: `from adbcom import connect_sidecar\n\nwith connect_sidecar() as client:\n    print(client.peers())`,
-          rust: `let hub = Hub::builder().enable_adb(19527).build().await?;\nprintln!("online: {}", hub.peers().await.len());`,
+          kotlin: `// Application.onCreate()\nAdbcom.init(this) {\n    enableAdb = true\n    adbReversePort = 19527\n    appName = "Luna"\n}\n\nval peers = Adbcom.peers.value`,
+          ts: `import { connectSidecar } from "@adbcom/client";\n\nconst client = await connectSidecar();\nconst peers = await client.peers();\nconsole.log(peers.map((p) => p.appName));`,
+          python: `from adbcom import connect_sidecar\n\nwith connect_sidecar() as client:\n    peers = client.peers()\n    print([p.app_name for p in peers])`,
+          rust: `// Embedded Rust Hub\nlet hub = Hub::builder()\n    .enable_adb(19527)\n    .build()\n    .await?;\nprintln!("online: {}", hub.peers().await.len());`,
         },
       },
       {
         title: '2. Messaging (Send & Subscribe)',
-        sub: 'send() / post() / onMessage() / Subscription.cancel()',
-        count: '4 APIs',
+        sub: 'Unidirectional text/binary delivery with cancellable subscriptions',
         methods: {
           kotlin: [
-            ['channel(ch).send(payload, to = Target.PC)', 'Suspend send of UTF-8 text or ByteArray to a target or broadcast.'],
-            ['channel(ch).post(payload, to = Target.PC)', 'Non-blocking fire-and-forget post for high-rate telemetry.'],
-            ['channel(ch).onMessage { msg -> ... }', 'Subscribe to a named channel; call .cancel() to unsubscribe.'],
-            ['Adbcom.onAnyMessage { msg -> ... }', 'Global listener across all incoming DATA channels.'],
+            ['channel(ch).send(payload, to = Target.PC)', 'Suspend send of UTF-8 text or ByteArray to any target.'],
+            ['channel(ch).post(payload, to = Target.ALL)', 'Non-blocking fire-and-forget post for high-rate telemetry.'],
+            ['channel(ch).onMessage { msg -> ... }', 'Subscribe to a named channel; call sub.cancel() to unsubscribe.'],
           ],
           ts: [
             ['client.channel(ch).send(payload, { to })', 'Send text or Uint8Array to one peer, peer list, or Target.ALL.'],
             ['client.channel(ch).onMessage(cb)', 'Subscribe to incoming messages on a named channel.'],
-            ['client.onAnyMessage(cb)', 'Observe all incoming DATA frames across every channel.'],
             ['sub.cancel()', 'Unsubscribe immediately and release the listener.'],
           ],
           python: [
             ['client.channel(ch).send(payload, to=...)', 'Send str or bytes to one peer, peer list, or Target.ALL.'],
             ['client.channel(ch).on_message(cb)', 'Subscribe to incoming messages; returns cancellable Subscription.'],
-            ['client.on_any_message(cb)', 'Receive every incoming DATA frame across all channels.'],
             ['sub.cancel()', 'Cancel subscription cleanly.'],
           ],
           rust: [
             ['hub.channel(ch).send(dst, bytes).await', 'Send raw bytes or UTF-8 payload to a peer or broadcast.'],
             ['hub.channel(ch).on_message(cb)', 'Register async handler for incoming channel messages.'],
-            ['hub.on_any_message(cb)', 'Observe all DATA traffic routed through Hub.'],
             ['sub.cancel()', 'Drop or cancel subscription handle.'],
           ],
         },
         code: {
-          kotlin: `val sub = Adbcom.channel("chat").onMessage { msg ->\n    println("\${msg.src}: \${msg.text}")\n}\nAdbcom.channel("chat").send("hello", to = Target.ALL)\nsub.cancel()`,
-          ts: `const sub = client.channel("chat").onMessage((msg) => {\n  console.log(msg.src, msg.text);\n});\nawait client.channel("chat").send("hello", { to: Target.ALL });\nsub.cancel();`,
-          python: `sub = client.channel("chat").on_message(lambda m: print(m.src, m.text))\nclient.channel("chat").send("hello", to=Target.ALL)\nsub.cancel()`,
-          rust: `hub.channel("chat").send(Target::All, b"hello").await?;`,
+          kotlin: `// Subscribe & broadcast\nval sub = Adbcom.channel("chat").onMessage { msg ->\n    println("\${msg.src}: \${msg.text}")\n}\n\nAdbcom.channel("chat").send("hello", to = Target.ALL)\nsub.cancel()`,
+          ts: `// Subscribe & broadcast\nconst sub = client.channel("chat").onMessage((msg) => {\n  console.log(msg.src, msg.text);\n});\n\nawait client.channel("chat").send("hello", { to: Target.ALL });\nsub.cancel();`,
+          python: `# Subscribe & broadcast\nsub = client.channel("chat").on_message(\n    lambda m: print(m.src, m.text)\n)\nclient.channel("chat").send("hello", to=Target.ALL)\nsub.cancel()`,
+          rust: `// Broadcast message to all peers\nhub.channel("chat")\n    .send(Target::All, b"hello")\n    .await?;`,
         },
       },
       {
         title: '3. Request / Reply RPC',
-        sub: 'request(timeoutMs) / onRequest() / typed errors',
-        count: '2 APIs',
+        sub: 'Multiplexed bidirectional RPC with timeouts and typed errors',
         methods: {
           kotlin: [
             ['channel(ch).request(data, to, timeoutMs)', 'Bidirectional RPC returning Payload with automatic timeout.'],
@@ -1865,16 +1970,15 @@
           ],
         },
         code: {
-          kotlin: `Adbcom.channel("echo").onRequest { req ->\n    Payload.of("echo:\${req.text}")\n}\nval reply = Adbcom.channel("echo").request("ping", to = Target.PC)`,
-          ts: `const reply = await client.channel("echo").request("ping", {\n  to: peerId,\n  timeoutMs: 3000,\n});\nconsole.log(reply.text);`,
-          python: `reply = client.channel("echo").request("ping", to=peer_id, timeout=3.0)\nprint(reply.text)`,
-          rust: `let reply = hub.channel("echo").request(peer_id, b"ping", Duration::from_secs(3)).await?;`,
+          kotlin: `// Register handler & invoke RPC\nAdbcom.channel("echo").onRequest { req ->\n    Payload.of("echo:\${req.text}")\n}\n\nval reply = Adbcom.channel("echo")\n    .request("ping", to = Target.PC, timeoutMs = 3000)`,
+          ts: `// Call Android RPC handler from PC\nconst reply = await client.channel("echo").request("ping", {\n  to: peerId,\n  timeoutMs: 3000,\n});\nconsole.log(reply.text);`,
+          python: `# Call Android RPC handler from Python\nreply = client.channel("echo").request(\n    "ping", to=peer_id, timeout=3.0\n)\nprint(reply.text)`,
+          rust: `// Call peer RPC from Rust Hub\nlet reply = hub.channel("echo")\n    .request(peer_id, b"ping", Duration::from_secs(3))\n    .await?;`,
         },
       },
       {
         title: '4. Binary Streaming',
-        sub: 'openStream(meta) / onStream() / zero-JSON 64 KB frames',
-        count: '3 APIs',
+        sub: 'Zero-JSON 64 KiB raw binary chunks with metadata and early reject',
         methods: {
           kotlin: [
             ['channel(ch).openStream(to, meta)', 'Open zero-JSON binary stream to one peer, list, or Target.ALL.'],
@@ -1898,93 +2002,141 @@
           ],
         },
         code: {
-          kotlin: `Adbcom.channel("file_drop").openStream(\n    to = Target.ALL,\n    meta = mapOf("filename" to "demo.bin"),\n).use { out -> out.write(chunkBytes) }`,
-          ts: `const s = await client.channel("file_drop").openStream({\n  to: Target.ALL,\n  meta: { filename: "demo.bin" },\n});\nawait s.write(chunk);\nawait s.close();`,
-          python: `with client.channel("file_drop").open_stream(Target.ALL, meta={"filename": "demo.bin"}) as s:\n    s.write(chunk_bytes)`,
-          rust: `let mut s = hub.channel("file_drop").open_stream(Target::All, meta).await?;\ns.write(&chunk).await?;\ns.close().await?;`,
+          kotlin: `// Stream binary file or live frames\nval meta = mapOf("filename" to "video.mp4", "mime" to "video/mp4")\nAdbcom.channel("file_drop")\n    .openStream(to = Target.ALL, meta = meta)\n    .use { out ->\n        out.write(chunkBytes)\n    }`,
+          ts: `// Stream binary chunks to all peers\nconst s = await client.channel("file_drop").openStream({\n  to: Target.ALL,\n  meta: { filename: "video.mp4" },\n});\nawait s.write(chunkBytes);\nawait s.close();`,
+          python: `# Stream binary chunks from Python\nmeta = {"filename": "video.mp4"}\nwith client.channel("file_drop").open_stream(Target.ALL, meta=meta) as s:\n    s.write(chunk_bytes)`,
+          rust: `// Stream binary chunks from Rust Hub\nlet mut s = hub.channel("file_drop")\n    .open_stream(Target::All, meta)\n    .await?;\ns.write(&chunk_bytes).await?;\ns.close().await?;`,
         },
       },
       {
         title: '5. Routing & Targets',
-        sub: 'Target.PC / Target.ALL / peer_id / multi-peer fan-out',
-        count: '3 Modes',
+        sub: 'Unicast, selective multicast, and broadcast with one uniform API',
         methods: {
           kotlin: [
-            ['Target.PC ("pc")', 'Address the PC Host / Daemon directly.'],
-            ['Target.ALL ("*")', 'Broadcast to every other online peer simultaneously.'],
+            ['Target.PC / Target.ALL', 'Address PC Hub directly or broadcast to every connected peer.'],
             ['to = listOf(peerA, peerB)', 'Selective multicast fan-out in a single SDK call.'],
           ],
           ts: [
-            ['to: peerId', 'Unicast to one specific Android app instance.'],
-            ['to: Target.ALL ("*")', 'Broadcast to all online Android peers.'],
+            ['to: peerId / Target.ALL', 'Unicast to one Android instance or broadcast to all peers.'],
             ['to: [peerA, peerB]', 'Selective multicast fan-out to chosen devices.'],
           ],
           python: [
-            ['to=peer_id', 'Direct unicast to one connected Android peer.'],
-            ['to=Target.ALL', 'Broadcast to every connected peer.'],
+            ['to=peer_id / Target.ALL', 'Direct unicast or hub-wide broadcast.'],
             ['to=[peer_a, peer_b]', 'Selective multicast fan-out to a subset of peers.'],
           ],
           rust: [
-            ['Target::Peer(id)', 'Unicast over the peer active transport (USB or LAN).'],
-            ['Target::All', 'Hub-side fan-out to every online peer.'],
-            ['Target::Peers(vec![a, b])', 'Multicast fan-out without duplicate serialization.'],
+            ['Target::Peer(id) / Target::All', 'Unicast over active transport or broadcast to all peers.'],
+            ['Target::Peers(vec![a, b])', 'Hub-side multicast fan-out without duplicate serialization.'],
           ],
         },
         code: {
-          kotlin: `Adbcom.channel("chat").send("one", to = peerA)\nAdbcom.channel("chat").send("two", to = listOf(peerA, peerB))\nAdbcom.channel("chat").send("all", to = Target.ALL)`,
-          ts: `await client.channel("chat").send("one", { to: peerA });\nawait client.channel("chat").send("two", { to: [peerA, peerB] });\nawait client.channel("chat").send("all", { to: Target.ALL });`,
-          python: `client.channel("chat").send("one", to=peer_a)\nclient.channel("chat").send("two", to=[peer_a, peer_b])\nclient.channel("chat").send("all", to=Target.ALL)`,
-          rust: `hub.channel("chat").send(Target::Peers(vec![a, b]), b"two").await?;`,
+          kotlin: `// Unicast, Multicast, or Broadcast\nAdbcom.channel("chat").send("one", to = peerA)\nAdbcom.channel("chat").send("two", to = listOf(peerA, peerB))\nAdbcom.channel("chat").send("all", to = Target.ALL)`,
+          ts: `// Unicast, Multicast, or Broadcast\nawait client.channel("chat").send("one", { to: peerA });\nawait client.channel("chat").send("two", { to: [peerA, peerB] });\nawait client.channel("chat").send("all", { to: Target.ALL });`,
+          python: `# Unicast, Multicast, or Broadcast\nclient.channel("chat").send("one", to=peer_a)\nclient.channel("chat").send("two", to=[peer_a, peer_b])\nclient.channel("chat").send("all", to=Target.ALL)`,
+          rust: `// Selective multicast fan-out\nhub.channel("chat")\n    .send(Target::Peers(vec![peer_a, peer_b]), b"two")\n    .await?;`,
         },
       },
     ];
+
+    const LANG_LABEL = { kotlin: 'Kotlin', ts: 'TypeScript', python: 'Python', rust: 'Rust' };
+
+    function highlightSyntax(src) {
+      const safe = esc(src);
+      return safe.replace(
+        /(\/\/[^\n]*|#[^\n]*)|(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|\b(val|var|fun|const|let|await|async|import|from|with|as|def|lambda|mut|use|return|true|false)\b|\b(Adbcom|Target|Payload|Hub|Duration|PeerInfo|Subscription)\b|(\.[a-zA-Z_][a-zA-Z0-9_]*)\b/g,
+        (m, cm, str, kw, ty, fn) => {
+          if (cm) return `<span class="tok-cm">${cm}</span>`;
+          if (str) return `<span class="tok-str">${str}</span>`;
+          if (kw) return `<span class="tok-kw">${kw}</span>`;
+          if (ty) return `<span class="tok-type">${ty}</span>`;
+          if (fn) return `<span class="tok-fn">${fn}</span>`;
+          return m;
+        }
+      );
+    }
 
     function renderApiDocs() {
       const lang = state.api.lang;
       document.querySelectorAll('#apiLangSeg button').forEach((b) => b.classList.toggle('on', b.dataset.lang === lang));
       $('apiList').innerHTML = API_DOCS.map((sec, idx) => {
-        const open = state.api.openIdx === idx;
         const rows = (sec.methods[lang] || []).map(([sig, desc]) =>
-          `<div class="api-method"><div class="api-sig">${esc(sig)}</div><div class="api-desc">${esc(desc)}</div></div>`
+          `<div class="api-method"><code class="api-sig">${esc(sig)}</code><div class="api-desc">${esc(desc)}</div></div>`
         ).join('');
-        const code = sec.code[lang] || '';
-        return `<div class="api-acc ${open ? 'open' : ''}">
-          <button class="api-acc-btn" data-acc="${idx}">
-            <span class="chev">${icon('chevron-right', 16)}</span>
-            <div style="flex:1; min-width:0"><span class="api-acc-title">${esc(sec.title)}</span><span class="api-acc-sub">${esc(sec.sub)}</span></div>
-            <span class="tag">${esc(sec.count)}</span>
-          </button>
-          ${open ? `<div class="api-acc-body">${rows}<div class="code-box"><button class="btn btn-sm copy-btn" data-copy-idx="${idx}">${icon('copy', 13)}Copy</button>${esc(code)}</div></div>` : ''}
+        const codeHtml = highlightSyntax(sec.code[lang] || '');
+        return `<div class="api-sec">
+          <div class="api-sec-head">
+            <div class="card-title">${esc(sec.title)}</div>
+            <div class="card-desc" style="margin-top:0">${esc(sec.sub)}</div>
+          </div>
+          <div class="api-methods">${rows}</div>
+          <div class="code-card">
+            <div class="code-bar"><span>${LANG_LABEL[lang]}</span><button class="btn btn-sm" data-copy-idx="${idx}">${icon('copy', 12)}Copy</button></div>
+            <pre class="code-pre"><code>${codeHtml}</code></pre>
+          </div>
         </div>`;
       }).join('');
     }
 
-    // ---------- PC Auto-Handlers for Android -> PC RPC ----------
+    // ---------- PC Auto-Handlers for Android -> PC RPC (Fixed: action='respond') ----------
     function handleIncomingRequest(msg) {
       addTopoPulse(msg.src, true);
       if (msg.ch === 'echo') {
-        wsSend({ action: 'reply', req_id: msg.req_id, ok: true, payload_encoding: 'utf8', payload: `pc-echo:${msg.payload || ''}` });
+        wsSend({
+          action: 'respond',
+          req_id: msg.req_id,
+          dst: msg.src,
+          ch: msg.ch,
+          ok: true,
+          payload_encoding: 'utf8',
+          payload: `pc-echo:${msg.payload || ''}`,
+        });
         pushLog('REQ', 'echo', peerShort(msg.src), `Auto-echoed "${String(msg.payload || '').slice(0, 60)}"`);
         return;
       }
       if (msg.ch === 'bench_sink') {
         const bytes = msg.payload_encoding === 'base64' ? b64ToU8(msg.payload) : new TextEncoder().encode(msg.payload || '');
         const reply = JSON.stringify({ bytes: bytes.length, crc32: crc32Bytes(bytes) });
-        wsSend({ action: 'reply', req_id: msg.req_id, ok: true, payload_encoding: 'utf8', payload: reply });
+        wsSend({
+          action: 'respond',
+          req_id: msg.req_id,
+          dst: msg.src,
+          ch: msg.ch,
+          ok: true,
+          payload_encoding: 'utf8',
+          payload: reply,
+        });
+        recordInboundBenchPacket(msg.src, bytes.length, false);
         return;
       }
       if (msg.ch === 'bench_echo') {
-        wsSend({ action: 'reply', req_id: msg.req_id, ok: true, payload_encoding: msg.payload_encoding || 'utf8', payload: msg.payload || '' });
+        const byteLen = msg.payload_encoding === 'base64' ? Math.floor((msg.payload || '').length * 0.75) : (msg.payload || '').length;
+        wsSend({
+          action: 'respond',
+          req_id: msg.req_id,
+          dst: msg.src,
+          ch: msg.ch,
+          ok: true,
+          payload_encoding: msg.payload_encoding || 'utf8',
+          payload: msg.payload || '',
+        });
+        recordInboundBenchPacket(msg.src, byteLen, true);
         return;
       }
-      wsSend({ action: 'reply', req_id: msg.req_id, ok: false, err_code: 'NO_HANDLER', err_msg: `No PC handler for ${msg.ch}` });
+      wsSend({
+        action: 'respond',
+        req_id: msg.req_id,
+        dst: msg.src,
+        ch: msg.ch,
+        ok: false,
+        err_code: 'NO_HANDLER',
+        err_msg: `No PC handler for ${msg.ch}`,
+      });
     }
 
     // ---------- Health & Control WebSocket ----------
     async function refreshHealth() {
       try {
         const h = await (await fetch('/api/v1/health')).json();
-        state.health = h;
         const adb = h.transports && h.transports.adb;
         const lan = h.transports && h.transports.lan_ws;
         $('footAdb').innerHTML = adb && adb.enabled ? `<span class="state-on">:${adb.reverse_port}</span>` : 'off';
@@ -1996,7 +2148,7 @@
       const n = state.peers.length;
       const connected = state.ws && state.ws.readyState === WebSocket.OPEN;
       $('wsStatus').className = 'conn' + (connected ? ' ok' : '');
-      $('wsStatusText').textContent = connected ? `${n} device${n === 1 ? '' : 's'} online` : 'Reconnecting';
+      $('wsStatusText').textContent = connected ? `${n} online` : 'Reconnecting';
       renderTopology();
       renderHubPanel();
       if (state.tab === 'apps') { renderFileDrop(); renderVideoStream(); }
@@ -2021,6 +2173,8 @@
         stopThroughputBench();
         stopLiveEvents();
         stopVideoStreamSession();
+        clearInboundBench();
+        clearInboundEvents();
         refreshOnlineUI();
         setTimeout(connect, 1500);
       };
@@ -2055,7 +2209,7 @@
             break;
           case 'peer_online':
             state.peers = state.peers.filter((p) => p.peer_id !== msg.peer.peer_id).concat([msg.peer]);
-            pushLog('DATA', 'online', peerShort(msg.peer.peer_id), `${peerLabel(msg.peer)} via ${transportName(msg.peer.active_transport)}`);
+            pushLog('DATA', 'online', peerShort(msg.peer.peer_id), `${peerName(msg.peer)} via ${transportName(msg.peer.active_transport)}`);
             refreshOnlineUI();
             break;
           case 'peer_updated':
@@ -2065,34 +2219,66 @@
           case 'peer_offline':
             pushLog('DATA', 'offline', peerShort(msg.peer_id), 'Disconnected');
             state.peers = state.peers.filter((p) => p.peer_id !== msg.peer_id);
+            delete state.aliases[msg.peer_id];
             refreshOnlineUI();
             break;
           case 'message': {
+            if (msg.ch === 'peer_alias') {
+              try {
+                const o = JSON.parse(msg.payload || '{}');
+                const pid = o.peer_id || msg.src;
+                if (pid && o.name) { state.aliases[pid] = o.name; refreshOnlineUI(); }
+              } catch (_) {}
+              break;
+            }
             if (msg.ch === 'theme_sync' && msg.src !== 'pc') {
               try {
                 const th = JSON.parse(msg.payload || '{}').theme;
-                if (th === 'dark' || th === 'light') {
-                  applyTheme(th, false);
-                  toast(`Theme synced: ${th === 'dark' ? 'Dark' : 'Light'} (${peerShort(msg.src)})`);
-                }
+                if (th === 'dark' || th === 'light') applyTheme(th, false); // Silent, no toast!
               } catch (_) {}
               break;
             }
             if (msg.ch === 'scene_sync' && msg.src !== 'pc') {
               try {
-                const sc = JSON.parse(msg.payload || '{}').scene;
-                if (sc === 'file_drop' || sc === 'video_stream') {
-                  openAppScene(sc, false);
-                  toast(`Synced with ${peerShort(msg.src)}: ${sc === 'file_drop' ? 'File Drop' : 'Video Stream'}`);
-                } else if (sc === 'home') {
+                const sc = JSON.parse(msg.payload || '{}');
+                if (sc.bench_mode === 'throughput' || sc.bench_mode === 'events') {
+                  setBenchMode(sc.bench_mode, false);
+                }
+                if (sc.api_lang && LANG_LABEL[sc.api_lang]) {
+                  state.api.lang = sc.api_lang;
+                }
+                if (sc.tab && ['hub', 'apps', 'bench', 'api', 'logs'].includes(sc.tab)) {
+                  setTab(sc.tab, false);
+                }
+                if (sc.scene === 'file_drop' || sc.scene === 'video_stream') {
+                  openAppScene(sc.scene, false);
+                } else if (sc.scene === 'home') {
                   stopVideoStreamSession();
                   if (state.tab === 'apps') openAppScene('home', false);
+                }
+                if (state.tab === 'api') renderApiDocs();
+              } catch (_) {}
+              break;
+            }
+            if (msg.ch === 'bench_sync' && msg.src !== 'pc') {
+              try {
+                const bs = JSON.parse(msg.payload || '{}');
+                if (bs.kind === 'throughput' && bs.state === 'stop') {
+                  clearInboundBench();
+                } else if (bs.kind === 'events' && bs.state === 'stop') {
+                  clearInboundEvents();
+                } else if (bs.kind === 'events' && bs.state === 'start') {
+                  state.bench.evRxActive = true;
+                  state.bench.evRxFrom = bs.from || peerShort(msg.src);
+                  if (state.tab === 'bench') renderBenchUi();
                 }
               } catch (_) {}
               break;
             }
             if (msg.ch === 'live_events' && msg.src !== 'pc') {
               const b = state.bench;
+              b.evRxActive = true;
+              b.evRxFrom = peerShort(msg.src);
               b.evRx += 1;
               b.evRxWinCnt += 1;
               const now = performance.now();
@@ -2103,8 +2289,10 @@
                 const o = JSON.parse(msg.payload || '{}');
                 summary = `seq=${o.seq ?? '?'}  ts=${o.ts || clock()}${o.load ? `  load=${o.load}` : ''}`;
               } catch (_) {}
-              b.evFeed.unshift({ dir: 'in', peer: `<- ${peerShort(msg.src)}`, summary, time: clock() });
+              b.evFeed.unshift({ dir: 'in', peer: `<- ${b.evRxFrom}`, summary, time: clock() });
               if (b.evFeed.length > 30) b.evFeed.length = 30;
+              if (b.evRxWatchdog) clearTimeout(b.evRxWatchdog);
+              b.evRxWatchdog = setTimeout(clearInboundEvents, 1800);
               if (b.evRx % 4 === 1) addTopoPulse(msg.src, true);
               if (state.tab === 'bench' && state.bench.mode === 'events') renderBenchUi();
               break;
@@ -2144,10 +2332,7 @@
           }
           case 'stream_close': {
             const sid = Number(msg.stream_id);
-            if (state.apps.vsInbound.has(sid)) {
-              stopVideoStreamSession();
-              break;
-            }
+            if (state.apps.vsInbound.has(sid)) { stopVideoStreamSession(); break; }
             const fdIn = state.apps.fdInbound.get(sid);
             if (fdIn) {
               state.apps.fdInbound.delete(sid);
@@ -2157,7 +2342,6 @@
                 const blobUrl = fdIn.chunksBuf ? URL.createObjectURL(new Blob(fdIn.chunksBuf, { type: fdIn.mime })) : null;
                 state.apps.fdRecent.unshift({ direction: 'in', filename: fdIn.filename, mime: fdIn.mime, bytes: fdIn.bytes, mbps, peerLabel: peerShort(fdIn.src), blobUrl });
                 pushLog('STREAM', 'file_drop', peerShort(fdIn.src), `Received ${fdIn.filename} (${fmtBytes(fdIn.bytes)})`);
-                toast(`Received ${fdIn.filename}`);
                 renderFileDrop();
               }
             }
@@ -2181,9 +2365,9 @@
     // ---------- Event Wiring ----------
     function wire() {
       $('themeBtn').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true));
-      $('topNav').addEventListener('click', (e) => {
+      $('sideNav').addEventListener('click', (e) => {
         const b = e.target.closest('[data-tab]');
-        if (b) setTab(b.dataset.tab);
+        if (b) setTab(b.dataset.tab, true);
       });
 
       // Hub
@@ -2192,10 +2376,7 @@
         const g = e.target.closest('[data-node-peer]');
         if (g) selectHubTarget(g.getAttribute('data-node-peer'), false);
       });
-      $('hubActionSeg').addEventListener('click', (e) => {
-        const b = e.target.closest('[data-action]');
-        if (b) setHubAction(b.dataset.action);
-      });
+      $('hubActionSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-action]'); if (b) setHubAction(b.dataset.action); });
       $('hubReqChips').addEventListener('click', (e) => {
         const b = e.target.closest('[data-rch]');
         if (!b) return;
@@ -2246,13 +2427,7 @@
         pushLog('DATA', ch, peerShort(dst), body.slice(0, 100));
       });
       $('hubSubToggleBtn').addEventListener('click', () => {
-        if (state.hub.subActive === state.hub.subCh) {
-          state.hub.subActive = null;
-          toast('Unsubscribed');
-        } else {
-          state.hub.subActive = state.hub.subCh;
-          toast(`Listening on ${state.hub.subCh}`);
-        }
+        state.hub.subActive = state.hub.subActive === state.hub.subCh ? null : state.hub.subCh;
         renderHubPanel();
       });
       $('hubClearFeedBtn').addEventListener('click', () => { state.hub.feed = []; renderHubPanel(); });
@@ -2281,10 +2456,10 @@
       $('vsDropzone').addEventListener('dragover', (e) => { e.preventDefault(); $('vsDropzone').classList.add('drag'); });
       $('vsDropzone').addEventListener('dragleave', () => $('vsDropzone').classList.remove('drag'));
       $('vsDropzone').addEventListener('drop', (e) => { e.preventDefault(); $('vsDropzone').classList.remove('drag'); if (e.dataTransfer?.files?.[0]) streamVideoFile(e.dataTransfer.files[0]); });
-      $('vsStopBtn').addEventListener('click', () => { stopVideoStreamSession(); toast('Video stream stopped'); });
+      $('vsStopBtn').addEventListener('click', () => stopVideoStreamSession());
 
       // Bench
-      $('benchModeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-bmode]'); if (b) setBenchMode(b.dataset.bmode); });
+      $('benchModeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-bmode]'); if (b) setBenchMode(b.dataset.bmode, true); });
       $('benchTargetChips').addEventListener('click', (e) => { const b = e.target.closest('[data-bt]'); if (b && !state.bench.running) { state.bench.target = b.dataset.bt; renderBenchUi(); } });
       $('benchSizeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-kb]'); if (b && !state.bench.running) { state.bench.kb = Number(b.dataset.kb); renderBenchUi(); } });
       $('benchRunSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-run]'); if (b && !state.bench.running) { state.bench.runMode = b.dataset.run; renderBenchUi(); } });
@@ -2301,19 +2476,15 @@
       $('evClearBtn').addEventListener('click', () => { state.bench.evSent = 0; state.bench.evRx = 0; state.bench.evRxHz = 0; state.bench.evFeed = []; renderBenchUi(); });
 
       // API Reference
-      $('apiLangSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-lang]'); if (b) { state.api.lang = b.dataset.lang; renderApiDocs(); } });
+      $('apiLangSeg').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-lang]');
+        if (b) { state.api.lang = b.dataset.lang; renderApiDocs(); broadcastNavSync(); }
+      });
       $('apiList').addEventListener('click', (e) => {
         const cp = e.target.closest('[data-copy-idx]');
         if (cp) {
           const code = API_DOCS[Number(cp.dataset.copyIdx)].code[state.api.lang] || '';
-          navigator.clipboard.writeText(code).then(() => toast('Copied snippet')).catch(() => {});
-          return;
-        }
-        const acc = e.target.closest('[data-acc]');
-        if (acc) {
-          const i = Number(acc.dataset.acc);
-          state.api.openIdx = state.api.openIdx === i ? -1 : i;
-          renderApiDocs();
+          navigator.clipboard.writeText(code).then(() => toast('Copied')).catch(() => {});
         }
       });
 

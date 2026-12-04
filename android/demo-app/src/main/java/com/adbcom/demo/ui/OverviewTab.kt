@@ -70,9 +70,7 @@ fun OverviewTab(
     val targetLabel = when (effectiveTarget) {
         Target.PC -> "PC Hub"
         Target.ALL -> "All (${otherPeers.size + 1})"
-        else -> otherPeers.firstOrNull { it.peerId == effectiveTarget }?.let { p ->
-            p.model.ifBlank { p.appName.ifBlank { p.peerId } }
-        } ?: effectiveTarget
+        else -> app.displayNameFor(effectiveTarget)
     }
 
     // Action tab inside the focused node card: 0 = Request, 1 = Send, 2 = Subscribe.
@@ -80,7 +78,7 @@ fun OverviewTab(
     var reqChannel by rememberSaveable { mutableStateOf("echo") }
     var sendChannel by rememberSaveable { mutableStateOf("chat") }
     var subChannelInput by rememberSaveable { mutableStateOf("chat") }
-    var payloadText by rememberSaveable { mutableStateOf("hello from ${BuildConfig.DEMO_NAME}") }
+    var payloadText by rememberSaveable { mutableStateOf("hello from ${app.myName.value}") }
     var busy by rememberSaveable { mutableStateOf(false) }
     var showLinkDetails by rememberSaveable { mutableStateOf(false) }
     var lanUrl by rememberSaveable { mutableStateOf("ws://192.168.1.100:9527/ws") }

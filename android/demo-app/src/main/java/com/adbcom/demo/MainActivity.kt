@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.adbcom.demo.ui.API_LANG_WIRES
 import com.adbcom.demo.ui.AdbComDemoTheme
 import com.adbcom.demo.ui.AdbComLogo
 import com.adbcom.demo.ui.AdbComTheme
@@ -100,12 +101,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Destination(val label: String, val icon: Int) {
-    CONNECT("Hub", Icons.Network),
-    APPS("Apps", Icons.Apps),
-    BENCH("Bench", Icons.Gauge),
-    API("API", Icons.Braces),
-    LOGS("Logs", Icons.Logs),
+private enum class Destination(val wireId: String, val label: String, val icon: Int) {
+    CONNECT("hub", "Hub", Icons.Network),
+    APPS("apps", "Apps", Icons.Apps),
+    BENCH("bench", "Bench", Icons.Gauge),
+    API("api", "API", Icons.Braces),
+    LOGS("logs", "Logs", Icons.Logs),
 }
 
 @Composable
@@ -117,6 +118,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         onDarkThemeChanged(darkTheme)
     }
 
+    val myName by app.myName.collectAsState()
     val state by Adbcom.state.collectAsState()
     val peers by Adbcom.peers.collectAsState()
     val logs by app.logs.collectAsState()
@@ -132,6 +134,8 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     val benchRunning by app.benchRunning.collectAsState()
     val benchHistory by app.benchHistory.collectAsState()
     val continuousBench by app.continuousBench.collectAsState()
+    val inboundBench by app.inboundBench.collectAsState()
+    val navSync by app.navSync.collectAsState()
     val sceneSync by app.sceneSync.collectAsState()
     val themeSync by app.themeSync.collectAsState()
     val fileDropItems by app.fileDropItems.collectAsState()
@@ -140,6 +144,8 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var activeScene by rememberSaveable { mutableStateOf(MiniAppScene.HOME) }
+    var benchModeIdx by rememberSaveable { mutableIntStateOf(0) }
+    var apiLangIdx by rememberSaveable { mutableIntStateOf(0) }
     var hubTarget by rememberSaveable { mutableStateOf(Target.PC) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -150,11 +156,18 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         }
     }
 
+    fun benchWire(): String = if (benchModeIdx == 1) "events" else "throughput"
+    fun apiLangWire(): String = API_LANG_WIRES.getOrElse(apiLangIdx) { "kotlin" }
+
+    LaunchedEffect(tab, activeScene, benchModeIdx, apiLangIdx) {
+        app.reportNavState(Destination.entries[tab].wireId, activeScene, benchWire(), apiLangWire())
+    }
+
     val exitActiveScene: () -> Unit = {
         if (activeScene != MiniAppScene.HOME) {
             app.clearVideoStream()
             activeScene = MiniAppScene.HOME
-            app.broadcastScene(MiniAppScene.HOME)
+            app.broadcastNavSync(tab = "apps", scene = MiniAppScene.HOME, benchMode = benchWire(), apiLang = apiLangWire())
         }
     }
 
@@ -162,26 +175,49 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         exitActiveScene()
     }
 
-    LaunchedEffect(sceneSync?.nonce) {
-        val ev = sceneSync ?: return@LaunchedEffect
-        if (ev.scene == MiniAppScene.HOME) {
-            app.clearVideoStream()
-            activeScene = MiniAppScene.HOME
-        } else {
-            if (ev.scene != activeScene) {
+    // Silent full cross-device sync (tab, Apps scene, Bench mode, API language). Zero toasts!
+    LaunchedEffect(navSync?.nonce) {
+        val ev = navSync ?: return@LaunchedEffect
+        val targetDest = ev.tab?.let { wire -> Destination.entries.firstOrNull { it.wireId == wire } }
+        if (targetDest != null) {
+            if (tab == Destination.APPS.ordinal && targetDest != Destination.APPS && activeScene == MiniAppScene.VIDEO_STREAM) {
                 app.clearVideoStream()
             }
+            tab = targetDest.ordinal
+        } else if (ev.scene != null && ev.scene != MiniAppScene.HOME) {
             tab = Destination.APPS.ordinal
-            activeScene = ev.scene
-            notify("Synced from ${ev.from}: ${ev.scene.label}")
+        }
+        ev.scene?.let { sc ->
+            if (sc == MiniAppScene.HOME || sc != activeScene) {
+                app.clearVideoStream()
+            }
+            activeScene = sc
+        }
+        ev.benchMode?.let { bm ->
+            val nextIdx = if (bm == "events") 1 else 0
+            if (nextIdx != benchModeIdx) {
+                if (nextIdx == 0) app.stopLiveStream() else app.stopContinuousBenchmark()
+                benchModeIdx = nextIdx
+            }
+        }
+        ev.apiLang?.let { lg ->
+            val idx = API_LANG_WIRES.indexOf(lg)
+            if (idx >= 0) apiLangIdx = idx
         }
     }
 
+    // Incoming video stream auto-opens Video Stream scene silently.
+    LaunchedEffect(sceneSync?.nonce) {
+        val ev = sceneSync ?: return@LaunchedEffect
+        tab = Destination.APPS.ordinal
+        activeScene = ev.scene
+    }
+
+    // Silent cross-device theme sync. Zero toasts!
     LaunchedEffect(themeSync?.nonce) {
         val ev = themeSync ?: return@LaunchedEffect
         if (darkTheme != ev.dark) {
             darkTheme = ev.dark
-            notify("Theme synced: ${if (ev.dark) "Dark" else "Light"} (${ev.from})")
         }
     }
 
@@ -206,7 +242,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                     ) {
                         AdbComLogo(markSize = 22.dp)
                         Spacer(Modifier.width(10.dp))
-                        Tag(BuildConfig.DEMO_NAME)
+                        Tag(myName)
                         Spacer(Modifier.weight(1f))
                         IconAction(
                             icon = if (darkTheme) Icons.Sun else Icons.Moon,
@@ -240,9 +276,16 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                                 selected = tab == index,
                                 onClick = {
                                     if (tab == Destination.APPS.ordinal && index != Destination.APPS.ordinal && activeScene == MiniAppScene.VIDEO_STREAM) {
-                                        exitActiveScene()
+                                        app.clearVideoStream()
+                                        activeScene = MiniAppScene.HOME
                                     }
                                     tab = index
+                                    app.broadcastNavSync(
+                                        tab = dest.wireId,
+                                        scene = if (dest == Destination.APPS) activeScene else MiniAppScene.HOME,
+                                        benchMode = benchWire(),
+                                        apiLang = apiLangWire(),
+                                    )
                                 },
                                 modifier = Modifier.weight(1f),
                             )
@@ -281,16 +324,23 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                                 app.clearVideoStream()
                             }
                             activeScene = next
-                            app.broadcastScene(next)
+                            app.broadcastNavSync(tab = "apps", scene = next, benchMode = benchWire(), apiLang = apiLangWire())
                         },
                         onNotify = notify,
                     )
                     Destination.BENCH -> DataStreamTab(
                         app = app,
+                        myName = myName,
                         peers = peers,
+                        benchTab = benchModeIdx,
+                        onSelectBenchTab = { next ->
+                            benchModeIdx = next
+                            app.broadcastNavSync(tab = "bench", scene = MiniAppScene.HOME, benchMode = if (next == 1) "events" else "throughput", apiLang = apiLangWire())
+                        },
                         benchRunning = benchRunning,
                         benchHistory = benchHistory,
                         continuousBench = continuousBench,
+                        inboundBench = inboundBench,
                         streamRunning = streamRunning,
                         streamRateHz = streamRateHz,
                         streamTarget = streamTarget,
@@ -300,6 +350,11 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         onNotify = notify,
                     )
                     Destination.API -> PlaygroundTab(
+                        langIndex = apiLangIdx,
+                        onSelectLang = { next ->
+                            apiLangIdx = next
+                            app.broadcastNavSync(tab = "api", scene = MiniAppScene.HOME, benchMode = benchWire(), apiLang = API_LANG_WIRES.getOrElse(next) { "kotlin" })
+                        },
                         onNotify = notify,
                     )
                     Destination.LOGS -> InspectorTab(

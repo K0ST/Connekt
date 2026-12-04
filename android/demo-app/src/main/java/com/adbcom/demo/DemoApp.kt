@@ -179,7 +179,29 @@ data class LiveEventItem(
     val timestamp: String,
 )
 
+data class NavSyncEvent(
+    val tab: String? = null,
+    val scene: MiniAppScene? = null,
+    val benchMode: String? = null,
+    val apiLang: String? = null,
+    val from: String = "",
+    val nonce: Long = 0L,
+)
+
+data class InboundBenchState(
+    val active: Boolean = false,
+    val fromLabel: String = "",
+    val mode: String = "upload",
+    val currentMbps: Double = 0.0,
+    val avgMbps: Double = 0.0,
+    val totalBytes: Long = 0L,
+    val packets: Int = 0,
+    val crcOk: Boolean = true,
+    val samples: List<Double> = emptyList(),
+)
+
 data class LiveEventRxState(
+    val active: Boolean = false,
     val total: Long = 0L,
     val rateHz: Double = 0.0,
     val lastFrom: String = "",
@@ -255,8 +277,44 @@ class DemoApp : Application() {
     private val _recentStreams = MutableStateFlow<List<StreamRecord>>(emptyList())
     val recentStreams: StateFlow<List<StreamRecord>> = _recentStreams.asStateFlow()
 
+    private val _myName = MutableStateFlow(PeerNames.pickRandom())
+    val myName: StateFlow<String> = _myName.asStateFlow()
+
+    private val _peerAliases = MutableStateFlow<Map<String, String>>(emptyMap())
+    val peerAliases: StateFlow<Map<String, String>> = _peerAliases.asStateFlow()
+
     private val _sceneSync = MutableStateFlow<SceneSyncEvent?>(null)
     val sceneSync: StateFlow<SceneSyncEvent?> = _sceneSync.asStateFlow()
+
+    private val _navSync = MutableStateFlow<NavSyncEvent?>(null)
+    val navSync: StateFlow<NavSyncEvent?> = _navSync.asStateFlow()
+
+    @Volatile
+    private var curTabWire: String = "hub"
+
+    @Volatile
+    private var curSceneWire: String = "home"
+
+    @Volatile
+    private var curBenchModeWire: String = "throughput"
+
+    @Volatile
+    private var curApiLangWire: String = "kotlin"
+
+    private val _inboundBench = MutableStateFlow(InboundBenchState())
+    val inboundBench: StateFlow<InboundBenchState> = _inboundBench.asStateFlow()
+
+    @Volatile
+    private var inboundBenchStartNs: Long = 0L
+
+    @Volatile
+    private var inboundBenchLastNs: Long = 0L
+
+    @Volatile
+    private var inboundBenchWatchdog: Job? = null
+
+    @Volatile
+    private var liveEventsRxWatchdog: Job? = null
 
     private val _themeSync = MutableStateFlow<ThemeSyncEvent?>(null)
     val themeSync: StateFlow<ThemeSyncEvent?> = _themeSync.asStateFlow()
@@ -534,9 +592,88 @@ class DemoApp : Application() {
         }
     }
 
+    fun displayNameFor(peerId: String, fallback: String = ""): String {
+        if (peerId == Target.PC) return "PC Hub"
+        if (peerId == Target.ALL) return "All"
+        if (peerId == Adbcom.peerId) return _myName.value
+        _peerAliases.value[peerId]?.takeIf { it.isNotBlank() }?.let { return it }
+        Adbcom.peers.value.firstOrNull { it.peerId == peerId }?.appName?.takeIf { it.isNotBlank() }?.let { return it }
+        return fallback.ifBlank { peerId }
+    }
+
+    fun reportNavState(tab: String, scene: MiniAppScene, benchMode: String, apiLang: String) {
+        curTabWire = tab
+        curSceneWire = scene.wireId
+        curBenchModeWire = benchMode
+        curApiLangWire = apiLang
+    }
+
+    fun broadcastNavSync(
+        tab: String,
+        scene: MiniAppScene = MiniAppScene.HOME,
+        benchMode: String? = null,
+        apiLang: String? = null,
+    ) {
+        curTabWire = tab
+        curSceneWire = scene.wireId
+        if (benchMode != null) curBenchModeWire = benchMode
+        if (apiLang != null) curApiLangWire = apiLang
+        val obj = JSONObject().apply {
+            put("tab", tab)
+            put("scene", scene.wireId)
+            if (benchMode != null) put("bench_mode", benchMode)
+            if (apiLang != null) put("api_lang", apiLang)
+        }
+        Adbcom.channel("scene_sync").post(obj.toString(), to = Target.ALL)
+    }
+
     fun broadcastScene(scene: MiniAppScene) {
-        val body = JSONObject().put("scene", scene.wireId).toString()
-        Adbcom.channel("scene_sync").post(body, to = Target.ALL)
+        broadcastNavSync(tab = "apps", scene = scene)
+    }
+
+    private fun postBenchSync(kind: String, state: String, target: String) {
+        val obj = JSONObject().apply {
+            put("kind", kind)
+            put("state", state)
+            put("from", _myName.value)
+        }
+        Adbcom.channel("bench_sync").post(obj.toString(), to = target)
+    }
+
+    private fun recordInboundBenchPacket(srcPeerId: String, byteLen: Int, mode: String, crcOk: Boolean) {
+        val nowNs = System.nanoTime()
+        val from = resolvePeerLabel(srcPeerId)
+        val cur = _inboundBench.value
+        val freshSession = !cur.active || cur.fromLabel != from || inboundBenchStartNs == 0L
+        if (freshSession) {
+            inboundBenchStartNs = nowNs
+            inboundBenchLastNs = nowNs
+        }
+        val dtSec = ((nowNs - inboundBenchLastNs) / 1_000_000_000.0).coerceAtLeast(0.005)
+        inboundBenchLastNs = nowNs
+        val roundBytes = if (mode == "roundtrip") byteLen.toLong() * 2L else byteLen.toLong()
+        val newTotal = if (freshSession) roundBytes else cur.totalBytes + roundBytes
+        val allSec = ((nowNs - inboundBenchStartNs) / 1_000_000_000.0).coerceAtLeast(0.01)
+        val avgMbps = (newTotal.toDouble() / (1024.0 * 1024.0)) / allSec
+        val instMbps = if (freshSession) avgMbps else ((roundBytes.toDouble() / (1024.0 * 1024.0)) / dtSec).coerceAtMost(500.0)
+        val nextSamples = ((if (freshSession) emptyList() else cur.samples) + instMbps).takeLast(32)
+        _inboundBench.value = InboundBenchState(
+            active = true,
+            fromLabel = from,
+            mode = mode,
+            currentMbps = instMbps,
+            avgMbps = avgMbps,
+            totalBytes = newTotal,
+            packets = if (freshSession) 1 else cur.packets + 1,
+            crcOk = crcOk,
+            samples = nextSamples,
+        )
+        inboundBenchWatchdog?.cancel()
+        inboundBenchWatchdog = appScope.launch {
+            delay(1_800L)
+            _inboundBench.value = InboundBenchState()
+            inboundBenchStartNs = 0L
+        }
     }
 
     fun setStreamPolicy(policy: StreamPolicy) {
@@ -560,14 +697,48 @@ class DemoApp : Application() {
         Adbcom.init(this) {
             enableAdb = true
             adbReversePort = 19527
-            appName = "AdbCom ${BuildConfig.DEMO_NAME}"
+            appName = _myName.value
+        }
+
+        // Auto-deduplicate random English names across all connected peers.
+        Adbcom.channel("peer_alias").onMessage { msg ->
+            val obj = runCatching { JSONObject(msg.text) }.getOrNull() ?: return@onMessage
+            val pid = obj.optString("peer_id", msg.src).ifBlank { msg.src }
+            val name = obj.optString("name", "").trim()
+            if (pid.isNotEmpty() && name.isNotEmpty()) {
+                _peerAliases.update { it + (pid to name) }
+            }
+        }
+        appScope.launch {
+            Adbcom.peers.collect { list ->
+                val mine = _myName.value
+                val others = list.filter { it.peerId != Adbcom.peerId }
+                val used = others.map { p ->
+                    (_peerAliases.value[p.peerId] ?: p.appName).trim()
+                }.filter { it.isNotEmpty() }.toSet()
+                val conflict = others.any { p ->
+                    val otherName = (_peerAliases.value[p.peerId] ?: p.appName).trim()
+                    otherName.equals(mine, ignoreCase = true) && Adbcom.peerId > p.peerId
+                }
+                if (conflict) {
+                    val fresh = PeerNames.pickRandom(used + mine)
+                    _myName.value = fresh
+                    _peerAliases.update { it + (Adbcom.peerId to fresh) }
+                    val body = JSONObject().put("peer_id", Adbcom.peerId).put("name", fresh).toString()
+                    Adbcom.channel("peer_alias").post(body, to = Target.ALL)
+                } else if (_peerAliases.value[Adbcom.peerId] == mine) {
+                    // Re-broadcast renamed alias when peers join so newcomers stay in sync.
+                    val body = JSONObject().put("peer_id", Adbcom.peerId).put("name", mine).toString()
+                    Adbcom.channel("peer_alias").post(body, to = Target.ALL)
+                }
+            }
         }
 
         recordLog(
             direction = LogDirection.SYSTEM,
             channel = "init",
             peer = Adbcom.peerId,
-            summary = "SDK initialized as ${BuildConfig.DEMO_LABEL} (${Adbcom.peerId})",
+            summary = "SDK initialized as ${_myName.value} (${Adbcom.peerId})",
         )
 
         // Observe all incoming unidirectional DATA messages.
@@ -661,6 +832,7 @@ class DemoApp : Application() {
         Adbcom.channel("bench_sink").onRequest { req ->
             val bytes = req.bytes
             val crc = crc32Hex(bytes)
+            recordInboundBenchPacket(req.src, bytes.size, "upload", true)
             recordLog(
                 direction = LogDirection.IN_REQ,
                 channel = "bench_sink",
@@ -678,6 +850,7 @@ class DemoApp : Application() {
         // Demo RPC 6: binary benchmark echo returning bytes verbatim.
         Adbcom.channel("bench_echo").onRequest { req ->
             val bytes = req.bytes
+            recordInboundBenchPacket(req.src, bytes.size, "roundtrip", true)
             recordLog(
                 direction = LogDirection.IN_REQ,
                 channel = "bench_echo",
@@ -1082,22 +1255,52 @@ class DemoApp : Application() {
             }
         }
 
-        // Cross-device scene sync for Apps showcase (`scene_sync` channel).
+        // Cross-device full navigation & feature sync (`scene_sync` channel, silent).
         Adbcom.channel("scene_sync").onMessage { msg ->
             if (msg.src == Adbcom.peerId) return@onMessage
-            val sceneId = runCatching { JSONObject(msg.text).optString("scene", "") }.getOrDefault("")
-            val scene = MiniAppScene.entries.firstOrNull { it.wireId == sceneId } ?: return@onMessage
-            if (scene == MiniAppScene.HOME) {
+            val obj = runCatching { JSONObject(msg.text) }.getOrNull() ?: return@onMessage
+            val tabWire = obj.optString("tab", "").ifBlank { null }
+            val sceneId = obj.optString("scene", "")
+            val scene = MiniAppScene.entries.firstOrNull { it.wireId == sceneId }
+            val benchMode = obj.optString("bench_mode", "").ifBlank { null }
+            val apiLang = obj.optString("api_lang", "").ifBlank { null }
+            if (scene == MiniAppScene.HOME || (tabWire != null && tabWire != "apps")) {
                 clearVideoStream()
             }
-            _sceneSync.value = SceneSyncEvent(
+            if (tabWire != null) curTabWire = tabWire
+            if (scene != null) curSceneWire = scene.wireId
+            if (benchMode != null) curBenchModeWire = benchMode
+            if (apiLang != null) curApiLangWire = apiLang
+            _navSync.value = NavSyncEvent(
+                tab = tabWire,
                 scene = scene,
+                benchMode = benchMode,
+                apiLang = apiLang,
                 from = resolvePeerLabel(msg.src),
                 nonce = entryIdSeq.getAndIncrement(),
             )
         }
 
-        // Cross-device theme sync (`theme_sync` channel): toggling dark/light updates every connected device.
+        // Bench live start/stop sync (`bench_sync` channel): receiver displays live metrics and restores on stop.
+        Adbcom.channel("bench_sync").onMessage { msg ->
+            if (msg.src == Adbcom.peerId) return@onMessage
+            val obj = runCatching { JSONObject(msg.text) }.getOrNull() ?: return@onMessage
+            val kind = obj.optString("kind", "")
+            val st = obj.optString("state", "")
+            if (kind == "throughput" && st == "stop") {
+                inboundBenchWatchdog?.cancel()
+                inboundBenchStartNs = 0L
+                _inboundBench.value = InboundBenchState()
+            } else if (kind == "events" && st == "stop") {
+                liveEventsRxWatchdog?.cancel()
+                _liveEventsRx.value = LiveEventRxState()
+            } else if (kind == "events" && st == "start") {
+                val from = obj.optString("from", resolvePeerLabel(msg.src)).ifBlank { resolvePeerLabel(msg.src) }
+                _liveEventsRx.update { it.copy(active = true, lastFrom = from) }
+            }
+        }
+
+        // Cross-device theme sync (`theme_sync` channel): toggling dark/light updates every connected device silently.
         Adbcom.channel("theme_sync").onMessage { msg ->
             if (msg.src == Adbcom.peerId) return@onMessage
             val theme = runCatching { JSONObject(msg.text).optString("theme", "") }.getOrDefault("")
@@ -1111,14 +1314,38 @@ class DemoApp : Application() {
             )
         }
 
-        // Demo RPC 12: return current theme & live_events rx counters (for live E2E verification).
+        // Demo RPC 12b: remote control for continuous throughput benchmark (for live E2E verification).
+        Adbcom.channel("bench_ctl").onRequest { req ->
+            val obj = runCatching { JSONObject(req.text.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+            val act = obj.optString("action", "stop")
+            val dst = obj.optString("target", Target.PC).ifBlank { Target.PC }
+            val kb = obj.optInt("size_kb", 1024).coerceIn(64, 4096)
+            if (act == "start") {
+                startContinuousBenchmark(dst, kb, BenchmarkMode.UPLOAD)
+            } else {
+                stopContinuousBenchmark()
+            }
+            Payload.of(JSONObject().put("running", _continuousBench.value.running).toString())
+        }
+
+        // Demo RPC 12: return live UI, theme, name & bench state (for live E2E verification).
         Adbcom.channel("theme_state").onRequest {
             val rx = _liveEventsRx.value
+            val inBench = _inboundBench.value
             val obj = JSONObject().apply {
                 put("dark", currentDarkTheme)
+                put("my_name", _myName.value)
+                put("tab", curTabWire)
+                put("scene", curSceneWire)
+                put("bench_mode", curBenchModeWire)
+                put("api_lang", curApiLangWire)
+                put("rx_active", rx.active)
                 put("rx_total", rx.total)
                 put("rx_hz", rx.rateHz)
                 put("rx_from", rx.lastFrom)
+                put("inbound_bench_active", inBench.active)
+                put("inbound_bench_mbps", inBench.currentMbps)
+                put("inbound_bench_total", inBench.totalBytes)
                 put("bench_continuous", _continuousBench.value.running)
                 put("bench_mbps", _continuousBench.value.currentMbps)
                 put("stream_running", _streamRunning.value)
@@ -1126,7 +1353,7 @@ class DemoApp : Application() {
             Payload.of(obj.toString())
         }
 
-        // Live Events receiver (`live_events` channel): displays real-time incoming events in Bench -> Live Events.
+        // Live Events receiver (`live_events` channel): displays real-time incoming events and auto-restores on idle.
         Adbcom.channel("live_events").onMessage { msg ->
             if (msg.src == Adbcom.peerId) return@onMessage
             val fromLabel = resolvePeerLabel(msg.src)
@@ -1159,11 +1386,17 @@ class DemoApp : Application() {
             )
             _liveEventsRx.update { cur ->
                 cur.copy(
+                    active = true,
                     total = cur.total + 1L,
                     rateHz = nextHz ?: cur.rateHz,
                     lastFrom = fromLabel,
                     recent = (listOf(item) + cur.recent).take(25),
                 )
+            }
+            liveEventsRxWatchdog?.cancel()
+            liveEventsRxWatchdog = appScope.launch {
+                delay(1_800L)
+                _liveEventsRx.value = LiveEventRxState()
             }
         }
 
@@ -1290,6 +1523,7 @@ class DemoApp : Application() {
 
         val intervalMs = (1000L / clamped).coerceAtLeast(16L)
         val dstLabel = resolvePeerLabel(target)
+        postBenchSync("events", "start", target)
         recordLog(
             direction = LogDirection.SYSTEM,
             channel = "live_events",
@@ -1305,7 +1539,7 @@ class DemoApp : Application() {
                 val load = String.format(Locale.US, "%.2f", 0.25 + ((seq * 13) % 60) / 100.0)
                 val payloadJson = JSONObject().apply {
                     put("seq", seq)
-                    put("from", BuildConfig.DEMO_LABEL)
+                    put("from", _myName.value)
                     put("to", dstLabel)
                     put("ts", ts)
                     put("load", load)
@@ -1341,6 +1575,7 @@ class DemoApp : Application() {
         streamJob = null
         if (_streamRunning.value) {
             _streamRunning.value = false
+            postBenchSync("events", "stop", _streamTarget.value)
             recordLog(
                 direction = LogDirection.SYSTEM,
                 channel = "live_events",
@@ -1363,6 +1598,7 @@ class DemoApp : Application() {
         stopLiveStream()
         continuousBenchJob?.cancel()
         _benchRunning.value = true
+        postBenchSync("throughput", "start", target)
         _continuousBench.value = ContinuousBenchStats(
             running = true,
             target = target,
@@ -1439,11 +1675,13 @@ class DemoApp : Application() {
 
     @Synchronized
     fun stopContinuousBenchmark() {
+        val dst = _continuousBench.value.target
         continuousBenchJob?.cancel()
         continuousBenchJob = null
         if (_continuousBench.value.running) {
             _continuousBench.update { it.copy(running = false) }
             _benchRunning.value = false
+            postBenchSync("throughput", "stop", dst)
         }
     }
 
@@ -1619,11 +1857,7 @@ class DemoApp : Application() {
         _logs.value = emptyList()
     }
 
-    private fun resolvePeerLabel(peerId: String): String {
-        if (peerId == Target.PC) return "PC"
-        if (peerId == Target.ALL) return "All"
-        return Adbcom.peers.value.firstOrNull { it.peerId == peerId }?.appName?.ifBlank { peerId } ?: peerId
-    }
+    private fun resolvePeerLabel(peerId: String): String = displayNameFor(peerId)
 
     private fun sanitizeFileName(raw: String, fallback: String): String {
         val cleaned = raw

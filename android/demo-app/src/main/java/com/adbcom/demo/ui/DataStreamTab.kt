@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,9 +42,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.adbcom.demo.BenchResult
 import com.adbcom.demo.BenchmarkMode
-import com.adbcom.demo.BuildConfig
 import com.adbcom.demo.ContinuousBenchStats
 import com.adbcom.demo.DemoApp
+import com.adbcom.demo.InboundBenchState
 import com.adbcom.demo.LiveEventItem
 import com.adbcom.demo.LiveEventRxState
 import com.adbcom.sdk.Adbcom
@@ -61,10 +60,14 @@ private const val DOT = " \u00B7 "
 @Composable
 fun DataStreamTab(
     app: DemoApp,
+    myName: String,
     peers: List<PeerInfo>,
+    benchTab: Int,
+    onSelectBenchTab: (Int) -> Unit,
     benchRunning: Boolean,
     benchHistory: List<BenchResult>,
     continuousBench: ContinuousBenchStats,
+    inboundBench: InboundBenchState,
     streamRunning: Boolean,
     streamRateHz: Int,
     streamTarget: String,
@@ -77,8 +80,6 @@ fun DataStreamTab(
     val scope = rememberCoroutineScope()
     val otherPeers = peers.filter { it.peerId != Adbcom.peerId }
 
-    // Mutually exclusive top switch: 0 = Throughput, 1 = Live Events
-    var benchTab by rememberSaveable { mutableIntStateOf(0) }
     var target by rememberSaveable { mutableStateOf(Target.PC) }
     var sizeIndex by rememberSaveable { mutableIntStateOf(1) }
     var continuousMode by rememberSaveable { mutableIntStateOf(1) } // 0 = Single, 1 = Continuous
@@ -97,9 +98,7 @@ fun DataStreamTab(
     val eventTargetLabel = when (effectiveEventTarget) {
         Target.PC -> "PC Hub"
         Target.ALL -> "All (${otherPeers.size + 1})"
-        else -> otherPeers.firstOrNull { it.peerId == effectiveEventTarget }?.let { p ->
-            p.model.ifBlank { p.appName.ifBlank { p.peerId } }
-        } ?: effectiveEventTarget
+        else -> app.displayNameFor(effectiveEventTarget)
     }
 
     val mode = BenchmarkMode.entries[dirIndex]
@@ -110,7 +109,7 @@ fun DataStreamTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Exclusive Mode Switcher
+        // Mutually exclusive top switch (also synced across all devices).
         item {
             Segmented(
                 options = listOf("Throughput", "Live Events"),
@@ -118,152 +117,43 @@ fun DataStreamTab(
                 onSelect = { next ->
                     if (next != benchTab) {
                         if (next == 0) app.stopLiveStream() else app.stopContinuousBenchmark()
-                        benchTab = next
+                        onSelectBenchTab(next)
                     }
                 },
             )
         }
 
         if (benchTab == 0) {
-            // MODE A: Throughput Test (Single or Infinite Continuous)
-            item {
-                AppCard(contentPadding = PaddingValues(0.dp)) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        CardHeader(
-                            title = "Throughput test",
-                            subtitle = "CRC32-verified transfer speed over active USB or LAN link.",
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        FieldLabel("Target")
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Chip(
-                                label = "PC Hub",
-                                icon = Icons.Monitor,
-                                selected = effectiveBenchTarget == Target.PC,
-                                onClick = { target = Target.PC },
-                            )
-                            otherPeers.forEach { p ->
-                                Chip(
-                                    label = p.model.ifBlank { p.appName.ifBlank { p.peerId } },
-                                    icon = Icons.Smartphone,
-                                    selected = effectiveBenchTarget == p.peerId,
-                                    onClick = { target = p.peerId },
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(12.dp))
-                        FieldLabel("Packet size")
-                        Spacer(Modifier.height(6.dp))
-                        Segmented(
-                            options = SIZE_TABS,
-                            selectedIndex = sizeIndex,
-                            onSelect = { if (!continuousBench.running) sizeIndex = it },
-                            mono = true,
-                        )
-
-                        Spacer(Modifier.height(12.dp))
-                        FieldLabel("Mode")
-                        Spacer(Modifier.height(6.dp))
-                        Segmented(
-                            options = listOf("Single", "Continuous"),
-                            selectedIndex = continuousMode,
-                            onSelect = { if (!continuousBench.running) continuousMode = it },
-                        )
-
-                        Spacer(Modifier.height(12.dp))
-                        FieldLabel("Direction")
-                        Spacer(Modifier.height(6.dp))
-                        Segmented(
-                            options = listOf("Upload", "Round-trip"),
-                            selectedIndex = dirIndex,
-                            onSelect = { if (!continuousBench.running) dirIndex = it },
-                        )
-
-                        Spacer(Modifier.height(16.dp))
-                        if (continuousBench.running) {
-                            SecondaryButton(
-                                text = "Stop Continuous Test",
-                                icon = Icons.Stop,
-                                danger = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { app.stopContinuousBenchmark() },
-                            )
-                        } else if (continuousMode == 1) {
-                            PrimaryButton(
-                                text = "Start Continuous (${SIZE_TABS[sizeIndex]})",
-                                icon = Icons.Zap,
-                                enabled = !benchRunning,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    app.startContinuousBenchmark(effectiveBenchTarget, SIZES_KB[sizeIndex], mode)
-                                },
-                            )
-                        } else {
-                            PrimaryButton(
-                                text = if (benchRunning) "Transferring..." else "Run ${SIZE_TABS[sizeIndex]} Once",
-                                icon = Icons.Zap,
-                                enabled = !benchRunning,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    scope.launch {
-                                        val res = app.runBenchmark(effectiveBenchTarget, SIZES_KB[sizeIndex], mode)
-                                        onNotify(
-                                            if (res.error != null) "Failed: ${res.error}"
-                                            else String.format(Locale.US, "%.1f MB/s (%s)", res.mbPerSec, if (res.verified) "CRC OK" else "Mismatch"),
-                                        )
-                                    }
-                                },
-                            )
-                        }
-                    }
-
-                    if (benchRunning || continuousBench.running) {
+            if (inboundBench.active && !continuousBench.running) {
+                // LIVE RECEIVER MODE: automatically shown when another device starts Throughput toward this phone.
+                item {
+                    AppCard(contentPadding = PaddingValues(0.dp)) {
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth().height(2.dp),
                             color = c.accent,
                             trackColor = c.borderSubtle,
                         )
-                    } else {
-                        Divider()
-                    }
-
-                    // Live Metric Hero & Sparkline
-                    val showContinuous = continuousBench.running || continuousBench.iterations > 0
-                    if (showContinuous) {
                         Column(
                             modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                StatusDot(
-                                    color = if (continuousBench.running) c.accent else c.text3,
-                                    size = 7.dp,
-                                    pulse = continuousBench.running,
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                StatusDot(color = c.accent, size = 8.dp, pulse = true)
                                 Text(
-                                    text = if (continuousBench.running) {
-                                        "LIVE$DOT${transportLabel(continuousBench.transport)}"
-                                    } else {
-                                        "STOPPED$DOT${continuousBench.iterations} packets"
-                                    },
+                                    text = "RECEIVING FROM ${inboundBench.fromLabel.uppercase(Locale.US)}",
                                     style = AdbComType.tag,
-                                    color = if (continuousBench.running) c.accentText else c.text3,
+                                    color = c.accentText,
                                 )
                                 Spacer(Modifier.weight(1f))
-                                Tag(
-                                    if (continuousBench.verified) "CRC32 OK" else "Mismatch",
-                                    if (continuousBench.verified) Tone.Success else Tone.Danger,
-                                )
+                                Tag(if (inboundBench.crcOk) "CRC32 OK" else "MISMATCH", if (inboundBench.crcOk) Tone.Success else Tone.Danger)
                             }
 
                             Row(verticalAlignment = Alignment.Bottom) {
                                 Text(
-                                    text = String.format(Locale.US, "%.1f", continuousBench.currentMbps),
+                                    text = String.format(Locale.US, "%.1f", inboundBench.currentMbps),
                                     style = AdbComType.display,
                                     color = c.text1,
                                 )
@@ -272,179 +162,265 @@ fun DataStreamTab(
                             }
 
                             Row {
-                                Stat("Avg", String.format(Locale.US, "%.1f MB/s", continuousBench.avgMbps), Modifier.weight(1f))
-                                Stat("Total", formatLongBytes(continuousBench.totalBytes), Modifier.weight(1f))
-                                Stat("RTT", String.format(Locale.US, "%.1f ms", continuousBench.lastRttMs), Modifier.weight(1f))
+                                Stat("Avg", String.format(Locale.US, "%.1f MB/s", inboundBench.avgMbps), Modifier.weight(1f))
+                                Stat("Received", formatLongBytes(inboundBench.totalBytes), Modifier.weight(1f))
+                                Stat("Packets", inboundBench.packets.toString(), Modifier.weight(1f))
                             }
 
-                            if (continuousBench.samples.size >= 2) {
+                            if (inboundBench.samples.size >= 2) {
                                 SparklineChart(
-                                    samples = continuousBench.samples,
+                                    samples = inboundBench.samples,
                                     accent = c.accent,
                                     border = c.borderSubtle,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(84.dp),
+                                    modifier = Modifier.fillMaxWidth().height(92.dp),
                                 )
                             }
-                            if (continuousBench.error != null) {
-                                Text("Error: ${continuousBench.error}", style = AdbComType.caption, color = c.danger)
+                            Text(
+                                text = "Live inbound throughput test in progress. Screen restores automatically when sender stops.",
+                                style = AdbComType.caption,
+                                color = c.text3,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // NORMAL / SENDER MODE: Throughput Test (Single or Continuous)
+                item {
+                    AppCard(contentPadding = PaddingValues(0.dp)) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            CardHeader(
+                                title = "Throughput test",
+                                subtitle = "CRC32-verified speed over active USB or LAN link.",
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            FieldLabel("Target")
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Chip(
+                                    label = "PC Hub",
+                                    icon = Icons.Monitor,
+                                    selected = effectiveBenchTarget == Target.PC,
+                                    onClick = { target = Target.PC },
+                                )
+                                otherPeers.forEach { p ->
+                                    Chip(
+                                        label = app.displayNameFor(p.peerId, p.appName),
+                                        icon = Icons.Smartphone,
+                                        selected = effectiveBenchTarget == p.peerId,
+                                        onClick = { target = p.peerId },
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+                            FieldLabel("Packet size")
+                            Spacer(Modifier.height(6.dp))
+                            Segmented(
+                                options = SIZE_TABS,
+                                selectedIndex = sizeIndex,
+                                onSelect = { if (!continuousBench.running) sizeIndex = it },
+                                mono = true,
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+                            FieldLabel("Mode")
+                            Spacer(Modifier.height(6.dp))
+                            Segmented(
+                                options = listOf("Single", "Continuous"),
+                                selectedIndex = continuousMode,
+                                onSelect = { if (!continuousBench.running) continuousMode = it },
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+                            FieldLabel("Direction")
+                            Spacer(Modifier.height(6.dp))
+                            Segmented(
+                                options = listOf("Upload", "Round-trip"),
+                                selectedIndex = dirIndex,
+                                onSelect = { if (!continuousBench.running) dirIndex = it },
+                            )
+
+                            Spacer(Modifier.height(16.dp))
+                            if (continuousBench.running) {
+                                SecondaryButton(
+                                    text = "Stop Continuous Test",
+                                    icon = Icons.Stop,
+                                    danger = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { app.stopContinuousBenchmark() },
+                                )
+                            } else if (continuousMode == 1) {
+                                PrimaryButton(
+                                    text = "Start Continuous (${SIZE_TABS[sizeIndex]})",
+                                    icon = Icons.Zap,
+                                    enabled = !benchRunning,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        app.startContinuousBenchmark(effectiveBenchTarget, SIZES_KB[sizeIndex], mode)
+                                    },
+                                )
+                            } else {
+                                PrimaryButton(
+                                    text = if (benchRunning) "Transferring..." else "Run ${SIZE_TABS[sizeIndex]} Once",
+                                    icon = Icons.Zap,
+                                    enabled = !benchRunning,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        scope.launch {
+                                            val res = app.runBenchmark(effectiveBenchTarget, SIZES_KB[sizeIndex], mode)
+                                            if (res.error != null) onNotify("Failed: ${res.error}")
+                                        }
+                                    },
+                                )
                             }
                         }
-                    } else if (latest != null && latest.error == null) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                Text(String.format(Locale.US, "%.1f", latest.mbPerSec), style = AdbComType.display, color = c.text1)
-                                Spacer(Modifier.width(6.dp))
-                                Text("MB/s", style = AdbComType.label, color = c.text3, modifier = Modifier.padding(bottom = 6.dp))
-                                Spacer(Modifier.weight(1f))
-                                Tag(if (latest.verified) "CRC32 OK" else "Mismatch", if (latest.verified) Tone.Success else Tone.Danger)
-                            }
-                            Row {
-                                Stat("Elapsed", String.format(Locale.US, "%.1f ms", latest.elapsedMs), Modifier.weight(1f))
-                                Stat("Size", DemoApp.formatBytes(latest.sizeKb * 1024), Modifier.weight(1f))
-                                Stat("CRC32", latest.crc32, Modifier.weight(1.1f))
-                            }
+
+                        if (benchRunning || continuousBench.running) {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(2.dp),
+                                color = c.accent,
+                                trackColor = c.borderSubtle,
+                            )
+                        } else {
+                            Divider()
                         }
-                    } else {
-                        Text(
-                            text = latest?.error?.let { "Last run failed: $it" }
-                                ?: "Pick Continuous to watch real-time speed & seamless USB/Wi-Fi failover.",
-                            style = AdbComType.bodySm,
-                            color = if (latest?.error != null) c.danger else c.text3,
-                            modifier = Modifier.padding(16.dp),
-                        )
+
+                        val showContinuous = continuousBench.running || continuousBench.iterations > 0
+                        if (showContinuous) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    StatusDot(
+                                        color = if (continuousBench.running) c.accent else c.text3,
+                                        size = 7.dp,
+                                        pulse = continuousBench.running,
+                                    )
+                                    Text(
+                                        text = if (continuousBench.running) {
+                                            "SENDING$DOT${transportLabel(continuousBench.transport)}"
+                                        } else {
+                                            "STOPPED$DOT${continuousBench.iterations} packets"
+                                        },
+                                        style = AdbComType.tag,
+                                        color = if (continuousBench.running) c.accentText else c.text3,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    Tag(
+                                        if (continuousBench.verified) "CRC32 OK" else "Mismatch",
+                                        if (continuousBench.verified) Tone.Success else Tone.Danger,
+                                    )
+                                }
+
+                                Row(verticalAlignment = Alignment.Bottom) {
+                                    Text(
+                                        text = String.format(Locale.US, "%.1f", continuousBench.currentMbps),
+                                        style = AdbComType.display,
+                                        color = c.text1,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("MB/s", style = AdbComType.label, color = c.text3, modifier = Modifier.padding(bottom = 6.dp))
+                                }
+
+                                Row {
+                                    Stat("Avg", String.format(Locale.US, "%.1f MB/s", continuousBench.avgMbps), Modifier.weight(1f))
+                                    Stat("Total", formatLongBytes(continuousBench.totalBytes), Modifier.weight(1f))
+                                    Stat("RTT", String.format(Locale.US, "%.1f ms", continuousBench.lastRttMs), Modifier.weight(1f))
+                                }
+
+                                if (continuousBench.samples.size >= 2) {
+                                    SparklineChart(
+                                        samples = continuousBench.samples,
+                                        accent = c.accent,
+                                        border = c.borderSubtle,
+                                        modifier = Modifier.fillMaxWidth().height(84.dp),
+                                    )
+                                }
+                                if (continuousBench.error != null) {
+                                    Text("Error: ${continuousBench.error}", style = AdbComType.caption, color = c.danger)
+                                }
+                            }
+                        } else if (latest != null && latest.error == null) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(verticalAlignment = Alignment.Bottom) {
+                                    Text(String.format(Locale.US, "%.1f", latest.mbPerSec), style = AdbComType.display, color = c.text1)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("MB/s", style = AdbComType.label, color = c.text3, modifier = Modifier.padding(bottom = 6.dp))
+                                    Spacer(Modifier.weight(1f))
+                                    Tag(if (latest.verified) "CRC32 OK" else "Mismatch", if (latest.verified) Tone.Success else Tone.Danger)
+                                }
+                                Row {
+                                    Stat("Elapsed", String.format(Locale.US, "%.1f ms", latest.elapsedMs), Modifier.weight(1f))
+                                    Stat("Size", DemoApp.formatBytes(latest.sizeKb * 1024), Modifier.weight(1f))
+                                    Stat("CRC32", latest.crc32, Modifier.weight(1.1f))
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = latest?.error?.let { "Last run failed: $it" }
+                                    ?: "Start Continuous to watch live speed across USB / LAN failover.",
+                                style = AdbComType.bodySm,
+                                color = if (latest?.error != null) c.danger else c.text3,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
                     }
                 }
             }
         } else {
-            // MODE B: Live Events (Clear Sender -> Receiver Direction)
-            item {
-                AppCard(contentPadding = PaddingValues(16.dp)) {
-                    CardHeader(
-                        title = "Live events",
-                        subtitle = "Real-time event stream with explicit sender and receiver.",
-                        trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StatusDot(if (streamRunning) c.success else c.text3, size = 7.dp, pulse = streamRunning)
-                                Text(if (streamRunning) "LIVE" else "IDLE", style = AdbComType.tag, color = if (streamRunning) c.success else c.text3)
+            // MODE B: Live Events (Live Receiver Mode when another peer is streaming, else Sender Mode)
+            if (liveEventsRx.active && !streamRunning) {
+                item {
+                    AppCard(contentPadding = PaddingValues(16.dp)) {
+                        CardHeader(
+                            title = "Receiving live events",
+                            subtitle = "Screen restores automatically when sender stops.",
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusDot(c.success, size = 7.dp, pulse = true)
+                                    Text("LIVE", style = AdbComType.tag, color = c.success)
+                                }
+                            },
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.surface2)
+                                .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("SENDER", style = AdbComType.tag, color = c.text3)
+                                Text(liveEventsRx.lastFrom.ifBlank { "Remote" }, style = AdbComType.label, color = c.text1, maxLines = 1)
                             }
-                        },
-                    )
-                    Spacer(Modifier.height(14.dp))
-
-                    // Explicit Sender -> Receiver Flow Banner
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.surface2)
-                            .border(1.dp, c.border, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("SENDER", style = AdbComType.tag, color = c.text3)
-                            Text(BuildConfig.DEMO_NAME, style = AdbComType.label, color = c.text1, maxLines = 1)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Tag(String.format(Locale.US, "%.0f /s", liveEventsRx.rateHz), Tone.Success)
+                                Spacer(Modifier.height(2.dp))
+                                LcIcon(Icons.Out, tint = c.accentText, size = 14.dp)
+                            }
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("RECEIVER", style = AdbComType.tag, color = c.text3)
+                                Text(myName, style = AdbComType.label, color = c.accentText, maxLines = 1)
+                            }
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Tag("$streamRateHz /s", if (streamRunning) Tone.Success else Tone.Neutral)
-                            Spacer(Modifier.height(2.dp))
-                            LcIcon(Icons.Out, tint = if (streamRunning) c.accentText else c.text3, size = 14.dp)
+
+                        Spacer(Modifier.height(14.dp))
+                        Row {
+                            Stat("Received", liveEventsRx.total.toString(), Modifier.weight(1f))
+                            Stat("Live rate", String.format(Locale.US, "%.1f /s", liveEventsRx.rateHz), Modifier.weight(1f))
                         }
-                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("RECEIVER", style = AdbComType.tag, color = c.text3)
-                            Text(eventTargetLabel, style = AdbComType.label, color = c.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
 
-                    Spacer(Modifier.height(14.dp))
-                    FieldLabel("Send to")
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Chip(
-                            label = "PC Hub",
-                            icon = Icons.Monitor,
-                            selected = effectiveEventTarget == Target.PC,
-                            onClick = { app.setStreamTarget(Target.PC) },
-                        )
-                        otherPeers.forEach { p ->
-                            Chip(
-                                label = p.model.ifBlank { p.appName.ifBlank { p.peerId } },
-                                icon = Icons.Smartphone,
-                                selected = effectiveEventTarget == p.peerId,
-                                onClick = { app.setStreamTarget(p.peerId) },
-                            )
-                        }
-                        Chip(
-                            label = "All (${otherPeers.size + 1})",
-                            icon = Icons.Radio,
-                            selected = effectiveEventTarget == Target.ALL,
-                            onClick = { app.setStreamTarget(Target.ALL) },
-                        )
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FieldLabel("Rate")
-                        Spacer(Modifier.weight(1f))
-                        Text("$streamRateHz msg/s", style = AdbComType.monoSm, color = c.accentText)
-                    }
-                    Slider(
-                        value = streamRateHz.toFloat().coerceIn(1f, 60f),
-                        onValueChange = { app.setStreamRate(it.toInt().coerceIn(1, 60)) },
-                        valueRange = 1f..60f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = c.accent,
-                            activeTrackColor = c.accent,
-                            inactiveTrackColor = c.border,
-                        ),
-                    )
-
-                    Spacer(Modifier.height(6.dp))
-                    if (streamRunning) {
-                        SecondaryButton(
-                            text = "Stop Live Event Stream",
-                            icon = Icons.Stop,
-                            danger = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { app.stopLiveStream() },
-                        )
-                    } else {
-                        PrimaryButton(
-                            text = "Start Stream -> $eventTargetLabel",
-                            icon = Icons.Play,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { app.startLiveStream(streamRateHz, effectiveEventTarget) },
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    Divider()
-                    Spacer(Modifier.height(12.dp))
-                    Row {
-                        Stat("Sent", streamSentCount.toString(), Modifier.weight(1f))
-                        Stat("Received", liveEventsRx.total.toString(), Modifier.weight(1f))
-                        Stat("Rx rate", String.format(Locale.US, "%.0f /s", liveEventsRx.rateHz), Modifier.weight(1f))
-                    }
-
-                    // Show incoming events if receiving, else outgoing events
-                    val feed = if (liveEventsRx.recent.isNotEmpty() && !streamRunning) liveEventsRx.recent else liveEventsOut.ifEmpty { liveEventsRx.recent }
-                    if (feed.isNotEmpty()) {
                         Spacer(Modifier.height(12.dp))
-                        val feedTitle = if (feed.first().direction == "in") {
-                            "Receiving from ${liveEventsRx.lastFrom}"
-                        } else {
-                            "Streaming to $eventTargetLabel"
-                        }
-                        Overline(feedTitle)
-                        Spacer(Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            feed.take(5).forEach { ev ->
+                            liveEventsRx.recent.take(6).forEach { ev ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -454,8 +430,140 @@ fun DataStreamTab(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Tag(if (ev.direction == "in") "IN" else "OUT", if (ev.direction == "in") Tone.Success else Tone.Info)
+                                    Tag("IN", Tone.Success)
                                     Text(ev.summary, style = AdbComType.monoXs, color = c.text1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    AppCard(contentPadding = PaddingValues(16.dp)) {
+                        CardHeader(
+                            title = "Live events",
+                            subtitle = "Real-time event stream with explicit sender and receiver.",
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusDot(if (streamRunning) c.success else c.text3, size = 7.dp, pulse = streamRunning)
+                                    Text(if (streamRunning) "LIVE" else "IDLE", style = AdbComType.tag, color = if (streamRunning) c.success else c.text3)
+                                }
+                            },
+                        )
+                        Spacer(Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.surface2)
+                                .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("SENDER", style = AdbComType.tag, color = c.text3)
+                                Text(myName, style = AdbComType.label, color = c.text1, maxLines = 1)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Tag("$streamRateHz /s", if (streamRunning) Tone.Success else Tone.Neutral)
+                                Spacer(Modifier.height(2.dp))
+                                LcIcon(Icons.Out, tint = if (streamRunning) c.accentText else c.text3, size = 14.dp)
+                            }
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("RECEIVER", style = AdbComType.tag, color = c.text3)
+                                Text(eventTargetLabel, style = AdbComType.label, color = c.accentText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        FieldLabel("Send to")
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Chip(
+                                label = "PC Hub",
+                                icon = Icons.Monitor,
+                                selected = effectiveEventTarget == Target.PC,
+                                onClick = { app.setStreamTarget(Target.PC) },
+                            )
+                            otherPeers.forEach { p ->
+                                Chip(
+                                    label = app.displayNameFor(p.peerId, p.appName),
+                                    icon = Icons.Smartphone,
+                                    selected = effectiveEventTarget == p.peerId,
+                                    onClick = { app.setStreamTarget(p.peerId) },
+                                )
+                            }
+                            Chip(
+                                label = "All (${otherPeers.size + 1})",
+                                icon = Icons.Radio,
+                                selected = effectiveEventTarget == Target.ALL,
+                                onClick = { app.setStreamTarget(Target.ALL) },
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FieldLabel("Rate")
+                            Spacer(Modifier.weight(1f))
+                            Text("$streamRateHz msg/s", style = AdbComType.monoSm, color = c.accentText)
+                        }
+                        Slider(
+                            value = streamRateHz.toFloat().coerceIn(1f, 60f),
+                            onValueChange = { app.setStreamRate(it.toInt().coerceIn(1, 60)) },
+                            valueRange = 1f..60f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = c.accent,
+                                activeTrackColor = c.accent,
+                                inactiveTrackColor = c.border,
+                            ),
+                        )
+
+                        Spacer(Modifier.height(6.dp))
+                        if (streamRunning) {
+                            SecondaryButton(
+                                text = "Stop Live Event Stream",
+                                icon = Icons.Stop,
+                                danger = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { app.stopLiveStream() },
+                            )
+                        } else {
+                            PrimaryButton(
+                                text = "Start Stream -> $eventTargetLabel",
+                                icon = Icons.Play,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { app.startLiveStream(streamRateHz, effectiveEventTarget) },
+                            )
+                        }
+
+                        if (liveEventsOut.isNotEmpty()) {
+                            Spacer(Modifier.height(14.dp))
+                            Divider()
+                            Spacer(Modifier.height(10.dp))
+                            Row {
+                                Stat("Sent", streamSentCount.toString(), Modifier.weight(1f))
+                                Stat("Target", eventTargetLabel, Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                liveEventsOut.take(5).forEach { ev ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(c.surface2)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Tag("OUT", Tone.Info)
+                                        Text(ev.summary, style = AdbComType.monoXs, color = c.text1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }

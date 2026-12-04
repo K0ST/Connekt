@@ -309,7 +309,7 @@ private fun FileDropScreen(
                     )
                     otherPeers.forEach { p ->
                         Chip(
-                            label = p.appName.ifBlank { p.peerId },
+                            label = app.displayNameFor(p.peerId, p.appName),
                             icon = Icons.Smartphone,
                             selected = effectiveTarget == p.peerId,
                             onClick = { selectedTarget = p.peerId },
@@ -899,7 +899,7 @@ private fun VideoStreamScreen(
                         )
                         otherPeers.forEach { p ->
                             Chip(
-                                label = p.appName.ifBlank { p.peerId },
+                                label = app.displayNameFor(p.peerId, p.appName),
                                 icon = Icons.Smartphone,
                                 selected = effectiveTarget == p.peerId,
                                 onClick = { selectedTarget = p.peerId },

@@ -103,7 +103,7 @@ fun TopologyCard(
         val pLinks = p.transports.ifEmpty { listOf(p.activeTransport) }
         TopoPeerNode(
             peerId = p.peerId,
-            title = shortAppLabel(p.appName.ifBlank { p.packageName }),
+            title = app.displayNameFor(p.peerId, p.appName.ifBlank { p.packageName }),
             device = shortDeviceLabel(p.model),
             linksLabel = transportLabel(p.activeTransport.wireName) + if (pLinks.size > 1) " + LAN" else "",
             isSelf = false,
@@ -170,7 +170,7 @@ fun TopologyCard(
         add(
             TopoPeerNode(
                 peerId = Adbcom.peerId,
-                title = BuildConfig.DEMO_NAME,
+                title = app.myName.value,
                 device = shortDeviceLabel(selfPeer?.model.orEmpty().ifBlank { android.os.Build.MODEL }),
                 linksLabel = if (connected != null) {
                     if (selfDual) "USB + LAN" else transportLabel(activeWire ?: "adb")
