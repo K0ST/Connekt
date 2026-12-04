@@ -481,6 +481,42 @@
     }
     .mini-row .body { color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 
+    /* ---------- File Dropzone & Received Stream Cards ---------- */
+    .dropzone {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 14px; border-radius: var(--r-ctl);
+      border: 1.5px dashed var(--border-strong); background: var(--surface-2);
+      color: var(--text-2); font-size: 12.5px; cursor: pointer;
+      transition: border-color .14s var(--ease), background .14s var(--ease), color .14s var(--ease);
+    }
+    .dropzone:hover, .dropzone.drag {
+      border-color: var(--accent); background: var(--accent-subtle); color: var(--text-1);
+    }
+    .dropzone.has-file {
+      border-style: solid; border-color: var(--accent); background: var(--accent-subtle);
+    }
+    .dz-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+    .dz-name { font: 500 12.5px/16px var(--font-mono); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dz-sub { font: 11.5px/15px var(--font-mono); color: var(--text-2); }
+    .stream-prog { margin-top: 10px; display: grid; gap: 5px; }
+    .stream-prog-bar { height: 4px; border-radius: 99px; background: var(--border); overflow: hidden; }
+    .stream-prog-bar i { display: block; height: 100%; width: 0%; background: var(--accent); transition: width .08s linear; }
+    .stream-prog-meta { display: flex; justify-content: space-between; font: 11.5px/14px var(--font-mono); color: var(--text-2); }
+    .rx-list { display: grid; gap: 8px; max-height: 280px; overflow: auto; }
+    .rx-item {
+      display: flex; align-items: center; gap: 10px; padding: 9px 11px;
+      border-radius: var(--r-ctl); background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .rx-thumb {
+      width: 48px; height: 48px; object-fit: cover; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--bg); flex-shrink: 0;
+    }
+    .rx-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+    .rx-title { display: flex; align-items: center; gap: 6px; font: 500 12.5px/16px var(--font-mono); color: var(--text-1); }
+    .rx-title span.fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rx-sub { font: 11.5px/15px var(--font-mono); color: var(--text-2); }
+    .rx-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
     .toast {
       position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 8px); opacity: 0;
       padding: 8px 14px; border-radius: var(--r-ctl);
@@ -649,6 +685,7 @@
                   <textarea id="payload" class="textarea" spellcheck="false">hello from AdbCom</textarea>
                 </div>
                 <div id="studioExtra" hidden></div>
+                <input id="streamFileInput" type="file" hidden />
                 <div class="form-foot">
                   <label id="fieldTimeout" class="inline-field">Timeout <input id="timeout" class="input num" value="5000" inputmode="numeric" /><span class="suffix">ms</span></label>
                   <div class="actions" style="margin-left:auto">
@@ -693,6 +730,7 @@
                     <div>Run the snippet to inspect the live response.</div>
                   </div>
                   <pre id="respBody" class="code code-res" hidden></pre>
+                  <div id="respRich" class="rx-list" hidden></div>
                 </div>
               </div>
             </div>
@@ -888,10 +926,25 @@
       }
       return t;
     })();
-    function crc32Hex(bytes) {
-      let crc = 0xffffffff;
-      for (let i = 0; i < bytes.length; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    function crc32Update(crc, bytes, start = 0, end = bytes.length) {
+      let c = crc >>> 0;
+      for (let i = start; i < end; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+      return c >>> 0;
+    }
+    function crc32Finish(crc) {
       return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+    }
+    function crc32Hex(bytes) {
+      return crc32Finish(crc32Update(0xffffffff, bytes));
+    }
+    function guessMime(name) {
+      const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+      return ({
+        png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml',
+        mp4: 'video/mp4', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav',
+        json: 'application/json', txt: 'text/plain', log: 'text/plain', csv: 'text/csv', md: 'text/markdown',
+        pdf: 'application/pdf', zip: 'application/zip', apk: 'application/vnd.android.package-archive',
+      })[ext] || 'application/octet-stream';
     }
     function bytesToBase64(bytes) {
       const parts = [];
@@ -957,6 +1010,8 @@
         sendTargets: [],
         streamMime: 'image/png',
         streamKb: 256,
+        streamFile: null,
+        streamActiveSid: null,
         streamPolicy: 'reject_video',
         inboundStreams: new Map(),
         outboundStreams: new Map(),
@@ -1446,16 +1501,16 @@
         cta: 'Run send()',
       },
       stream: {
-        summary: 'Zero-copy 0-RTT chunked stream with meta & early reject. Supports 1 target, subset, or (*).',
+        summary: 'Zero-copy 0-RTT chunked stream with meta & early reject. Supports local files, 1 target, subset, or (*).',
         title: 'Try openStream()',
-        desc: 'Streams binary 64 KB chunks (zero JSON headers) with meta to selected recipient(s).',
+        desc: 'Drop a local file or pick a synthetic size to stream 64 KB binary frames (zero JSON headers) with meta.',
         cta: 'Run openStream()',
       },
       onStream: {
-        summary: 'Register a PC-side stream receiver on stream_demo with live meta filtering and early reject().',
+        summary: 'Register a PC-side stream receiver on stream_demo with live meta filtering, preview & download.',
         title: 'Try onStream()',
-        desc: 'Inspect stream.meta before consuming binary chunks; reject unwanted streams immediately.',
-        cta: 'Test reject (video/mp4 -> peer)',
+        desc: 'Inspect stream.meta before consuming chunks; preview images & save received files to disk.',
+        cta: 'Pull sample PNG from peer',
       },
       onMessage: {
         summary: 'Subscribe to real-time DATA streams pushed by Android apps.',
@@ -1498,8 +1553,12 @@
       syncStudioControls();
       renderSdkCode();
       if (method === 'onMessage') renderSubLiveResult();
-      if (method === 'onRequest') renderRpcLiveResult();
-      if (method === 'onStream') renderOnStreamLiveResult();
+      else if (method === 'onRequest') renderRpcLiveResult();
+      else if (method === 'onStream') renderOnStreamLiveResult();
+      else {
+        const rich = $('respRich');
+        if (rich) rich.hidden = true;
+      }
     }
 
     function setCodeLang(lang) {
@@ -1558,20 +1617,44 @@
           </div>
         </div>`;
         if (m === 'stream') {
+          const f = state.studio.streamFile;
           const mimes = ['image/png', 'application/octet-stream', 'video/mp4'];
+          if (f && f.type && !mimes.includes(f.type)) mimes.unshift(f.type);
           const sizes = [[256, '256 KB'], [1024, '1 MB'], [4096, '4 MB']];
+          const dzHtml = f
+            ? `<div id="streamDropzone" class="dropzone has-file" data-pick-file="1">
+                <div class="dz-info">
+                  <div class="dz-name">${esc(f.name)}</div>
+                  <div class="dz-sub">${fmtBytes(f.size)} ${DOT} ${esc(state.studio.streamMime)}</div>
+                </div>
+                <button type="button" class="icon-btn sm" data-clear-file="1" title="Clear file" aria-label="Clear file">${icon('x', 14)}</button>
+              </div>`
+            : `<div id="streamDropzone" class="dropzone" data-pick-file="1">
+                <div class="dz-info">
+                  <div style="color:var(--text-1); font-weight:500">Drop a local file here, or click to browse</div>
+                  <div class="dz-sub">Streams in 64 KB raw binary frames with auto mime &amp; filename meta</div>
+                </div>
+              </div>`;
           html += `<div class="field" style="margin-top:12px">
+            <div class="field-label"><span>Local file (optional)</span><span class="muted">${f ? 'file mode' : 'or pick synthetic size'}</span></div>
+            ${dzHtml}
+            <div id="streamProgWrap" class="stream-prog" hidden>
+              <div class="stream-prog-bar"><i id="streamProgFill"></i></div>
+              <div class="stream-prog-meta"><span id="streamProgText">0%</span><span id="streamProgRate">0 MB/s</span></div>
+            </div>
+          </div>
+          <div class="field" style="margin-top:12px">
             <div class="field-label"><span>Meta (mime)</span><span class="muted">sent once on OPEN</span></div>
             <div class="chips">
               ${mimes.map((mm) => `<button class="chip ${state.studio.streamMime === mm ? 'on' : ''}" data-stream-mime="${esc(mm)}">${esc(mm)}</button>`).join('')}
             </div>
           </div>
-          <div class="field" style="margin-top:12px">
-            <div class="field-label"><span>Stream size</span><span class="muted">64 KB binary chunks</span></div>
+          ${f ? '' : `<div class="field" style="margin-top:12px">
+            <div class="field-label"><span>Synthetic size</span><span class="muted">64 KB binary chunks</span></div>
             <div class="chips">
               ${sizes.map(([kb, lbl]) => `<button class="chip ${state.studio.streamKb === kb ? 'on' : ''}" data-stream-kb="${kb}">${lbl}</button>`).join('')}
             </div>
-          </div>`;
+          </div>`}`;
         }
         extra.hidden = false;
         extra.innerHTML = html;
@@ -1587,7 +1670,11 @@
           <div class="chips">
             ${policies.map(([id, lbl]) => `<button class="chip ${state.studio.streamPolicy === id ? 'on' : ''}" data-stream-policy="${id}">${lbl}</button>`).join('')}
           </div>
-          <div class="card-desc" style="margin-top:6px">Web Debugger is registered via <code>register_stream</code> on <code>stream_demo</code>. Push a stream from Android Demo App to test live binary streaming or early <code>reject()</code>.</div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px">
+            <button type="button" class="btn" data-test-reject="1">Test reject (video/mp4 &rarr; peer)</button>
+            <button type="button" class="btn btn-ghost" data-clear-rx="1">Clear received</button>
+          </div>
+          <div class="card-desc" style="margin-top:6px">Registered via <code>register_stream</code> on <code>stream_demo</code>. Incoming files are buffered for inline image preview and 1-click download (up to 64 MB/stream).</div>
         </div>`;
       } else if (m === 'onMessage') {
         extra.hidden = false;
@@ -1622,13 +1709,18 @@
 
       const btn = $('sendReqBtn');
       const meta = METHOD_META[m] || METHOD_META.request;
-      const streamSzLbl = state.studio.streamKb >= 1024 ? `${state.studio.streamKb / 1024} MB` : `${state.studio.streamKb} KB`;
+      const f = state.studio.streamFile;
+      const streamSzLbl = f
+        ? `${f.name.slice(0, 22)}${f.name.length > 22 ? '...' : ''} (${fmtBytes(f.size)})`
+        : (state.studio.streamKb >= 1024 ? `${state.studio.streamKb / 1024} MB` : `${state.studio.streamKb} KB`);
+      const activeStream = m === 'stream' && state.studio.streamActiveSid != null;
+      btn.className = activeStream ? 'btn btn-danger' : 'btn btn-primary';
       btn.innerHTML = m === 'request'
         ? `${meta.cta} <span class="kbd">&#8984;&#8629;</span>`
-        : (m === 'stream' ? `Run openStream() (${streamSzLbl})` : meta.cta);
+        : (m === 'stream' ? (activeStream ? 'Cancel stream' : `Stream ${esc(streamSzLbl)}`) : meta.cta);
       const needsPeer = m === 'request' || m === 'onMessage' || m === 'onStream';
       $('broadcastHint').hidden = !(needsPeer && isBroadcast);
-      const sendDisabled = (m === 'send' || m === 'stream') && effectiveSendTargets().length === 0;
+      const sendDisabled = (m === 'send' || m === 'stream') && !activeStream && effectiveSendTargets().length === 0;
       btn.disabled = (needsPeer && (isBroadcast || !p)) || sendDisabled;
     }
 
@@ -1711,36 +1803,49 @@
         const sendAll = picked.includes('*') || picked.length === 0;
         const sendMulti = !sendAll && picked.length > 1;
         const streamCh = ch === 'echo' ? 'stream_demo' : ch;
+        const f = state.studio.streamFile;
         const mime = state.studio.streamMime || 'image/png';
         const kb = state.studio.streamKb || 256;
-        const metaTs = `{ mime: ${JSON.stringify(mime)} }`;
-        const metaPy = `{"mime": ${JSON.stringify(mime)}}`;
+        const fname = f ? f.name : '';
+        const metaTs = fname
+          ? `{ mime: ${JSON.stringify(mime)}, filename: ${JSON.stringify(fname)} }`
+          : `{ mime: ${JSON.stringify(mime)} }`;
+        const metaPy = fname
+          ? `{"mime": ${JSON.stringify(mime)}, "filename": ${JSON.stringify(fname)}}`
+          : `{"mime": ${JSON.stringify(mime)}}`;
+        const writeTs = fname
+          ? `for await (const chunk of fs.createReadStream(${JSON.stringify(fname)})) {\n  await s.write(chunk);\n}`
+          : `await s.write(new Uint8Array(${kb} * 1024));`;
+        const writePy = fname
+          ? `    with open(${JSON.stringify(fname)}, "rb") as fp:\n        while chunk := fp.read(65536):\n            s.write(chunk)`
+          : `    s.write(bytes(${kb} * 1024))`;
         if (lang === 'ts') {
-          if (sendAll) return `const s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(Target.ALL, ${metaTs});\nawait s.write(new Uint8Array(${kb} * 1024));\ns.close();`;
+          if (sendAll) return `const s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(Target.ALL, ${metaTs});\n${writeTs}\ns.close();`;
           if (sendMulti) {
             const lines = picked.map((id) => `  ${JSON.stringify(id)},${peerLabelComment(id, '//')}`).join('\n');
-            return `const targets = [\n${lines}\n];\n\nconst s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(targets, ${metaTs});\nawait s.write(new Uint8Array(${kb} * 1024));\ns.close();`;
+            return `const targets = [\n${lines}\n];\n\nconst s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(targets, ${metaTs});\n${writeTs}\ns.close();`;
           }
-          return `const peerId = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nconst s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(peerId, ${metaTs});\nawait s.write(new Uint8Array(${kb} * 1024));\ns.close();`;
+          return `const peerId = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nconst s = client.channel(${JSON.stringify(streamCh)})\n  .openStream(peerId, ${metaTs});\n${writeTs}\ns.close();`;
         }
         if (lang === 'py') {
-          if (sendAll) return `with client.channel(${JSON.stringify(streamCh)}).open_stream(Target.ALL, ${metaPy}) as s:\n    s.write(bytes(${kb} * 1024))`;
+          if (sendAll) return `with client.channel(${JSON.stringify(streamCh)}).open_stream(Target.ALL, ${metaPy}) as s:\n${writePy}`;
           if (sendMulti) {
             const lines = picked.map((id) => `    ${JSON.stringify(id)},${peerLabelComment(id, ' #')}`).join('\n');
-            return `targets = [\n${lines}\n]\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(targets, ${metaPy}) as s:\n    s.write(bytes(${kb} * 1024))`;
+            return `targets = [\n${lines}\n]\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(targets, ${metaPy}) as s:\n${writePy}`;
           }
-          return `peer_id = ${JSON.stringify(picked[0])}${peerLabelComment(picked[0], ' #')}\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(peer_id, ${metaPy}) as s:\n    s.write(bytes(${kb} * 1024))`;
+          return `peer_id = ${JSON.stringify(picked[0])}${peerLabelComment(picked[0], ' #')}\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(peer_id, ${metaPy}) as s:\n${writePy}`;
         }
         if (lang === 'rust') {
-          if (sendAll) return `let s = hub.channel(${JSON.stringify(streamCh)}).open_stream(PEER_BROADCAST, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
+          if (sendAll) return `let s = hub.open_stream(PEER_BROADCAST, ${JSON.stringify(streamCh)}, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
           if (sendMulti) {
             const lines = picked.map((id) => `    ${JSON.stringify(id)},${peerLabelComment(id, '//')}`).join('\n');
-            return `let targets = [\n${lines}\n];\n\nlet s = hub.channel(${JSON.stringify(streamCh)}).open_stream(targets, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
+            return `let targets = [\n${lines}\n];\n\nlet s = hub.open_stream(targets, ${JSON.stringify(streamCh)}, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
           }
-          return `let peer_id = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nlet s = hub.channel(${JSON.stringify(streamCh)}).open_stream(peer_id, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
+          return `let peer_id = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nlet s = hub.open_stream(peer_id, ${JSON.stringify(streamCh)}, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
         }
         const wireDst = sendAll ? '*' : (sendMulti ? picked : picked[0]);
-        return `# Over WS /api/v1/control:\n# 1) Text: ${JSON.stringify({ action: 'stream_open', stream_id: 1, dst: wireDst, ch: streamCh, meta: { mime } })}\n# 2) Binary frames: [4-byte BE stream_id][raw 64 KB chunk]\n# 3) Text: {"action":"stream_close","stream_id":1,"ok":true}`;
+        const wireMeta = fname ? { mime, filename: fname } : { mime };
+        return `# Over WS /api/v1/control:\n# 1) Text: ${JSON.stringify({ action: 'stream_open', stream_id: 1, dst: wireDst, ch: streamCh, meta: wireMeta })}\n# 2) Binary frames: [4-byte BE stream_id][raw 64 KB chunk]\n# 3) Text: {"action":"stream_close","stream_id":1,"ok":true}`;
       }
       if (m === 'onStream') {
         const pol = state.studio.streamPolicy;
@@ -1824,30 +1929,86 @@
       renderResponse(true, `<span class="tag ok">Handled</span><span>${state.rpc.handled} total</span>`, esc(text));
     }
 
+    const MAX_STREAM_BUFFER_BYTES = 64 * 1024 * 1024;
+    function clearStreamHistory() {
+      for (const s of state.studio.streamHistory) {
+        if (s.blobUrl) URL.revokeObjectURL(s.blobUrl);
+      }
+      state.studio.streamHistory = [];
+      if (state.studio.method === 'onStream') renderOnStreamLiveResult();
+    }
+    function setSelectedStreamFile(file) {
+      state.studio.streamFile = file || null;
+      if (file) {
+        state.studio.streamMime = file.type || guessMime(file.name);
+      }
+      syncStudioControls();
+      renderSdkCode();
+    }
     function renderOnStreamLiveResult() {
-      const items = state.studio.streamHistory.slice(0, 8);
+      const items = state.studio.streamHistory.slice(0, 10);
+      const rich = $('respRich');
       if (!items.length) {
         $('respMeta').innerHTML = `<span class="tag info">Listening</span><span>stream_demo</span>`;
         $('respEmpty').hidden = false;
         $('respBody').hidden = true;
+        rich.hidden = true;
+        rich.innerHTML = '';
         return;
       }
-      const lines = items.map((s) => (
-        s.ok
-          ? `[${s.time}] #${s.sid} ${shortSrc(s.src)} · ${s.mime} · ${fmtBytes(s.bytes)} (${s.chunks} ch, ${s.ms.toFixed(1)} ms) -> EOF`
-          : `[${s.time}] #${s.sid} ${shortSrc(s.src)} · ${s.mime} -> ${s.status} (${s.reason})`
-      )).join('\n');
-      renderResponse(true, `<span class="tag ok">Active</span><span>${items.length} recent</span>`, esc(lines));
+      $('respMeta').innerHTML = `<span class="tag ok">Active</span><span>${items.length} recent</span>`;
+      $('respEmpty').hidden = true;
+      $('respBody').hidden = true;
+      rich.hidden = false;
+      rich.innerHTML = items.map((s) => {
+        const displayName = s.filename || `stream-${s.sid}.${(s.mime.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '') || 'bin'}`;
+        const thumb = (s.ok && s.blobUrl && s.mime.startsWith('image/'))
+          ? `<img class="rx-thumb" src="${s.blobUrl}" alt="${esc(displayName)}" />`
+          : '';
+        const statusTag = s.ok
+          ? `<span class="tag ok">EOF</span>`
+          : `<span class="tag err">${esc(s.status)}</span>`;
+        const sub = s.ok
+          ? `${esc(shortSrc(s.src))} ${DOT} ${esc(s.mime)} ${DOT} ${fmtBytes(s.bytes)} (${s.chunks} ch, ${s.ms.toFixed(1)} ms)${s.crc32 ? ` ${DOT} crc ${s.crc32}` : ''}`
+          : `${esc(shortSrc(s.src))} ${DOT} ${esc(s.mime)} ${DOT} ${esc(s.reason)}`;
+        const dlBtn = (s.ok && s.blobUrl)
+          ? `<a class="btn" style="height:26px; padding:0 9px; font-size:11.5px; text-decoration:none" href="${s.blobUrl}" download="${esc(displayName)}">Save</a>`
+          : '';
+        return `<div class="rx-item">
+          ${thumb}
+          <div class="rx-meta">
+            <div class="rx-title">${statusTag}<span class="fname" title="${esc(displayName)}">${esc(displayName)}</span><span class="c-dim">#${s.sid}</span></div>
+            <div class="rx-sub">${sub}</div>
+          </div>
+          <div class="rx-actions">${dlBtn}</div>
+        </div>`;
+      }).join('');
+    }
+
+    async function pullSampleStreamFromPeer() {
+      if (state.target === '*') return;
+      try {
+        const res = await callWsRequest(state.target, 'stream_push', JSON.stringify({ kind: 'sample_png', filename: 'adbcom-device-sample.png' }), 'utf8', 6000);
+        toast(`Device streaming sample PNG (${res.elapsedMs.toFixed(1)} ms)`);
+      } catch (err) {
+        toast(err.message);
+      }
     }
 
     async function runStudioAction() {
       const m = state.studio.method;
       if (m === 'request') return sendRequest();
       if (m === 'send') return sendData();
-      if (m === 'stream') return sendDemoStream();
+      if (m === 'stream') {
+        if (state.studio.streamActiveSid != null) {
+          const active = state.studio.outboundStreams.get(state.studio.streamActiveSid);
+          if (active) active.cancelled = true;
+          return;
+        }
+        return sendDemoStream();
+      }
       if (m === 'onStream') {
-        if (state.target === '*') return;
-        return sendDemoStream([state.target], 'video/mp4', 256);
+        return pullSampleStreamFromPeer();
       }
       if (m === 'onMessage') {
         if (state.target === '*') return;
@@ -1888,52 +2049,119 @@
       const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
       const rawCh = ($('ch').value || 'stream_demo').trim() || 'stream_demo';
       const streamCh = rawCh === 'echo' ? 'stream_demo' : rawCh;
-      const mime = overrideMime || state.studio.streamMime || 'image/png';
+      const file = overrideTargets ? null : state.studio.streamFile;
+      const mime = overrideMime || state.studio.streamMime || (file ? (file.type || guessMime(file.name)) : 'image/png');
       const kb = overrideKb || state.studio.streamKb || 256;
-      const totalBytes = kb * 1024;
+      const totalBytes = file ? file.size : kb * 1024;
       const chunkBytes = 64 * 1024;
-      const totalChunks = Math.ceil(totalBytes / chunkBytes);
+      const totalChunks = Math.max(1, Math.ceil(totalBytes / chunkBytes));
       const sid = webStreamSeq++;
       const t0 = performance.now();
       const label = allOn ? 'all online peers' : (picked.length > 1 ? `${picked.length} selected peers` : shortSrc(picked[0]));
+      const meta = { mime, size: String(totalBytes), source: 'web-debugger' };
+      if (file) meta.filename = file.name;
 
-      const tracker = { sid, ch: streamCh, mime, label, rejected: false, errCode: '', errMsg: '' };
+      const tracker = { sid, ch: streamCh, mime, label, rejected: false, cancelled: false, errCode: '', errMsg: '' };
       state.studio.outboundStreams.set(sid, tracker);
+      if (!overrideTargets) {
+        state.studio.streamActiveSid = sid;
+        syncStudioControls();
+      }
+      const progWrap = $('streamProgWrap');
+      const progFill = $('streamProgFill');
+      const progText = $('streamProgText');
+      const progRate = $('streamProgRate');
+      if (progWrap && !overrideTargets) {
+        progWrap.hidden = false;
+        if (progFill) progFill.style.width = '0%';
+      }
 
       state.ws.send(JSON.stringify({
         action: 'stream_open',
         stream_id: sid,
         dst: wireDst,
         ch: streamCh,
-        meta: { mime, size: String(totalBytes), source: 'web-debugger' },
+        meta,
       }));
 
-      for (let i = 0; i < totalChunks; i++) {
-        if (tracker.rejected) break;
-        const rem = totalBytes - i * chunkBytes;
-        const len = Math.min(chunkBytes, rem);
-        const frame = new Uint8Array(4 + len);
-        new DataView(frame.buffer).setUint32(0, sid, false);
-        frame.fill((i * 41 + 17) & 0xff, 4);
-        state.ws.send(frame);
-        if (kb <= 256 && i === 0) {
-          // Brief yield so early STREAM_REJECTED from Android meta policy surfaces cleanly.
-          await new Promise((r) => setTimeout(r, 40));
+      let crc = 0xffffffff;
+      let sentBytes = 0;
+      let sentChunks = 0;
+      try {
+        for (let i = 0; i < totalChunks; i++) {
+          if (tracker.rejected || tracker.cancelled) break;
+          if (!state.ws || state.ws.readyState !== 1) {
+            tracker.rejected = true;
+            tracker.errCode = 'CLOSED';
+            tracker.errMsg = 'Control WebSocket disconnected';
+            break;
+          }
+          let chunkData;
+          if (file) {
+            const start = i * chunkBytes;
+            const end = Math.min(totalBytes, start + chunkBytes);
+            if (start >= totalBytes && totalBytes > 0) break;
+            chunkData = new Uint8Array(await file.slice(start, end).arrayBuffer());
+          } else {
+            const rem = totalBytes - i * chunkBytes;
+            const len = Math.min(chunkBytes, rem);
+            chunkData = new Uint8Array(len);
+            chunkData.fill((i * 41 + 17) & 0xff);
+          }
+          crc = crc32Update(crc, chunkData);
+          const frame = new Uint8Array(4 + chunkData.byteLength);
+          new DataView(frame.buffer).setUint32(0, sid, false);
+          frame.set(chunkData, 4);
+          while (state.ws.bufferedAmount > 4 * 1024 * 1024 && !tracker.rejected && !tracker.cancelled) {
+            await new Promise((r) => setTimeout(r, 12));
+          }
+          if (tracker.rejected || tracker.cancelled) break;
+          state.ws.send(frame);
+          sentBytes += chunkData.byteLength;
+          sentChunks++;
+          if (progWrap && !overrideTargets) {
+            const pct = totalBytes > 0 ? Math.min(100, (sentBytes / totalBytes) * 100) : 100;
+            const sec = Math.max((performance.now() - t0) / 1000, 0.001);
+            const mbps = (sentBytes / (1024 * 1024)) / sec;
+            if (progFill) progFill.style.width = `${pct.toFixed(1)}%`;
+            if (progText) progText.textContent = `${fmtBytes(sentBytes)} / ${fmtBytes(totalBytes)} (${pct.toFixed(0)}%)`;
+            if (progRate) progRate.textContent = `${mbps.toFixed(1)} MB/s`;
+          }
+          if (i === 0 && (totalBytes <= 256 * 1024 || mime === 'video/mp4')) {
+            await new Promise((r) => setTimeout(r, 40));
+          } else if (file && i % 8 === 7) {
+            await new Promise((r) => setTimeout(r, 0));
+          }
         }
+      } finally {
+        if (!overrideTargets && state.studio.streamActiveSid === sid) {
+          state.studio.streamActiveSid = null;
+          syncStudioControls();
+        }
+        const pw = $('streamProgWrap');
+        if (pw) pw.hidden = true;
       }
 
-      if (!tracker.rejected) {
-        state.ws.send(JSON.stringify({ action: 'stream_close', stream_id: sid, ok: true }));
+      if (tracker.cancelled) {
+        wsSend({ action: 'stream_close', stream_id: sid, ok: false, err_code: 'STREAM_CANCELLED', err_msg: 'Cancelled by user' });
+        state.studio.outboundStreams.delete(sid);
+        renderResponse(false, `<span class="tag warn">Cancelled</span>`, esc(`Cancelled stream after ${fmtBytes(sentBytes)} on "${streamCh}".`));
+        addActivity('ERR', streamCh, `Cancelled stream #${sid} after ${fmtBytes(sentBytes)}`);
+        toast('Stream cancelled');
+      } else if (!tracker.rejected) {
+        wsSend({ action: 'stream_close', stream_id: sid, ok: true });
         state.studio.outboundStreams.delete(sid);
         const elapsedMs = performance.now() - t0;
-        const mbps = (totalBytes / (1024 * 1024)) / Math.max(elapsedMs / 1000, 0.001);
+        const mbps = (sentBytes / (1024 * 1024)) / Math.max(elapsedMs / 1000, 0.001);
+        const crcHex = crc32Finish(crc);
+        const namePart = file ? `file="${file.name}", ` : '';
         renderResponse(
           true,
-          `<span class="tag ok">EOF</span><span class="strong">${elapsedMs.toFixed(1)} ms</span><span>${fmtBytes(totalBytes)}</span>`,
-          esc(`Streamed ${fmtBytes(totalBytes)} (${totalChunks} x 64 KB binary frames, ${mbps.toFixed(1)} MB/s)\nchannel="${streamCh}", mime="${mime}" -> ${label}.`),
+          `<span class="tag ok">EOF</span><span class="strong">${elapsedMs.toFixed(1)} ms</span><span>${fmtBytes(sentBytes)}</span>`,
+          esc(`Streamed ${fmtBytes(sentBytes)} (${sentChunks} binary chunks, ${mbps.toFixed(1)} MB/s, crc32=${crcHex})\nchannel="${streamCh}", ${namePart}mime="${mime}" -> ${label}.`),
         );
-        addActivity('STREAM', streamCh, `${fmtBytes(totalBytes)} (${mime}) -> ${label} (${elapsedMs.toFixed(1)} ms)`);
-        toast(`Streamed ${fmtBytes(totalBytes)} to ${label}`);
+        addActivity('STREAM', streamCh, `${file ? file.name + ' · ' : ''}${fmtBytes(sentBytes)} (${mime}) -> ${label} (${elapsedMs.toFixed(1)} ms)`);
+        toast(`Streamed ${file ? file.name : fmtBytes(sentBytes)} to ${label}`);
       } else {
         state.studio.outboundStreams.delete(sid);
         const badge = tracker.errCode === 'STREAM_REJECTED' ? 'Rejected' : (tracker.errCode || 'Error');
@@ -2017,6 +2245,8 @@
     function renderResponse(ok, metaHtml, bodyHtml) {
       $('respMeta').innerHTML = metaHtml;
       $('respEmpty').hidden = true;
+      const rich = $('respRich');
+      if (rich) rich.hidden = true;
       const pre = $('respBody');
       pre.hidden = false;
       pre.innerHTML = bodyHtml;
@@ -2346,8 +2576,16 @@
             const sid = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(0, false);
             const rec = state.studio.inboundStreams.get(sid);
             if (rec) {
-              rec.bytes += buf.byteLength - 4;
+              const payload = buf.subarray(4);
+              rec.bytes += payload.byteLength;
               rec.chunks += 1;
+              rec.crc = crc32Update(rec.crc, payload);
+              if (rec.chunksBuf && rec.bufferedBytes + payload.byteLength <= MAX_STREAM_BUFFER_BYTES) {
+                rec.chunksBuf.push(payload.slice());
+                rec.bufferedBytes += payload.byteLength;
+              } else {
+                rec.chunksBuf = null;
+              }
             }
           }
           return;
@@ -2395,18 +2633,25 @@
           case 'stream_open': {
             const sid = Number(msg.stream_id);
             const mime = (msg.meta && msg.meta.mime) || 'application/octet-stream';
+            const filename = (msg.meta && msg.meta.filename) || '';
             const pol = state.studio.streamPolicy;
             let rejectReason = null;
             if (pol === 'reject_video' && mime === 'video/mp4') rejectReason = 'video/mp4 rejected by PC policy';
             else if (pol === 'png_only' && mime !== 'image/png') rejectReason = 'only image/png accepted by PC policy';
             if (rejectReason) {
               wsSend({ action: 'stream_close', stream_id: sid, ok: false, err_code: 'STREAM_REJECTED', err_msg: rejectReason });
-              state.studio.streamHistory.unshift({ time: clock(), sid, src: msg.src, mime, bytes: 0, chunks: 0, ms: 0, ok: false, status: 'REJECTED', reason: rejectReason });
-              if (state.studio.streamHistory.length > 25) state.studio.streamHistory.length = 25;
+              state.studio.streamHistory.unshift({ time: clock(), sid, src: msg.src, mime, filename, bytes: 0, chunks: 0, ms: 0, crc32: '', blobUrl: null, ok: false, status: 'REJECTED', reason: rejectReason });
+              while (state.studio.streamHistory.length > 12) {
+                const evicted = state.studio.streamHistory.pop();
+                if (evicted && evicted.blobUrl) URL.revokeObjectURL(evicted.blobUrl);
+              }
               addActivity('ERR', msg.ch || 'stream_demo', `Rejected #${sid} (${mime}): ${rejectReason}`);
               if (state.studio.method === 'onStream') renderOnStreamLiveResult();
             } else {
-              state.studio.inboundStreams.set(sid, { sid, src: msg.src, ch: msg.ch || 'stream_demo', mime, bytes: 0, chunks: 0, t0: performance.now() });
+              state.studio.inboundStreams.set(sid, {
+                sid, src: msg.src, ch: msg.ch || 'stream_demo', mime, filename,
+                bytes: 0, chunks: 0, crc: 0xffffffff, chunksBuf: [], bufferedBytes: 0, t0: performance.now(),
+              });
             }
             break;
           }
@@ -2416,13 +2661,22 @@
             if (inRec) {
               state.studio.inboundStreams.delete(sid);
               const ms = performance.now() - inRec.t0;
+              const crc32 = crc32Finish(inRec.crc);
+              let blobUrl = null;
+              if (msg.ok && inRec.chunksBuf && inRec.bytes > 0) {
+                blobUrl = URL.createObjectURL(new Blob(inRec.chunksBuf, { type: inRec.mime || 'application/octet-stream' }));
+              }
               state.studio.streamHistory.unshift({
-                time: clock(), sid, src: inRec.src, mime: inRec.mime,
-                bytes: inRec.bytes, chunks: inRec.chunks, ms,
+                time: clock(), sid, src: inRec.src, mime: inRec.mime, filename: inRec.filename,
+                bytes: inRec.bytes, chunks: inRec.chunks, ms, crc32, blobUrl,
                 ok: !!msg.ok, status: msg.ok ? 'EOF' : (msg.err_code || 'ERROR'), reason: msg.err_msg || '',
               });
-              if (state.studio.streamHistory.length > 25) state.studio.streamHistory.length = 25;
-              addActivity('STREAM', inRec.ch, `${shortSrc(inRec.src)} ${DOT} ${fmtBytes(inRec.bytes)} (${inRec.mime}) -> ${msg.ok ? 'EOF' : msg.err_code}`);
+              while (state.studio.streamHistory.length > 12) {
+                const evicted = state.studio.streamHistory.pop();
+                if (evicted && evicted.blobUrl) URL.revokeObjectURL(evicted.blobUrl);
+              }
+              const nameLbl = inRec.filename ? `${inRec.filename} · ` : '';
+              addActivity('STREAM', inRec.ch, `${shortSrc(inRec.src)} ${DOT} ${nameLbl}${fmtBytes(inRec.bytes)} (${inRec.mime}) -> ${msg.ok ? 'EOF' : msg.err_code}`);
               if (state.studio.method === 'onStream') renderOnStreamLiveResult();
               break;
             }
@@ -2494,6 +2748,26 @@
         toast('Code copied');
       });
       $('studioExtra').addEventListener('click', (e) => {
+        if (e.target.closest('[data-clear-file]')) {
+          e.stopPropagation();
+          $('streamFileInput').value = '';
+          setSelectedStreamFile(null);
+          return;
+        }
+        if (e.target.closest('[data-pick-file]')) {
+          $('streamFileInput').click();
+          return;
+        }
+        if (e.target.closest('[data-test-reject]')) {
+          if (state.target !== '*') sendDemoStream([state.target], 'video/mp4', 256);
+          else toast('Select a single peer first');
+          return;
+        }
+        if (e.target.closest('[data-clear-rx]')) {
+          clearStreamHistory();
+          toast('Cleared received streams');
+          return;
+        }
         const d = e.target.closest('[data-send-dst]');
         if (d) {
           toggleSendTarget(d.dataset.sendDst);
@@ -2527,6 +2801,28 @@
           renderSdkCode();
           renderSubLiveResult();
         }
+      });
+      $('streamFileInput').addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (file) setSelectedStreamFile(file);
+      });
+      $('studioExtra').addEventListener('dragover', (e) => {
+        const dz = e.target.closest('#streamDropzone');
+        if (!dz) return;
+        e.preventDefault();
+        dz.classList.add('drag');
+      });
+      $('studioExtra').addEventListener('dragleave', (e) => {
+        const dz = e.target.closest('#streamDropzone');
+        if (dz) dz.classList.remove('drag');
+      });
+      $('studioExtra').addEventListener('drop', (e) => {
+        const dz = e.target.closest('#streamDropzone');
+        if (!dz) return;
+        e.preventDefault();
+        dz.classList.remove('drag');
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) setSelectedStreamFile(file);
       });
       $('presetChips').addEventListener('click', (e) => {
         const c = e.target.closest('[data-preset]');

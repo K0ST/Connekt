@@ -1,6 +1,11 @@
 package com.adbcom.demo
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
 import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.Payload
@@ -21,6 +26,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,9 +77,12 @@ data class StreamRecord(
     val src: String,
     val channel: String,
     val mime: String,
+    val filename: String = "",
     val bytes: Int,
     val chunks: Int,
     val elapsedMs: Double,
+    val crc32: String = "",
+    val savedPath: String = "",
     val status: String,
     val ok: Boolean,
 )
@@ -312,9 +323,11 @@ class DemoApp : Application() {
             Payload.of(reply)
         }
 
-        // Demo Stream Handler: applies live `streamPolicy` on `meta["mime"]` (accepts or early-rejects).
+        // Demo Stream Handler: applies live `streamPolicy` on `meta["mime"]` (accepts or early-rejects),
+        // computes streaming CRC32, and saves named files (<= 32 MiB) into cacheDir/adbcom_received/.
         Adbcom.channel("stream_demo").onStream { stream ->
             val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
+            val filename = stream.meta["filename"].orEmpty().trim()
             val rejectReason = when {
                 stream.meta["reject"] == "true" -> "rejected by meta flag"
                 _streamPolicy.value == StreamPolicy.REJECT_VIDEO && mime == "video/mp4" ->
@@ -332,6 +345,7 @@ class DemoApp : Application() {
                     src = stream.src,
                     channel = stream.channel,
                     mime = mime,
+                    filename = filename,
                     bytes = 0,
                     chunks = 0,
                     elapsedMs = 0.0,
@@ -350,12 +364,38 @@ class DemoApp : Application() {
             val startNs = System.nanoTime()
             var totalBytes = 0
             var chunkCount = 0
+            val crc = CRC32()
+            var outFile: File? = null
+            var fos: FileOutputStream? = null
+            if (filename.isNotEmpty()) {
+                val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifBlank { "stream.bin" }
+                val dir = File(cacheDir, "adbcom_received").apply { mkdirs() }
+                outFile = File(dir, "${System.currentTimeMillis()}_$safeName")
+                fos = runCatching { FileOutputStream(outFile) }.getOrNull()
+            }
+            val maxSaveBytes = 32 * 1024 * 1024
             try {
                 stream.chunks.collect { chunk ->
-                    totalBytes += chunk.size
+                    val data = chunk.bytes
+                    crc.update(data)
+                    totalBytes += data.size
                     chunkCount++
+                    if (fos != null) {
+                        if (totalBytes <= maxSaveBytes) {
+                            fos!!.write(data)
+                        } else {
+                            runCatching { fos!!.close() }
+                            fos = null
+                            outFile?.delete()
+                            outFile = null
+                        }
+                    }
                 }
+                runCatching { fos?.close() }
+                fos = null
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+                val crcHex = String.format(Locale.US, "%08x", crc.value)
+                val savedPath = outFile?.absolutePath.orEmpty()
                 val rec = StreamRecord(
                     id = entryIdSeq.getAndIncrement(),
                     timestamp = nowTimestamp(),
@@ -363,29 +403,36 @@ class DemoApp : Application() {
                     src = stream.src,
                     channel = stream.channel,
                     mime = mime,
+                    filename = filename,
                     bytes = totalBytes,
                     chunks = chunkCount,
                     elapsedMs = elapsedMs,
+                    crc32 = crcHex,
+                    savedPath = savedPath,
                     status = "EOF",
                     ok = true,
                 )
                 _recentStreams.update { (listOf(rec) + it).take(20) }
+                val namePrefix = if (filename.isNotEmpty()) "$filename, " else ""
                 recordLog(
                     direction = LogDirection.IN_DATA,
                     channel = "stream_demo",
                     peer = stream.src,
                     summary = String.format(
                         Locale.US,
-                        "Stream #%d EOF: %s (%d chunks, %.1f ms, %s)",
+                        "Stream #%d EOF: %s%s (%d chunks, %.1f ms, crc=%s)",
                         stream.streamId,
+                        namePrefix,
                         formatBytes(totalBytes),
                         chunkCount,
                         elapsedMs,
-                        mime,
+                        crcHex,
                     ),
                     sizeBytes = totalBytes,
                 )
             } catch (t: Throwable) {
+                runCatching { fos?.close() }
+                outFile?.delete()
                 val rec = StreamRecord(
                     id = entryIdSeq.getAndIncrement(),
                     timestamp = nowTimestamp(),
@@ -393,6 +440,7 @@ class DemoApp : Application() {
                     src = stream.src,
                     channel = stream.channel,
                     mime = mime,
+                    filename = filename,
                     bytes = totalBytes,
                     chunks = chunkCount,
                     elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0,
@@ -407,6 +455,87 @@ class DemoApp : Application() {
                     summary = "Stream #${stream.streamId} interrupted: ${t.message}",
                 )
             }
+        }
+
+        // Demo RPC 8: return latest received stream summary (for E2E CRC32 & byte-count verification).
+        Adbcom.channel("stream_last").onRequest {
+            val last = _recentStreams.value.firstOrNull()
+            val obj = JSONObject().apply {
+                if (last == null) {
+                    put("found", false)
+                } else {
+                    put("found", true)
+                    put("stream_id", last.streamId)
+                    put("src", last.src)
+                    put("channel", last.channel)
+                    put("mime", last.mime)
+                    put("filename", last.filename)
+                    put("bytes", last.bytes)
+                    put("chunks", last.chunks)
+                    put("crc32", last.crc32)
+                    put("saved_path", last.savedPath)
+                    put("status", last.status)
+                    put("ok", last.ok)
+                }
+            }
+            Payload.of(obj.toString())
+        }
+
+        // Demo RPC 9: push a binary stream back to the caller (sample PNG badge or deterministic payload).
+        Adbcom.channel("stream_push").onRequest { req ->
+            val obj = runCatching { JSONObject(req.text.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+            val kind = obj.optString("kind", "synthetic")
+            val channel = obj.optString("channel", "stream_demo").ifBlank { "stream_demo" }
+            val filename = obj.optString("filename", if (kind == "sample_png") "adbcom-device-sample.png" else "device-stream.bin")
+            val mime = obj.optString("mime", if (kind == "sample_png") "image/png" else "application/octet-stream")
+            val payloadBytes = if (kind == "sample_png") {
+                renderSamplePngBytes()
+            } else {
+                val sizeKb = obj.optInt("size_kb", 256).coerceIn(1, 4096)
+                ByteArray(sizeKb * 1024) { idx -> ((idx * 37 + 13) and 0xFF).toByte() }
+            }
+            val crcHex = crc32Hex(payloadBytes)
+            val meta = mapOf(
+                "mime" to mime,
+                "filename" to filename,
+                "size" to payloadBytes.size.toString(),
+                "source" to BuildConfig.DEMO_LABEL,
+            )
+            var ok = true
+            var errMsg = ""
+            try {
+                Adbcom.channel(channel).openStream(to = req.src, meta = meta).use { s ->
+                    var offset = 0
+                    val step = 64 * 1024
+                    while (offset < payloadBytes.size) {
+                        val end = minOf(payloadBytes.size, offset + step)
+                        s.write(payloadBytes.copyOfRange(offset, end))
+                        if (offset == 0 && (mime == "video/mp4" || payloadBytes.size <= 256 * 1024)) {
+                            delay(40L)
+                        }
+                        offset = end
+                    }
+                }
+            } catch (t: Throwable) {
+                ok = false
+                errMsg = t.message ?: t.javaClass.simpleName
+            }
+            recordLog(
+                direction = if (ok) LogDirection.OUT_DATA else LogDirection.ERROR,
+                channel = channel,
+                peer = req.src,
+                summary = if (ok) "Pushed $filename (${formatBytes(payloadBytes.size)}, crc=$crcHex)" else "Push stream failed: $errMsg",
+                sizeBytes = payloadBytes.size,
+            )
+            val reply = JSONObject().apply {
+                put("ok", ok)
+                put("bytes", payloadBytes.size)
+                put("crc32", crcHex)
+                put("mime", mime)
+                put("filename", filename)
+                if (errMsg.isNotEmpty()) put("error", errMsg)
+            }
+            Payload.of(reply.toString())
         }
 
         // Enable toggle_test subscription by default so users can test disabling it via Subscription.cancel().
@@ -707,6 +836,48 @@ class DemoApp : Application() {
     private fun currentTransportLabel(): String {
         val state = Adbcom.state.value
         return (state as? ConnectionState.Connected)?.activeTransport?.wireName ?: "offline"
+    }
+
+    private fun renderSamplePngBytes(): ByteArray {
+        val w = 420
+        val h = 220
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.parseColor("#0E0E10"))
+
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#161619") }
+        canvas.drawRoundRect(16f, 16f, (w - 16).toFloat(), (h - 16).toFloat(), 20f, 20f, cardPaint)
+
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FF5A1F") }
+        canvas.drawRoundRect(34f, 36f, 44f, 96f, 5f, 5f, accentPaint)
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F4F4F6")
+            textSize = 30f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        canvas.drawText("AdbCom ${BuildConfig.DEMO_NAME}", 60f, 64f, titlePaint)
+
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#9A9AA5")
+            textSize = 18f
+            typeface = Typeface.MONOSPACE
+        }
+        canvas.drawText("${Build.MODEL} / Android ${Build.VERSION.RELEASE}", 60f, 92f, subPaint)
+
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#4ADE80")
+            textSize = 16f
+            typeface = Typeface.MONOSPACE
+        }
+        canvas.drawText("STREAMED OVER ${currentTransportLabel().uppercase(Locale.US)}", 36f, 144f, badgePaint)
+        canvas.drawText("peer: ${Adbcom.peerId.take(32)}", 36f, 170f, subPaint)
+        canvas.drawText("time: ${nowTimestamp()}", 36f, 194f, subPaint)
+
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        return out.toByteArray()
     }
 
     companion object {

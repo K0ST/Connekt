@@ -716,10 +716,12 @@ fun PlaygroundTab(
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     recentStreams.take(5).forEach { s ->
+                                        val label = s.filename.ifBlank { s.mime }
+                                        val crcPart = if (s.crc32.isNotEmpty()) ", crc=${s.crc32}" else ""
                                         val info = if (s.ok) {
-                                            "[${s.timestamp.substring(0, 8)}] #${s.streamId} ${s.mime} (${DemoApp.formatBytes(s.bytes)}, ${s.chunks} ch) -> ${s.status}"
+                                            "[${s.timestamp.substring(0, 8)}] #${s.streamId} $label (${DemoApp.formatBytes(s.bytes)}, ${s.chunks} ch$crcPart) -> ${s.status}"
                                         } else {
-                                            "[${s.timestamp.substring(0, 8)}] #${s.streamId} ${s.mime} -> ${s.status}"
+                                            "[${s.timestamp.substring(0, 8)}] #${s.streamId} $label -> ${s.status}"
                                         }
                                         Text(
                                             text = info,
