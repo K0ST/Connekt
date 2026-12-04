@@ -691,7 +691,7 @@
               <span class="tag ok">LIVE</span>
             </div>
             <div class="app-card-title">File Drop</div>
-            <div class="app-card-desc">Send any file across PC and phones, saved straight to local storage.</div>
+            <div class="app-card-desc">Send any file across PC and phones.</div>
             <div class="app-card-proto">openStream &middot; Multicast</div>
             <button id="openFileDropBtn" class="btn">Open</button>
           </div>
@@ -701,7 +701,7 @@
               <span class="tag ok">LIVE</span>
             </div>
             <div class="app-card-title">Video Stream</div>
-            <div class="app-card-desc">True live frame streaming with real-time timeline scrubbing across devices.</div>
+            <div class="app-card-desc">Live frame streaming with synced scrubbing.</div>
             <div class="app-card-proto">openStream &middot; Live Frames</div>
             <button id="openVideoStreamBtn" class="btn">Open</button>
           </div>
@@ -711,8 +711,8 @@
               <span class="tag ok">LIVE</span>
             </div>
             <div class="app-card-title">Ember Arena</div>
-            <div class="app-card-desc">60fps real-time multi-device shooter! Steer with virtual joystick, tap to fire bolts, hold to charge massive plasma cannonballs.</div>
-            <div class="app-card-proto">post 60Hz &middot; Joystick &amp; Cannon Combat</div>
+            <div class="app-card-desc">60fps multi-device arena shooter.</div>
+            <div class="app-card-proto">post 60Hz &middot; Joystick &amp; Cannon</div>
             <button id="openEmberArenaBtn" class="btn">Open</button>
           </div>
           <div class="app-card">
@@ -721,7 +721,7 @@
               <span class="tag">SOON</span>
             </div>
             <div class="app-card-title">Neon Pong</div>
-            <div class="app-card-desc">Dynamic multi-wall arcade rally where PC and every phone defend their own neon edge.</div>
+            <div class="app-card-desc">Multi-wall arcade rally across devices.</div>
             <div class="app-card-proto">post 60Hz &middot; Multi-Wall Rally</div>
             <div class="app-soon">Coming soon</div>
           </div>
@@ -2730,7 +2730,7 @@
       stepEmberArena(dt);
       drawEmberArena(nowMs);
 
-      if (nowMs - arena.lastBroadcastMs >= 33) {
+      if (nowMs - arena.lastBroadcastMs >= 20) {
         arena.lastBroadcastMs = nowMs;
         broadcastArenaState();
       }

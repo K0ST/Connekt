@@ -125,6 +125,17 @@ private data class SmoothedShip(
     val trail: ArrayDeque<Pair<Float, Float>> = ArrayDeque(16),
 )
 
+private data class SmoothedBullet(
+    var x: Float,
+    var y: Float,
+    var vx: Float,
+    var vy: Float,
+    val power: Float,
+    val colorIdx: Int,
+    var lastServerSeq: Long,
+    val trail: ArrayDeque<Pair<Float, Float>> = ArrayDeque(14),
+)
+
 private fun triggerArenaHaptic(context: Context, kind: String) {
     runCatching {
         val vib: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -174,7 +185,7 @@ fun EmberArenaScreen(
 
     var frameTick by remember { mutableLongStateOf(0L) }
     val smoothed = remember { LinkedHashMap<String, SmoothedShip>() }
-    val bulletTrails = remember { LinkedHashMap<Int, ArrayDeque<Pair<Float, Float>>>() }
+    val smoothedBullets = remember { LinkedHashMap<Int, SmoothedBullet>() }
     val particles = remember { ArrayList<FxParticle>() }
     val rings = remember { ArrayList<FxRing>() }
     val popups = remember { ArrayList<FxPopup>() }
@@ -294,17 +305,45 @@ fun EmberArenaScreen(
                 smoothed.keys.retainAll(liveIds)
 
                 val liveBullets = HashSet<Int>()
+                val snapSeq = latestSnapshot.seq
                 for (b in latestSnapshot.bullets) {
                     liveBullets.add(b.id)
-                    val tr = bulletTrails.getOrPut(b.id) { ArrayDeque(10) }
-                    val lastPt = tr.lastOrNull()
-                    if (lastPt == null || hypot(b.x - lastPt.first, b.y - lastPt.second) > 0.004f) {
-                        tr.addLast(b.x to b.y)
-                        val maxLen = if (b.power > 0f) 10 else 5
-                        while (tr.size > maxLen) tr.removeFirst()
+                    val existing = smoothedBullets[b.id]
+                    if (existing == null) {
+                        val sb = SmoothedBullet(
+                            x = b.x,
+                            y = b.y,
+                            vx = b.vx,
+                            vy = b.vy,
+                            power = b.power,
+                            colorIdx = b.colorIdx,
+                            lastServerSeq = snapSeq,
+                        )
+                        sb.trail.addLast(b.x to b.y)
+                        smoothedBullets[b.id] = sb
+                    } else {
+                        if (existing.lastServerSeq != snapSeq) {
+                            existing.lastServerSeq = snapSeq
+                            existing.vx = b.vx
+                            existing.vy = b.vy
+                            val err = hypot(b.x - existing.x, b.y - existing.y)
+                            if (err > 0.12f) {
+                                existing.x = b.x
+                                existing.y = b.y
+                            } else {
+                                // Smoothly reconcile without snapping backwards on jitter
+                                existing.x += (b.x - existing.x) * 0.42f
+                                existing.y += (b.y - existing.y) * 0.42f
+                            }
+                        }
+                        existing.x = (existing.x + existing.vx * dt).coerceIn(0.01f, 0.99f)
+                        existing.y = (existing.y + existing.vy * dt).coerceIn(0.01f, 0.99f)
+                        existing.trail.addLast(existing.x to existing.y)
+                        val maxLen = if (existing.power > 0f) 14 else 7
+                        while (existing.trail.size > maxLen) existing.trail.removeFirst()
                     }
                 }
-                bulletTrails.keys.retainAll(liveBullets)
+                smoothedBullets.keys.retainAll(liveBullets)
 
                 shake = (shake - dt * 3.8f).coerceAtLeast(0f)
                 var i = particles.size - 1
@@ -554,16 +593,16 @@ fun EmberArenaScreen(
                         }
                     }
 
-                    // Projectiles: Pulse Bullets & Charged Plasma Cannonballs
-                    for (b in snapshot.bullets) {
+                    // Projectiles: Pulse Bullets & Charged Plasma Cannonballs (60/120fps dead-reckoned)
+                    for (b in smoothedBullets.values) {
                         val isCannon = b.power > 0f
                         val col = if (isCannon) Color(0xFFFACC15) else ArenaPalette[b.colorIdx.mod(ArenaPalette.size)]
                         val br = (if (isCannon) (0.022f + 0.014f * b.power) else 0.011f) * side
                         val bx = b.x * side + sx
                         val by = b.y * side + sy
 
-                        val tr = bulletTrails[b.id]
-                        if (tr != null && tr.size > 1) {
+                        val tr = b.trail
+                        if (tr.size > 1) {
                             for (idx in 1 until tr.size) {
                                 val frac = idx.toFloat() / tr.size
                                 val p0 = tr[idx - 1]

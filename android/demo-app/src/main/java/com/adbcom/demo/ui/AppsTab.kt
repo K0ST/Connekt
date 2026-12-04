@@ -152,7 +152,7 @@ private fun AppsGallery(onOpenScene: (MiniAppScene) -> Unit) {
                             Text("PC <-> Phone  |  Phone <-> Phone", style = AdbComType.monoXs, color = c.text2)
                         }
                     }
-                    Text("Send & receive any file straight to Download/AdbCom/.", style = AdbComType.bodySm, color = c.text2)
+                    Text("Send any file across devices.", style = AdbComType.bodySm, color = c.text2)
                     PrimaryButton(
                         text = "Open",
                         modifier = Modifier.fillMaxWidth(),
@@ -186,7 +186,7 @@ private fun AppsGallery(onOpenScene: (MiniAppScene) -> Unit) {
                             Text("PC -> Phone  |  Phone -> Phone", style = AdbComType.monoXs, color = c.text2)
                         }
                     }
-                    Text("Stream any video in 64 KB chunks for live hardware playback.", style = AdbComType.bodySm, color = c.text2)
+                    Text("Live frame mirror with synced seek.", style = AdbComType.bodySm, color = c.text2)
                     PrimaryButton(
                         text = "Open",
                         modifier = Modifier.fillMaxWidth(),
@@ -217,11 +217,11 @@ private fun AppsGallery(onOpenScene: (MiniAppScene) -> Unit) {
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Ember Arena", style = AdbComType.heading, color = c.text1)
-                            Text("60fps Shooter  |  Joystick & Cannon", style = AdbComType.monoXs, color = c.text2)
+                            Text("60fps  |  Joystick & Cannon", style = AdbComType.monoXs, color = c.text2)
                         }
                         Tag("LIVE", Tone.Success)
                     }
-                    Text("Real-time multi-device arena: steer with joystick, tap for pulse bullets, hold to charge plasma cannon.", style = AdbComType.bodySm, color = c.text2)
+                    Text("Real-time multi-device arena shooter.", style = AdbComType.bodySm, color = c.text2)
                     PrimaryButton(
                         text = "Play Now",
                         modifier = Modifier.fillMaxWidth(),
@@ -236,7 +236,7 @@ private fun AppsGallery(onOpenScene: (MiniAppScene) -> Unit) {
                 iconBg = Color(0x24C084FC),
                 iconTint = Color(0xFFC084FC),
                 title = "Neon Pong",
-                subtitle = "Dynamic multi-wall arcade rally",
+                subtitle = "Multi-wall arcade rally.",
             )
         }
     }
