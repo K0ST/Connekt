@@ -530,17 +530,18 @@ class DemoApp : Application() {
             Payload.of(obj.toString())
         }
 
-        // Demo RPC 9: push a binary stream back to the caller (sample PNG badge or deterministic payload).
+        // Demo RPC 9: push a binary stream back to the caller (or custom `target` for P2P/broadcast tests).
         Adbcom.channel("stream_push").onRequest { req ->
             val obj = runCatching { JSONObject(req.text.ifBlank { "{}" }) }.getOrDefault(JSONObject())
             val kind = obj.optString("kind", "synthetic")
             val channel = obj.optString("channel", "stream_demo").ifBlank { "stream_demo" }
+            val dst = obj.optString("target", "").ifBlank { req.src }
             val filename = obj.optString("filename", if (kind == "sample_png") "adbcom-device-sample.png" else "device-stream.bin")
             val mime = obj.optString("mime", if (kind == "sample_png") "image/png" else "application/octet-stream")
             val payloadBytes = if (kind == "sample_png") {
                 renderSamplePngBytes()
             } else {
-                val sizeKb = obj.optInt("size_kb", 256).coerceIn(1, 4096)
+                val sizeKb = obj.optInt("size_kb", 256).coerceIn(0, 8192)
                 ByteArray(sizeKb * 1024) { idx -> ((idx * 37 + 13) and 0xFF).toByte() }
             }
             val crcHex = crc32Hex(payloadBytes)
@@ -553,7 +554,7 @@ class DemoApp : Application() {
             var ok = true
             var errMsg = ""
             try {
-                Adbcom.channel(channel).openStream(to = req.src, meta = meta).use { s ->
+                Adbcom.channel(channel).openStream(to = dst, meta = meta).use { s ->
                     var offset = 0
                     val step = 64 * 1024
                     while (offset < payloadBytes.size) {
@@ -572,7 +573,7 @@ class DemoApp : Application() {
             recordLog(
                 direction = if (ok) LogDirection.OUT_DATA else LogDirection.ERROR,
                 channel = channel,
-                peer = req.src,
+                peer = dst,
                 summary = if (ok) "Pushed $filename (${formatBytes(payloadBytes.size)}, crc=$crcHex)" else "Push stream failed: $errMsg",
                 sizeBytes = payloadBytes.size,
             )
@@ -585,6 +586,24 @@ class DemoApp : Application() {
                 if (errMsg.isNotEmpty()) put("error", errMsg)
             }
             Payload.of(reply.toString())
+        }
+
+        // Demo RPC 10: return File Drop history on this peer (for live E2E verification).
+        Adbcom.channel("file_drop_list").onRequest {
+            val arr = JSONArray()
+            _fileDropItems.value.forEach { it ->
+                arr.put(
+                    JSONObject().apply {
+                        put("direction", it.direction)
+                        put("filename", it.filename)
+                        put("mime", it.mime)
+                        put("bytes", it.bytes)
+                        put("peer", it.peerLabel)
+                        put("uri", it.contentUri)
+                    },
+                )
+            }
+            Payload.of(arr.toString())
         }
 
         // Cross-device scene sync for Apps showcase (`scene_sync` channel).
@@ -603,7 +622,7 @@ class DemoApp : Application() {
         Adbcom.channel("file_drop").onStream { stream ->
             val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
             val rawName = stream.meta["filename"].orEmpty().trim()
-            val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "file_${stream.streamId}.bin" }
+            val safeName = sanitizeFileName(rawName, "file_${stream.streamId}.bin")
             val expectedBytes = stream.meta["size"]?.toLongOrNull() ?: 0L
             val fromLabel = resolvePeerLabel(stream.src)
             val startNs = System.nanoTime()
@@ -959,6 +978,15 @@ class DemoApp : Application() {
         return Adbcom.peers.value.firstOrNull { it.peerId == peerId }?.appName?.ifBlank { peerId } ?: peerId
     }
 
+    private fun sanitizeFileName(raw: String, fallback: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trimStart('.')
+            .trim()
+            .take(120)
+        return cleaned.ifBlank { fallback }
+    }
+
     private data class DownloadSink(
         val uri: Uri,
         val out: OutputStream,
@@ -968,30 +996,56 @@ class DemoApp : Application() {
 
     private fun openDownloadSink(filename: String, mime: String): DownloadSink {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, filename)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AdbCom")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
             val resolver = contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Failed to create MediaStore download entry")
-            val out = resolver.openOutputStream(uri)
-                ?: throw IllegalStateException("Failed to open MediaStore output stream")
+            val dot = filename.lastIndexOf('.')
+            val stem = if (dot > 0) filename.substring(0, dot) else filename
+            val ext = if (dot > 0) filename.substring(dot) else ""
+            val candidates = listOf(
+                filename,
+                "${stem}_${BuildConfig.DEMO_LABEL}$ext",
+                "${stem}_${BuildConfig.DEMO_LABEL}_${System.currentTimeMillis() % 100000}$ext",
+            )
+            var lastErr: Throwable? = null
+            for (candidate in candidates) {
+                try {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, candidate)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AdbCom")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("MediaStore insert returned null")
+                    val out = resolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Failed to open MediaStore output stream")
+                    return DownloadSink(
+                        uri = uri,
+                        out = out,
+                        finish = {
+                            out.flush()
+                            out.close()
+                            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                            resolver.update(uri, done, null, null)
+                        },
+                        abort = {
+                            runCatching { out.close() }
+                            runCatching { resolver.delete(uri, null, null) }
+                        },
+                    )
+                } catch (t: Throwable) {
+                    lastErr = t
+                }
+            }
+            // Final fallback to app-private Downloads dir via FileProvider if MediaStore rejects.
+            val fallbackDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "AdbCom").apply { mkdirs() }
+            val fallbackFile = File(fallbackDir, "${System.currentTimeMillis()}_$filename")
+            val out = FileOutputStream(fallbackFile)
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", fallbackFile)
             return DownloadSink(
                 uri = uri,
                 out = out,
-                finish = {
-                    out.flush()
-                    out.close()
-                    val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-                    resolver.update(uri, done, null, null)
-                },
-                abort = {
-                    runCatching { out.close() }
-                    runCatching { resolver.delete(uri, null, null) }
-                },
+                finish = { out.flush(); out.close() },
+                abort = { runCatching { out.close() }; fallbackFile.delete() },
             )
         } else {
             val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "AdbCom").apply { mkdirs() }
