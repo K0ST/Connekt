@@ -150,6 +150,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     val fileDropItems by app.fileDropItems.collectAsState()
     val fileDropProgress by app.fileDropProgress.collectAsState()
     val videoStreamState by app.videoStreamState.collectAsState()
+    val arenaState by app.arenaState.collectAsState()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var activeScene by rememberSaveable { mutableStateOf(MiniAppScene.HOME) }
@@ -328,8 +329,8 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                                 dest = dest,
                                 selected = tab == index,
                                 onClick = {
-                                    if (tab == Destination.APPS.ordinal && index != Destination.APPS.ordinal && activeScene == MiniAppScene.VIDEO_STREAM) {
-                                        app.clearVideoStream()
+                                    if (tab == Destination.APPS.ordinal && index != Destination.APPS.ordinal && activeScene != MiniAppScene.HOME) {
+                                        if (activeScene == MiniAppScene.VIDEO_STREAM) app.clearVideoStream()
                                         activeScene = MiniAppScene.HOME
                                     }
                                     tab = index
@@ -367,11 +368,13 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                     )
                     Destination.APPS -> AppsTab(
                         app = app,
+                        connectionState = state,
                         peers = peers,
                         activeScene = activeScene,
                         fileDropItems = fileDropItems,
                         fileDropProgress = fileDropProgress,
                         videoStreamState = videoStreamState,
+                        arenaState = arenaState,
                         onOpenScene = { next ->
                             if (next == MiniAppScene.HOME || activeScene == MiniAppScene.VIDEO_STREAM || next == MiniAppScene.VIDEO_STREAM) {
                                 app.clearVideoStream()

@@ -106,6 +106,7 @@ enum class MiniAppScene(val wireId: String, val label: String) {
     HOME("home", "Apps"),
     FILE_DROP("file_drop", "File Drop"),
     VIDEO_STREAM("video_stream", "Video Stream"),
+    EMBER_ARENA("ember_arena", "Ember Arena"),
 }
 
 enum class VideoStreamRole {
@@ -347,6 +348,50 @@ class DemoApp : Application() {
     private val _liveEventsRx = MutableStateFlow(LiveEventRxState())
     val liveEventsRx: StateFlow<LiveEventRxState> = _liveEventsRx.asStateFlow()
 
+    private val _arenaState = MutableStateFlow(ArenaSnapshot())
+    val arenaState: StateFlow<ArenaSnapshot> = _arenaState.asStateFlow()
+
+    private val arenaSeq = AtomicLong(1L)
+
+    fun sendArenaAim(x: Float, y: Float, active: Boolean) {
+        val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
+        val body = JSONObject()
+            .put("k", "aim")
+            .put("x", String.format(Locale.US, "%.4f", x).toDouble())
+            .put("y", String.format(Locale.US, "%.4f", y).toDouble())
+            .put("on", if (active) 1 else 0)
+            .put("ts", ts)
+            .toString()
+        Adbcom.channel("game_in").post(body, to = Target.PC)
+    }
+
+    fun sendArenaVel(vx: Float, vy: Float) {
+        val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
+        val body = JSONObject()
+            .put("k", "vel")
+            .put("vx", String.format(Locale.US, "%.4f", vx).toDouble())
+            .put("vy", String.format(Locale.US, "%.4f", vy).toDouble())
+            .put("ts", ts)
+            .toString()
+        Adbcom.channel("game_in").post(body, to = Target.PC)
+    }
+
+    fun sendArenaDash(dx: Float = 0f, dy: Float = 0f) {
+        val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
+        val body = JSONObject()
+            .put("k", "dash")
+            .put("dx", String.format(Locale.US, "%.3f", dx).toDouble())
+            .put("dy", String.format(Locale.US, "%.3f", dy).toDouble())
+            .put("ts", ts)
+            .toString()
+        Adbcom.channel("game_in").post(body, to = Target.PC)
+    }
+
+    fun sendArenaCtl(action: String) {
+        val body = JSONObject().put("k", "ctl").put("a", action).toString()
+        Adbcom.channel("game_in").post(body, to = Target.PC)
+    }
+
     @Volatile
     private var rxWindowStartNs: Long = System.nanoTime()
 
@@ -368,7 +413,7 @@ class DemoApp : Application() {
     }
 
     private fun recordHubSubMessage(src: String, channel: String, text: String) {
-        if (channel == "theme_sync" || channel == "scene_sync" || channel == "live_events") return
+        if (channel == "theme_sync" || channel == "scene_sync" || channel == "live_events" || channel == "game_state" || channel == "game_in") return
         val from = resolvePeerLabel(src)
         val item = HubFeedItem(
             id = entryIdSeq.getAndIncrement(),
@@ -746,8 +791,24 @@ class DemoApp : Application() {
             summary = "SDK initialized as ${_myName.value} (${Adbcom.peerId})",
         )
 
+        // Ember Arena 30Hz state stream from PC authoritative physics engine.
+        Adbcom.channel("game_state").onMessage { msg ->
+            val nowEl = android.os.SystemClock.elapsedRealtime()
+            val snap = ArenaSnapshot.parse(
+                json = msg.text,
+                seq = arenaSeq.getAndIncrement(),
+                myPeerId = Adbcom.peerId,
+                nowElapsedMs = nowEl,
+                prevRtt = _arenaState.value.rttMs,
+            )
+            if (snap != null) {
+                _arenaState.value = snap
+            }
+        }
+
         // Observe all incoming unidirectional DATA messages.
         Adbcom.onAnyMessage { msg ->
+            if (msg.channel == "game_state" || msg.channel == "game_in") return@onAnyMessage
             val byteLen = msg.bytes.size
             val preview = if (byteLen <= 4096) {
                 msg.text.take(240)

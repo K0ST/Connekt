@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.adbcom.demo.ArenaSnapshot
 import com.adbcom.demo.DemoApp
 import com.adbcom.demo.FileDropItem
 import com.adbcom.demo.FileDropProgress
@@ -64,6 +65,7 @@ import com.adbcom.demo.VideoStreamRole
 import com.adbcom.demo.VideoStreamState
 import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.Target
+import com.adbcom.sdk.protocol.ConnectionState
 import com.adbcom.sdk.protocol.PeerInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -75,11 +77,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun AppsTab(
     app: DemoApp,
+    connectionState: ConnectionState,
     peers: List<PeerInfo>,
     activeScene: MiniAppScene,
     fileDropItems: List<FileDropItem>,
     fileDropProgress: FileDropProgress?,
     videoStreamState: VideoStreamState,
+    arenaState: ArenaSnapshot,
     onOpenScene: (MiniAppScene) -> Unit,
     onNotify: (String) -> Unit,
 ) {
@@ -99,6 +103,12 @@ fun AppsTab(
             state = videoStreamState,
             onBack = { onOpenScene(MiniAppScene.HOME) },
             onNotify = onNotify,
+        )
+        MiniAppScene.EMBER_ARENA -> EmberArenaScreen(
+            app = app,
+            connectionState = connectionState,
+            snapshot = arenaState,
+            onBack = { onOpenScene(MiniAppScene.HOME) },
         )
     }
 }
@@ -186,12 +196,47 @@ private fun AppsGallery(onOpenScene: (MiniAppScene) -> Unit) {
             }
         }
         item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.surface)
+                    .border(1.3.dp, c.success.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.successBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LcIcon(Icons.Zap, tint = c.success, size = 18.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Ember Arena", style = AdbComType.heading, color = c.text1)
+                            Text("60fps Clash  |  Touch / Tilt + Haptics", style = AdbComType.monoXs, color = c.text2)
+                        }
+                        Tag("LIVE", Tone.Success)
+                    }
+                    Text("Real-time multi-device arena: pilot pucks on PC & phones, dash-slam rivals, grab Ember orbs.", style = AdbComType.bodySm, color = c.text2)
+                    PrimaryButton(
+                        text = "Play Now",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onOpenScene(MiniAppScene.EMBER_ARENA) },
+                    )
+                }
+            }
+        }
+        item {
             PlannedAppCard(
-                icon = Icons.Zap,
-                iconBg = c.successBg,
-                iconTint = c.success,
-                title = "Mini-Game",
-                subtitle = "Interactive low-latency game",
+                icon = Icons.Activity,
+                iconBg = Color(0x24C084FC),
+                iconTint = Color(0xFFC084FC),
+                title = "Neon Pong",
+                subtitle = "Dynamic multi-wall arcade rally",
             )
         }
     }

@@ -331,10 +331,10 @@
 
     /* ---------- View 2: Apps ---------- */
     .apps-home { display: grid; gap: 16px; }
-    .apps-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
+    .apps-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
     .app-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
-      padding: 20px; display: flex; flex-direction: column; gap: 12px; min-height: 236px;
+      padding: 20px; display: flex; flex-direction: column; gap: 12px; min-height: 224px;
       box-shadow: var(--card-shadow); transition: border-color 140ms var(--ease);
     }
     .app-card.live:hover { border-color: var(--border-strong); }
@@ -343,6 +343,55 @@
     .app-icon.ember { background: var(--accent-subtle); color: var(--accent-text); }
     .app-icon.blue { background: var(--info-bg); color: var(--info); }
     .app-icon.green { background: var(--success-bg); color: var(--success); }
+    .app-icon.purple { background: rgba(192, 132, 252, .14); color: #C084FC; }
+
+    /* ---------- Ember Arena ---------- */
+    .arena-row { height: 560px; }
+    .arena-stage {
+      position: relative; flex: 1; min-height: 0; border-radius: 12px; overflow: hidden;
+      background: #09090D; border: 1px solid var(--border-strong);
+      display: grid; place-items: center; touch-action: none; user-select: none; cursor: crosshair;
+    }
+    .arena-canvas { width: 100%; height: 100%; display: block; }
+    .arena-hud-top {
+      position: absolute; top: 12px; left: 12px; right: 12px;
+      display: flex; align-items: center; justify-content: space-between; pointer-events: none;
+    }
+    .arena-pill {
+      display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border-radius: 99px;
+      background: rgba(14, 14, 18, .78); border: 1px solid rgba(255, 255, 255, .12);
+      color: #F4F4F6; font: 600 11.5px/1 var(--font-mono); font-variant-numeric: tabular-nums;
+      backdrop-filter: blur(6px);
+    }
+    .arena-banner {
+      position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+      text-align: center;
+    }
+    .arena-banner-box {
+      padding: 16px 28px; border-radius: 14px;
+      background: rgba(10, 10, 14, .86); border: 1px solid rgba(255, 90, 31, .55);
+      box-shadow: 0 0 40px rgba(255, 90, 31, .25);
+    }
+    .arena-banner-big { font: 600 42px/48px var(--font-display); color: #F4F4F6; letter-spacing: -.02em; }
+    .arena-banner-sub { font: 500 13px/18px var(--font-mono); color: #FF7A45; margin-top: 4px; }
+    .arena-board { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow-y: auto; }
+    .arena-player-row {
+      display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+      background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px;
+    }
+    .arena-player-row.lead { border-color: rgba(255, 90, 31, .45); }
+    .arena-swatch { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+    .arena-score { font: 600 18px/1 var(--font-display); font-variant-numeric: tabular-nums; color: var(--text-1); }
+    .arena-keys {
+      display: grid; gap: 6px; padding: 12px; background: var(--bg);
+      border: 1px solid var(--border-subtle); border-radius: 10px;
+      font: 400 12px/17px var(--font-sans); color: var(--text-2);
+    }
+    .kbd {
+      display: inline-block; padding: 1px 6px; border-radius: 4px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      font: 500 11px/16px var(--font-mono); color: var(--text-1);
+    }
     .app-card-title { font: 600 15px/20px var(--font-sans); color: var(--text-1); }
     .app-card-desc { font: 400 13px/18px var(--font-sans); color: var(--text-2); flex: 1; }
     .app-card-proto { font: 500 11.5px/15px var(--font-mono); color: var(--text-3); }
@@ -656,14 +705,24 @@
             <div class="app-card-proto">openStream &middot; Live Frames</div>
             <button id="openVideoStreamBtn" class="btn">Open</button>
           </div>
-          <div class="app-card">
+          <div class="app-card live">
             <div class="app-card-top">
               <div class="app-icon green"><svg class="i" style="width:20px;height:20px"><use href="#i-zap"/></svg></div>
+              <span class="tag ok">LIVE</span>
+            </div>
+            <div class="app-card-title">Ember Arena</div>
+            <div class="app-card-desc">60fps real-time multi-device clash! Pilot pucks on PC &amp; phones, dash-slam rivals with live haptics, and grab Ember orbs.</div>
+            <div class="app-card-proto">post 60Hz &middot; Physics &amp; Haptics</div>
+            <button id="openEmberArenaBtn" class="btn">Open</button>
+          </div>
+          <div class="app-card">
+            <div class="app-card-top">
+              <div class="app-icon purple"><svg class="i" style="width:20px;height:20px"><use href="#i-activity"/></svg></div>
               <span class="tag">SOON</span>
             </div>
-            <div class="app-card-title">Mini-Game</div>
-            <div class="app-card-desc">Phone controller &amp; P2P duel showing sub-10ms latency.</div>
-            <div class="app-card-proto">send &middot; Bi-dir RPC</div>
+            <div class="app-card-title">Neon Pong</div>
+            <div class="app-card-desc">Dynamic multi-wall arcade rally where PC and every phone defend their own neon edge.</div>
+            <div class="app-card-proto">post 60Hz &middot; Multi-Wall Rally</div>
             <div class="app-soon">Coming soon</div>
           </div>
         </div>
@@ -774,6 +833,63 @@
               <div class="fd-bar"><i id="vsActiveFill"></i></div>
             </div>
             <div class="vs-tip" style="margin-top:14px">Need a 10-min test video? Run <code>./tools/download-sample-video.sh</code> (saved in gitignored <code>tools/samples/</code>).</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="appsEmberArena" class="fd-wrap" hidden>
+        <div class="page-head">
+          <div class="page-head-l">
+            <button id="arenaBackBtn" class="btn btn-sm">&larr; Apps</button>
+            <div>
+              <div class="page-title">Ember Arena</div>
+              <div class="page-desc">PC and every phone pilot their own glowing puck in real time &mdash; collect Ember orbs &amp; dash-slam rivals.</div>
+            </div>
+          </div>
+          <div class="page-actions">
+            <span id="arenaStatsPill" class="tag ok">60 FPS</span>
+            <button id="arenaSoundBtn" class="btn btn-sm">SFX On</button>
+          </div>
+        </div>
+
+        <div class="grid-2 g-7-5 arena-row">
+          <div class="card" style="padding:14px">
+            <div id="arenaStage" class="arena-stage">
+              <canvas id="arenaCanvas" class="arena-canvas"></canvas>
+              <div class="arena-hud-top">
+                <div id="arenaModePill" class="arena-pill"><span class="dot" style="background:var(--accent)"></span><span>FREE PLAY</span></div>
+                <div id="arenaTimerPill" class="arena-pill">45.0s</div>
+              </div>
+              <div id="arenaBanner" class="arena-banner" hidden>
+                <div class="arena-banner-box">
+                  <div id="arenaBannerBig" class="arena-banner-big">3</div>
+                  <div id="arenaBannerSub" class="arena-banner-sub">GET READY</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="gap:14px">
+            <div class="card-head" style="margin-bottom:0">
+              <div>
+                <div class="card-title">Live scoreboard</div>
+                <div class="card-desc">Every device moves independently at 60fps.</div>
+              </div>
+              <span id="arenaPlayersTag" class="tag info">1 PLAYER</span>
+            </div>
+
+            <div id="arenaLeaderboard" class="arena-board"></div>
+
+            <div class="arena-keys">
+              <div><span class="kbd">Mouse Drag</span> or <span class="kbd">WASD</span> &mdash; Move PC Hub puck</div>
+              <div><span class="kbd">Space</span> or <span class="kbd">Right Click</span> &mdash; Dash shockwave &amp; steal orb</div>
+              <div><span class="kbd">Phones</span> &mdash; Touch drag or Tilt + real haptic impact</div>
+            </div>
+
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px">
+              <button id="arenaMatchBtn" class="btn btn-primary"><svg class="i"><use href="#i-play"/></svg><span>Start 45s Match</span></button>
+              <button id="arenaDashBtn" class="btn"><svg class="i"><use href="#i-zap"/></svg><span>Dash (Space)</span></button>
+            </div>
           </div>
         </div>
       </div>
@@ -1233,13 +1349,15 @@
     }
 
     function setTab(tab, broadcast = true) {
-      const leavingVideo = state.tab === 'apps' && tab !== 'apps' && state.apps.scene === 'video_stream';
-      if (leavingVideo) {
-        stopVideoStreamSession();
+      const leavingApps = state.tab === 'apps' && tab !== 'apps';
+      if (leavingApps && (state.apps.scene === 'video_stream' || state.apps.scene === 'ember_arena')) {
+        if (state.apps.scene === 'video_stream') stopVideoStreamSession();
+        if (state.apps.scene === 'ember_arena') stopEmberArena();
         state.apps.scene = 'home';
         $('appsHome').hidden = false;
         $('appsFileDrop').hidden = true;
         $('appsVideoStream').hidden = true;
+        $('appsEmberArena').hidden = true;
       }
       state.tab = tab;
       document.querySelectorAll('#sideNav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
@@ -1448,18 +1566,21 @@
       svg.innerHTML = dots + linksSvg + pulseSvg + hubNode + nodesSvg + emptyMsg;
     }
 
-    // ---------- 2. Apps: File Drop + Live Video Stream ----------
+    // ---------- 2. Apps: File Drop + Live Video Stream + Ember Arena ----------
     function openAppScene(scene, broadcast = true) {
       const prev = state.apps.scene;
       if (prev === 'video_stream' && scene !== 'video_stream') stopVideoStreamSession();
       else if (scene === 'video_stream' && prev !== 'video_stream') stopVideoStreamSession();
+      if (prev === 'ember_arena' && scene !== 'ember_arena') stopEmberArena();
       state.apps.scene = scene;
       if (state.tab !== 'apps') setTab('apps', false);
       $('appsHome').hidden = scene !== 'home';
       $('appsFileDrop').hidden = scene !== 'file_drop';
       $('appsVideoStream').hidden = scene !== 'video_stream';
+      $('appsEmberArena').hidden = scene !== 'ember_arena';
       if (scene === 'file_drop') renderFileDrop();
       if (scene === 'video_stream') renderVideoStream();
+      if (scene === 'ember_arena') startEmberArena();
       if (broadcast) broadcastNavSync();
     }
 
@@ -1724,6 +1845,677 @@
           $('vsActiveRate').textContent = `${rec.fps.toFixed(0)} fps ${DOT} ${rec.mbps.toFixed(1)} MB/s ${DOT} ${fmtMediaMs(frame.posMs)} / ${fmtMediaMs(frame.durMs)}`;
         }
       } catch (_) {} finally { rec.decoding = false; }
+    }
+
+    // ---------- 2c. Ember Arena (60fps Authoritative Physics + NeonFX + Web Audio Synth) ----------
+    const ARENA_COLORS = ['#FF5A1F', '#38BDF8', '#4ADE80', '#C084FC', '#FACC15', '#FB7185'];
+    const ARENA_R = 0.044;
+    const ARENA_ORB_R = 0.022;
+    const arena = {
+      running: false,
+      rafId: 0,
+      lastFrameMs: 0,
+      lastBroadcastMs: 0,
+      lastHudMs: 0,
+      fpsSmooth: 60,
+      mode: 'free', // 'free' | 'countdown' | 'play' | 'over'
+      timeLeft: 45,
+      countdown: 0,
+      winner: '',
+      soundOn: true,
+      audioCtx: null,
+      shake: 0,
+      orbSeq: 1,
+      players: new Map(),
+      orbs: [],
+      particles: [],
+      rings: [],
+      popups: [],
+      pendingEvents: [],
+      keys: new Set(),
+      mouseAim: { on: false, x: 0.5, y: 0.5 },
+    };
+
+    function arenaSfx(kind, combo = 1) {
+      if (!arena.soundOn) return;
+      try {
+        if (!arena.audioCtx) arena.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const ac = arena.audioCtx;
+        if (ac.state === 'suspended') ac.resume();
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.connect(gain);
+        gain.connect(ac.destination);
+        if (kind === 'orb') {
+          const base = 440 * Math.pow(1.12, Math.min(8, combo - 1));
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(base, now);
+          osc.frequency.exponentialRampToValueAtTime(base * 1.5, now + 0.11);
+          gain.gain.setValueAtTime(0.11, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+          osc.start(now); osc.stop(now + 0.16);
+        } else if (kind === 'gold') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(660, now);
+          osc.frequency.setValueAtTime(880, now + 0.06);
+          osc.frequency.setValueAtTime(1320, now + 0.12);
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+          osc.start(now); osc.stop(now + 0.29);
+        } else if (kind === 'dash') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(220, now);
+          osc.frequency.exponentialRampToValueAtTime(65, now + 0.14);
+          gain.gain.setValueAtTime(0.08, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+          osc.start(now); osc.stop(now + 0.16);
+        } else if (kind === 'hit' || kind === 'steal') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(kind === 'steal' ? 190 : 140, now);
+          osc.frequency.exponentialRampToValueAtTime(42, now + 0.18);
+          gain.gain.setValueAtTime(0.18, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.20);
+          osc.start(now); osc.stop(now + 0.21);
+        } else if (kind === 'beep') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(combo > 0 ? 520 : 880, now);
+          gain.gain.setValueAtTime(0.1, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+          osc.start(now); osc.stop(now + 0.13);
+        }
+      } catch (_) {}
+    }
+
+    function arenaSyncPlayers() {
+      const roster = [{ id: 'pc', name: 'PC Hub' }];
+      const sorted = [...state.peers].sort((a, b) =>
+        peerName(a).toLowerCase().localeCompare(peerName(b).toLowerCase()) || a.peer_id.localeCompare(b.peer_id),
+      );
+      for (const p of sorted) roster.push({ id: p.peer_id, name: peerName(p) });
+
+      const keep = new Set(roster.map((r) => r.id));
+      for (const id of Array.from(arena.players.keys())) {
+        if (!keep.has(id)) arena.players.delete(id);
+      }
+      roster.forEach((r, idx) => {
+        let pl = arena.players.get(r.id);
+        if (!pl) {
+          const angle = (idx / Math.max(1, roster.length)) * Math.PI * 2 - Math.PI / 2;
+          pl = {
+            id: r.id,
+            name: r.name,
+            x: 0.5 + Math.cos(angle) * 0.28,
+            y: 0.5 + Math.sin(angle) * 0.28,
+            vx: 0, vy: 0,
+            aimOn: false, aimX: 0.5, aimY: 0.5,
+            inVx: 0, inVy: 0,
+            score: 0, dashCd: 0, dashGlow: 0,
+            combo: 0, comboTimer: 0,
+            colorIdx: idx % ARENA_COLORS.length,
+            echoTs: 0,
+            trail: [],
+          };
+          arena.players.set(r.id, pl);
+        } else {
+          pl.name = r.name;
+          pl.colorIdx = idx % ARENA_COLORS.length;
+        }
+      });
+    }
+
+    function arenaSpawnOrb(forceGold = false) {
+      let bestX = 0.5, bestY = 0.5, bestDist = -1;
+      for (let tries = 0; tries < 10; tries++) {
+        const cx = 0.12 + Math.random() * 0.76;
+        const cy = 0.12 + Math.random() * 0.76;
+        let minD = 9;
+        for (const pl of arena.players.values()) minD = Math.min(minD, Math.hypot(pl.x - cx, pl.y - cy));
+        if (minD > bestDist) { bestDist = minD; bestX = cx; bestY = cy; }
+      }
+      const isGold = forceGold || (arena.orbSeq % 5 === 0);
+      arena.orbs.push({ id: arena.orbSeq++, x: bestX, y: bestY, val: isGold ? 3 : 1, born: performance.now() });
+    }
+
+    function arenaSpawnFx(kind, x, y, colorIdx, targetPid, val) {
+      const col = kind === 'orb' && val >= 3 ? '#FACC15' : ARENA_COLORS[colorIdx % ARENA_COLORS.length];
+      const count = kind === 'steal' ? 24 : kind === 'hit' ? 18 : kind === 'dash' ? 14 : 16;
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = (0.14 + Math.random() * 0.45) * (kind === 'steal' ? 1.35 : 1);
+        arena.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, col, sz: 2 + Math.random() * 3 });
+      }
+      arena.rings.push({ x, y, r: ARENA_R * 0.7, maxR: kind === 'steal' ? 0.24 : kind === 'dash' ? 0.18 : 0.15, life: 1, col });
+      if (kind === 'hit' || kind === 'steal') arena.shake = Math.min(1, arena.shake + (kind === 'steal' ? 0.9 : 0.55));
+      if (kind === 'orb') arena.popups.push({ x, y: y - 0.03, text: `+${val}`, col, life: 1 });
+      if (kind === 'steal') arena.popups.push({ x, y: y - 0.04, text: 'STEAL +1!', col: '#FACC15', life: 1.2 });
+      arena.pendingEvents.push([kind, Number(x.toFixed(3)), Number(y.toFixed(3)), colorIdx, targetPid || '', val || 0]);
+      if (arena.pendingEvents.length > 8) arena.pendingEvents.shift();
+      arenaSfx(kind === 'orb' && val >= 3 ? 'gold' : kind, val || 1);
+    }
+
+    function arenaTriggerDash(pl, dx = 0, dy = 0) {
+      if (!pl || pl.dashCd > 0) return;
+      let vx = dx, vy = dy;
+      const dLen = Math.hypot(vx, vy);
+      if (dLen > 0.05) { vx /= dLen; vy /= dLen; }
+      else if (pl.aimOn && Math.hypot(pl.aimX - pl.x, pl.aimY - pl.y) > 0.02) {
+        const l = Math.hypot(pl.aimX - pl.x, pl.aimY - pl.y);
+        vx = (pl.aimX - pl.x) / l; vy = (pl.aimY - pl.y) / l;
+      } else if (Math.hypot(pl.vx, pl.vy) > 0.05) {
+        const l = Math.hypot(pl.vx, pl.vy);
+        vx = pl.vx / l; vy = pl.vy / l;
+      } else {
+        vx = 0; vy = -1;
+      }
+      pl.vx = vx * 1.45;
+      pl.vy = vy * 1.45;
+      pl.dashCd = 1.25;
+      pl.dashGlow = 0.42;
+      arenaSpawnFx('dash', pl.x, pl.y, pl.colorIdx, pl.id, 0);
+    }
+
+    function arenaStartMatch() {
+      arenaSyncPlayers();
+      let idx = 0;
+      const n = Math.max(1, arena.players.size);
+      for (const pl of arena.players.values()) {
+        const angle = (idx++ / n) * Math.PI * 2 - Math.PI / 2;
+        pl.x = 0.5 + Math.cos(angle) * 0.30;
+        pl.y = 0.5 + Math.sin(angle) * 0.30;
+        pl.vx = 0; pl.vy = 0;
+        pl.score = 0; pl.combo = 0; pl.comboTimer = 0; pl.dashCd = 0; pl.trail = [];
+      }
+      arena.orbs = [];
+      for (let i = 0; i < 4; i++) arenaSpawnOrb(i === 3);
+      arena.mode = 'countdown';
+      arena.countdown = 3.0;
+      arena.timeLeft = 45.0;
+      arena.winner = '';
+      arenaSfx('beep', 3);
+      renderArenaHud();
+    }
+
+    function arenaSetFreePlay() {
+      arena.mode = 'free';
+      arena.timeLeft = 45.0;
+      arena.countdown = 0;
+      arena.winner = '';
+      for (const pl of arena.players.values()) { pl.score = 0; pl.combo = 0; }
+      while (arena.orbs.length < 4) arenaSpawnOrb(false);
+      renderArenaHud();
+    }
+
+    function handleArenaInput(srcPeerId, rawPayload) {
+      if (!arena.running) return;
+      try {
+        const o = JSON.parse(rawPayload || '{}');
+        if (o.k === 'ctl') {
+          if (o.a === 'start') arenaStartMatch();
+          else if (o.a === 'free') arenaSetFreePlay();
+          return;
+        }
+        arenaSyncPlayers();
+        const pl = arena.players.get(srcPeerId);
+        if (!pl) return;
+        if (o.ts) pl.echoTs = Number(o.ts) || 0;
+        if (o.k === 'aim') {
+          pl.aimOn = !!o.on;
+          pl.aimX = Math.max(0.04, Math.min(0.96, Number(o.x) || 0.5));
+          pl.aimY = Math.max(0.04, Math.min(0.96, Number(o.y) || 0.5));
+          pl.inVx = 0; pl.inVy = 0;
+        } else if (o.k === 'vel') {
+          pl.aimOn = false;
+          pl.inVx = Math.max(-1, Math.min(1, Number(o.vx) || 0));
+          pl.inVy = Math.max(-1, Math.min(1, Number(o.vy) || 0));
+        } else if (o.k === 'dash') {
+          arenaTriggerDash(pl, Number(o.dx) || 0, Number(o.dy) || 0);
+        }
+      } catch (_) {}
+    }
+
+    function stepEmberArena(dt) {
+      arenaSyncPlayers();
+      while (arena.orbs.length < 4) arenaSpawnOrb(false);
+
+      const pc = arena.players.get('pc');
+      if (pc) {
+        let kx = 0, ky = 0;
+        if (arena.keys.has('KeyA') || arena.keys.has('ArrowLeft')) kx -= 1;
+        if (arena.keys.has('KeyD') || arena.keys.has('ArrowRight')) kx += 1;
+        if (arena.keys.has('KeyW') || arena.keys.has('ArrowUp')) ky -= 1;
+        if (arena.keys.has('KeyS') || arena.keys.has('ArrowDown')) ky += 1;
+        if (kx !== 0 || ky !== 0) {
+          const l = Math.hypot(kx, ky);
+          pc.aimOn = false;
+          pc.inVx = kx / l;
+          pc.inVy = ky / l;
+        } else if (arena.mouseAim.on) {
+          pc.aimOn = true;
+          pc.aimX = arena.mouseAim.x;
+          pc.aimY = arena.mouseAim.y;
+          pc.inVx = 0; pc.inVy = 0;
+        } else {
+          pc.aimOn = false;
+          pc.inVx = 0; pc.inVy = 0;
+        }
+      }
+
+      if (arena.mode === 'countdown') {
+        const prevCeil = Math.ceil(arena.countdown);
+        arena.countdown = Math.max(0, arena.countdown - dt);
+        const nextCeil = Math.ceil(arena.countdown);
+        if (nextCeil !== prevCeil && nextCeil > 0) arenaSfx('beep', nextCeil);
+        if (arena.countdown <= 0) {
+          arena.mode = 'play';
+          arenaSfx('beep', 0);
+        }
+      } else if (arena.mode === 'play') {
+        arena.timeLeft = Math.max(0, arena.timeLeft - dt);
+        if (arena.timeLeft <= 0) {
+          arena.mode = 'over';
+          const ranked = Array.from(arena.players.values()).sort((a, b) => b.score - a.score);
+          arena.winner = ranked[0] ? `${ranked[0].name} (${ranked[0].score} pts)` : 'Draw';
+          arenaSfx('gold', 5);
+        }
+      }
+
+      const frozen = arena.mode === 'countdown' || arena.mode === 'over';
+      const list = Array.from(arena.players.values());
+
+      for (const pl of list) {
+        if (pl.dashCd > 0) pl.dashCd = Math.max(0, pl.dashCd - dt);
+        if (pl.dashGlow > 0) pl.dashGlow = Math.max(0, pl.dashGlow - dt);
+        if (pl.comboTimer > 0) {
+          pl.comboTimer -= dt;
+          if (pl.comboTimer <= 0) pl.combo = 0;
+        }
+        if (!frozen) {
+          if (pl.aimOn) {
+            const dx = pl.aimX - pl.x;
+            const dy = pl.aimY - pl.y;
+            const d = Math.hypot(dx, dy);
+            if (d > 0.008) {
+              const pull = Math.min(1, d / 0.16) * 2.8;
+              pl.vx += (dx / d) * pull * dt;
+              pl.vy += (dy / d) * pull * dt;
+            }
+          } else if (Math.hypot(pl.inVx, pl.inVy) > 0.05) {
+            pl.vx += pl.inVx * 2.5 * dt;
+            pl.vy += pl.inVy * 2.5 * dt;
+          }
+          const damp = Math.pow(0.045, dt);
+          pl.vx *= damp;
+          pl.vy *= damp;
+          const maxSp = pl.dashGlow > 0 ? 1.55 : 0.72;
+          const sp = Math.hypot(pl.vx, pl.vy);
+          if (sp > maxSp) { pl.vx = (pl.vx / sp) * maxSp; pl.vy = (pl.vy / sp) * maxSp; }
+          pl.x += pl.vx * dt;
+          pl.y += pl.vy * dt;
+
+          if (pl.x < ARENA_R) { pl.x = ARENA_R; pl.vx = Math.abs(pl.vx) * 0.78; }
+          if (pl.x > 1 - ARENA_R) { pl.x = 1 - ARENA_R; pl.vx = -Math.abs(pl.vx) * 0.78; }
+          if (pl.y < ARENA_R) { pl.y = ARENA_R; pl.vy = Math.abs(pl.vy) * 0.78; }
+          if (pl.y > 1 - ARENA_R) { pl.y = 1 - ARENA_R; pl.vy = -Math.abs(pl.vy) * 0.78; }
+        }
+        pl.trail.push({ x: pl.x, y: pl.y, hot: pl.dashGlow > 0 });
+        if (pl.trail.length > 16) pl.trail.shift();
+      }
+
+      if (!frozen) {
+        for (let i = 0; i < list.length; i++) {
+          for (let j = i + 1; j < list.length; j++) {
+            const a = list[i], b = list[j];
+            const dx = b.x - a.x, dy = b.y - a.y;
+            const dist = Math.hypot(dx, dy);
+            const minD = ARENA_R * 2;
+            if (dist > 0.0001 && dist < minD) {
+              const nx = dx / dist, ny = dy / dist;
+              const overlap = (minD - dist) * 0.52;
+              a.x -= nx * overlap; a.y -= ny * overlap;
+              b.x += nx * overlap; b.y += ny * overlap;
+
+              const rvx = b.vx - a.vx, rvy = b.vy - a.vy;
+              const rel = rvx * nx + rvy * ny;
+              if (rel < 0) {
+                const imp = -rel * 1.15 + (a.dashGlow > 0 || b.dashGlow > 0 ? 0.35 : 0.08);
+                a.vx -= nx * imp; a.vy -= ny * imp;
+                b.vx += nx * imp; b.vy += ny * imp;
+
+                const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+                if (a.dashGlow > 0 && b.dashGlow <= 0 && b.score > 0) {
+                  b.score -= 1; a.score += 1;
+                  arenaSpawnFx('steal', mx, my, a.colorIdx, b.id, 1);
+                } else if (b.dashGlow > 0 && a.dashGlow <= 0 && a.score > 0) {
+                  a.score -= 1; b.score += 1;
+                  arenaSpawnFx('steal', mx, my, b.colorIdx, a.id, 1);
+                } else {
+                  arenaSpawnFx('hit', mx, my, a.dashGlow > 0 ? a.colorIdx : b.colorIdx, b.id, 0);
+                  if (a.id !== 'pc') arena.pendingEvents.push(['hit', Number(mx.toFixed(3)), Number(my.toFixed(3)), b.colorIdx, a.id, 0]);
+                }
+              }
+            }
+          }
+        }
+
+        for (let oi = arena.orbs.length - 1; oi >= 0; oi--) {
+          const orb = arena.orbs[oi];
+          for (const pl of list) {
+            if (Math.hypot(pl.x - orb.x, pl.y - orb.y) < ARENA_R + ARENA_ORB_R) {
+              pl.combo = pl.comboTimer > 0 ? Math.min(5, pl.combo + 1) : 1;
+              pl.comboTimer = 3.2;
+              const gained = orb.val + (pl.combo >= 3 ? 1 : 0);
+              pl.score += gained;
+              arenaSpawnFx('orb', orb.x, orb.y, pl.colorIdx, pl.id, gained);
+              arena.orbs.splice(oi, 1);
+              arenaSpawnOrb(false);
+              break;
+            }
+          }
+        }
+      }
+
+      arena.shake = Math.max(0, arena.shake - dt * 3.8);
+      for (let i = arena.particles.length - 1; i >= 0; i--) {
+        const pt = arena.particles[i];
+        pt.x += pt.vx * dt; pt.y += pt.vy * dt;
+        pt.vx *= Math.pow(0.08, dt); pt.vy *= Math.pow(0.08, dt);
+        pt.life -= dt * 2.1;
+        if (pt.life <= 0) arena.particles.splice(i, 1);
+      }
+      for (let i = arena.rings.length - 1; i >= 0; i--) {
+        const rg = arena.rings[i];
+        rg.life -= dt * 2.5;
+        rg.r = ARENA_R * 0.7 + (rg.maxR - ARENA_R * 0.7) * (1 - rg.life);
+        if (rg.life <= 0) arena.rings.splice(i, 1);
+      }
+      for (let i = arena.popups.length - 1; i >= 0; i--) {
+        const pp = arena.popups[i];
+        pp.y -= dt * 0.08;
+        pp.life -= dt * 1.4;
+        if (pp.life <= 0) arena.popups.splice(i, 1);
+      }
+    }
+
+    function broadcastArenaState() {
+      const playersArr = Array.from(arena.players.values()).map((pl) => {
+        const echoed = pl.echoTs;
+        pl.echoTs = 0;
+        return [
+          pl.id, pl.name,
+          Number(pl.x.toFixed(4)), Number(pl.y.toFixed(4)),
+          Number(pl.vx.toFixed(3)), Number(pl.vy.toFixed(3)),
+          pl.score, Number((pl.dashCd / 1.25).toFixed(2)),
+          pl.combo, pl.colorIdx, echoed,
+        ];
+      });
+      const orbsArr = arena.orbs.map((o) => [o.id, Number(o.x.toFixed(3)), Number(o.y.toFixed(3)), o.val]);
+      const payload = JSON.stringify({
+        m: arena.mode,
+        t: Number(arena.timeLeft.toFixed(1)),
+        cd: Math.ceil(arena.countdown),
+        w: arena.winner,
+        p: playersArr,
+        o: orbsArr,
+        e: arena.pendingEvents,
+      });
+      arena.pendingEvents = [];
+      if (state.peers.length > 0) {
+        wsSend({ action: 'send', dst: '*', ch: 'game_state', payload_encoding: 'utf8', payload });
+      }
+    }
+
+    function drawEmberArena(nowMs) {
+      const canvas = $('arenaCanvas');
+      const stage = $('arenaStage');
+      if (!canvas || !stage) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = stage.clientWidth;
+      const h = stage.clientHeight;
+      if (w < 10 || h < 10) return;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.save();
+      ctx.scale(dpr, dpr);
+
+      const side = Math.min(w, h) - 16;
+      const ox = (w - side) / 2;
+      const oy = (h - side) / 2;
+      const sx = arena.shake > 0 ? (Math.random() - 0.5) * arena.shake * 10 : 0;
+      const sy = arena.shake > 0 ? (Math.random() - 0.5) * arena.shake * 10 : 0;
+
+      ctx.fillStyle = '#09090D';
+      ctx.fillRect(0, 0, w, h);
+      ctx.translate(ox + sx, oy + sy);
+
+      const bgGrad = ctx.createRadialGradient(side * 0.5, side * 0.5, side * 0.04, side * 0.5, side * 0.5, side * 0.65);
+      bgGrad.addColorStop(0, 'rgba(255, 90, 31, 0.08)');
+      bgGrad.addColorStop(1, 'rgba(9, 9, 13, 0)');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, side, side);
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+      ctx.lineWidth = 1;
+      for (let i = 1; i <= 3; i++) {
+        ctx.beginPath();
+        ctx.arc(side / 2, side / 2, (side * 0.14) * i, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(154, 154, 165, 0.18)';
+      const step = side / 12;
+      for (let gx = step; gx < side; gx += step) {
+        for (let gy = step; gy < side; gy += step) {
+          ctx.fillRect(gx - 0.75, gy - 0.75, 1.5, 1.5);
+        }
+      }
+      ctx.strokeStyle = 'rgba(255, 90, 31, 0.28)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(1, 1, side - 2, side - 2);
+
+      for (const rg of arena.rings) {
+        ctx.beginPath();
+        ctx.arc(rg.x * side, rg.y * side, rg.r * side, 0, Math.PI * 2);
+        ctx.strokeStyle = rg.col;
+        ctx.globalAlpha = Math.max(0, rg.life * 0.75);
+        ctx.lineWidth = 2.5 * rg.life;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      for (const orb of arena.orbs) {
+        const px = orb.x * side, py = orb.y * side;
+        const pulse = 1 + Math.sin(nowMs * 0.008 + orb.id) * 0.14;
+        const r = ARENA_ORB_R * side * pulse;
+        const isGold = orb.val >= 3;
+        const col = isGold ? '#FACC15' : '#FF5A1F';
+
+        const halo = ctx.createRadialGradient(px, py, r * 0.1, px, py, r * 2.5);
+        halo.addColorStop(0, isGold ? 'rgba(250, 204, 21, 0.55)' : 'rgba(255, 90, 31, 0.55)');
+        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath(); ctx.arc(px, py, r * 2.5, 0, Math.PI * 2); ctx.fill();
+
+        ctx.save();
+        ctx.translate(px, py);
+        if (isGold) {
+          ctx.rotate(nowMs * 0.003);
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.moveTo(0, -r * 1.15); ctx.lineTo(r * 0.9, 0); ctx.lineTo(0, r * 1.15); ctx.lineTo(-r * 0.9, 0);
+          ctx.closePath(); ctx.fill();
+          ctx.strokeStyle = '#FFFBEB'; ctx.lineWidth = 1.4; ctx.stroke();
+        } else {
+          ctx.fillStyle = col;
+          ctx.beginPath(); ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#FFF3EB';
+          ctx.beginPath(); ctx.arc(0, 0, r * 0.34, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      for (const pl of arena.players.values()) {
+        const col = ARENA_COLORS[pl.colorIdx % ARENA_COLORS.length];
+        const px = pl.x * side, py = pl.y * side;
+        const pr = ARENA_R * side;
+
+        if (pl.trail.length > 2) {
+          for (let i = 1; i < pl.trail.length; i++) {
+            const frac = i / pl.trail.length;
+            const p0 = pl.trail[i - 1], p1 = pl.trail[i];
+            ctx.beginPath();
+            ctx.moveTo(p0.x * side, p0.y * side);
+            ctx.lineTo(p1.x * side, p1.y * side);
+            ctx.strokeStyle = p1.hot ? '#FACC15' : col;
+            ctx.globalAlpha = frac * (p1.hot ? 0.75 : 0.42);
+            ctx.lineWidth = Math.max(2, pr * 1.2 * frac);
+            ctx.lineCap = 'round';
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        if (pl.id === 'pc' && arena.mouseAim.on) {
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(255, 90, 31, 0.5)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(arena.mouseAim.x * side, arena.mouseAim.y * side); ctx.stroke();
+          ctx.restore();
+        }
+
+        const glow = ctx.createRadialGradient(px, py, pr * 0.3, px, py, pr * 2.1);
+        glow.addColorStop(0, pl.dashGlow > 0 ? 'rgba(250, 204, 21, 0.55)' : `${col}55`);
+        glow.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath(); ctx.arc(px, py, pr * 2.1, 0, Math.PI * 2); ctx.fill();
+
+        ctx.fillStyle = '#141418';
+        ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = pl.dashGlow > 0 ? '#FACC15' : col;
+        ctx.lineWidth = pl.dashGlow > 0 ? 3.5 : 2.6;
+        ctx.stroke();
+
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(px, py, pr * 0.42, 0, Math.PI * 2); ctx.fill();
+
+        const readyFrac = 1 - Math.min(1, pl.dashCd / 1.25);
+        ctx.beginPath();
+        ctx.arc(px, py, pr + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * readyFrac);
+        ctx.strokeStyle = readyFrac >= 0.99 ? col : 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.font = '600 11.5px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#F4F4F6';
+        ctx.fillText(pl.name, px, py - pr - 10);
+      }
+
+      for (const pt of arena.particles) {
+        ctx.fillStyle = pt.col;
+        ctx.globalAlpha = Math.max(0, pt.life);
+        ctx.beginPath(); ctx.arc(pt.x * side, pt.y * side, pt.sz * pt.life, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      ctx.font = '700 13px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      for (const pp of arena.popups) {
+        ctx.globalAlpha = Math.min(1, Math.max(0, pp.life));
+        ctx.fillStyle = pp.col;
+        ctx.fillText(pp.text, pp.x * side, pp.y * side);
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    function renderArenaHud() {
+      const list = Array.from(arena.players.values()).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+      $('arenaStatsPill').textContent = `${Math.round(arena.fpsSmooth)} FPS`;
+      $('arenaPlayersTag').textContent = `${list.length} ${list.length === 1 ? 'PLAYER' : 'PLAYERS'}`;
+      $('arenaModePill').innerHTML = `<span class="dot" style="background:${arena.mode === 'play' ? 'var(--accent)' : 'var(--success)'}"></span><span>${arena.mode === 'play' ? 'MATCH LIVE' : arena.mode === 'countdown' ? 'STARTING' : arena.mode === 'over' ? 'MATCH OVER' : 'FREE PLAY'}</span>`;
+      $('arenaTimerPill').textContent = arena.mode === 'free' ? 'SANDBOX' : `${arena.timeLeft.toFixed(1)}s`;
+
+      const banner = $('arenaBanner');
+      if (arena.mode === 'countdown') {
+        banner.hidden = false;
+        $('arenaBannerBig').textContent = String(Math.max(1, Math.ceil(arena.countdown)));
+        $('arenaBannerSub').textContent = 'GET READY';
+      } else if (arena.mode === 'over') {
+        banner.hidden = false;
+        $('arenaBannerBig').textContent = arena.winner || 'FINISH';
+        $('arenaBannerSub').textContent = 'MATCH WINNER';
+      } else {
+        banner.hidden = true;
+      }
+
+      const matchBtn = $('arenaMatchBtn');
+      const mKey = arena.mode === 'play' || arena.mode === 'countdown' ? 'free' : 'start';
+      setBtnState(
+        matchBtn, mKey,
+        mKey === 'free' ? 'btn btn-danger' : 'btn btn-primary',
+        false,
+        mKey === 'free' ? `${icon('square', 15)}<span>End Match</span>` : `${icon('play', 15)}<span>Start 45s Match</span>`,
+      );
+
+      const boardKey = list.map((p) => `${p.id}:${p.name}:${p.score}:${p.combo}:${p.colorIdx}`).join('|');
+      setHtmlKeyed($('arenaLeaderboard'), boardKey, list.map((p, idx) => {
+        const col = ARENA_COLORS[p.colorIdx % ARENA_COLORS.length];
+        const peer = p.id === 'pc' ? null : peerById(p.id);
+        const linkLbl = p.id === 'pc' ? 'HOST' : transportName(peer && peer.active_transport);
+        const comboHtml = p.combo >= 2 ? `<span class="tag accent">x${p.combo}</span>` : '';
+        return `<div class="arena-player-row ${idx === 0 && p.score > 0 ? 'lead' : ''}">
+          <span class="arena-swatch" style="background:${col}; box-shadow:0 0 10px ${col}"></span>
+          <div style="flex:1; min-width:0">
+            <div class="target-name" style="font-size:13px">${esc(p.name)} ${comboHtml}</div>
+            <div class="target-sub">${esc(linkLbl)}</div>
+          </div>
+          <div class="arena-score">${p.score}</div>
+        </div>`;
+      }).join(''));
+    }
+
+    function arenaLoop(nowMs) {
+      if (!arena.running) return;
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - (arena.lastFrameMs || nowMs)) / 1000));
+      arena.lastFrameMs = nowMs;
+      arena.fpsSmooth = arena.fpsSmooth * 0.9 + (1 / dt) * 0.1;
+
+      stepEmberArena(dt);
+      drawEmberArena(nowMs);
+
+      if (nowMs - arena.lastBroadcastMs >= 33) {
+        arena.lastBroadcastMs = nowMs;
+        broadcastArenaState();
+      }
+      if (nowMs - arena.lastHudMs >= 100) {
+        arena.lastHudMs = nowMs;
+        renderArenaHud();
+      }
+      arena.rafId = requestAnimationFrame(arenaLoop);
+    }
+
+    function startEmberArena() {
+      if (arena.running) return;
+      arena.running = true;
+      arena.lastFrameMs = performance.now();
+      arena.lastBroadcastMs = 0;
+      arena.lastHudMs = 0;
+      arenaSyncPlayers();
+      if (!arena.orbs.length) for (let i = 0; i < 4; i++) arenaSpawnOrb(false);
+      renderArenaHud();
+      broadcastArenaState();
+      arena.rafId = requestAnimationFrame(arenaLoop);
+    }
+
+    function stopEmberArena() {
+      arena.running = false;
+      if (arena.rafId) { cancelAnimationFrame(arena.rafId); arena.rafId = 0; }
+      arena.keys.clear();
+      arena.mouseAim.on = false;
     }
 
     // ---------- 3. Bench (Mutually Exclusive + Live Receiver + Auto-Restore) ----------
@@ -2677,7 +3469,7 @@
                 if (sc.tab && ['hub', 'apps', 'bench', 'api', 'logs'].includes(sc.tab)) {
                   setTab(sc.tab, false);
                 }
-                if (sc.scene === 'file_drop' || sc.scene === 'video_stream') {
+                if (sc.scene === 'file_drop' || sc.scene === 'video_stream' || sc.scene === 'ember_arena') {
                   openAppScene(sc.scene, false);
                 } else if (sc.scene === 'home') {
                   stopVideoStreamSession();
@@ -2685,6 +3477,13 @@
                 }
                 if (state.tab === 'api') renderApiDocs();
               } catch (_) {}
+              break;
+            }
+            if (msg.ch === 'game_in' && msg.src !== 'pc') {
+              handleArenaInput(msg.src, msg.payload);
+              break;
+            }
+            if (msg.ch === 'game_state') {
               break;
             }
             if (msg.ch === 'bench_sync' && msg.src !== 'pc') {
@@ -2876,6 +3675,50 @@
       $('fdBackBtn').addEventListener('click', () => openAppScene('home', true));
       $('openVideoStreamBtn').addEventListener('click', () => openAppScene('video_stream', true));
       $('vsBackBtn').addEventListener('click', () => openAppScene('home', true));
+      $('openEmberArenaBtn').addEventListener('click', () => openAppScene('ember_arena', true));
+      $('arenaBackBtn').addEventListener('click', () => openAppScene('home', true));
+      $('arenaSoundBtn').addEventListener('click', () => {
+        arena.soundOn = !arena.soundOn;
+        $('arenaSoundBtn').textContent = arena.soundOn ? 'SFX On' : 'SFX Off';
+      });
+      $('arenaMatchBtn').addEventListener('click', () => {
+        if (arena.mode === 'play' || arena.mode === 'countdown') arenaSetFreePlay();
+        else arenaStartMatch();
+      });
+      $('arenaDashBtn').addEventListener('click', () => arenaTriggerDash(arena.players.get('pc')));
+
+      const updateMouseAim = (e) => {
+        const st = $('arenaStage');
+        const r = st.getBoundingClientRect();
+        const side = Math.min(r.width, r.height) - 16;
+        const ox = r.left + (r.width - side) / 2;
+        const oy = r.top + (r.height - side) / 2;
+        arena.mouseAim.x = Math.max(0.03, Math.min(0.97, (e.clientX - ox) / side));
+        arena.mouseAim.y = Math.max(0.03, Math.min(0.97, (e.clientY - oy) / side));
+      };
+      $('arenaStage').addEventListener('pointerdown', (e) => {
+        if (e.button === 2) { e.preventDefault(); arenaTriggerDash(arena.players.get('pc')); return; }
+        arena.mouseAim.on = true;
+        updateMouseAim(e);
+        $('arenaStage').setPointerCapture(e.pointerId);
+      });
+      $('arenaStage').addEventListener('pointermove', (e) => { if (arena.mouseAim.on) updateMouseAim(e); });
+      $('arenaStage').addEventListener('pointerup', () => { arena.mouseAim.on = false; });
+      $('arenaStage').addEventListener('pointercancel', () => { arena.mouseAim.on = false; });
+      $('arenaStage').addEventListener('contextmenu', (e) => e.preventDefault());
+      window.addEventListener('keydown', (e) => {
+        if (!arena.running) return;
+        const tag = (document.activeElement && document.activeElement.tagName) || '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+          e.preventDefault();
+          arena.keys.add(e.code);
+        } else if (e.code === 'Space') {
+          e.preventDefault();
+          arenaTriggerDash(arena.players.get('pc'));
+        }
+      });
+      window.addEventListener('keyup', (e) => arena.keys.delete(e.code));
       $('fdTargetChips').addEventListener('click', (e) => {
         const b = e.target.closest('[data-fd-dst]');
         if (b) { state.apps.fdTargets = toggleMultiTarget(state.apps.fdTargets, b.dataset.fdDst); renderFileDrop(); }
