@@ -1,8 +1,11 @@
 package com.adbcom.demo.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,25 +17,33 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.adbcom.demo.BuildConfig
 import com.adbcom.demo.DemoApp
+import com.adbcom.demo.HubFeedItem
 import com.adbcom.demo.LogDirection
 import com.adbcom.demo.TrafficPulse
 import com.adbcom.sdk.Adbcom
+import com.adbcom.sdk.Target
 import com.adbcom.sdk.protocol.ConnectionState
 import com.adbcom.sdk.protocol.PeerInfo
 import com.adbcom.sdk.protocol.TransportKind
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 private const val DOT = " \u00B7 "
 
@@ -42,191 +53,418 @@ fun OverviewTab(
     state: ConnectionState,
     peers: List<PeerInfo>,
     pulses: List<TrafficPulse>,
+    hubFeed: List<HubFeedItem>,
+    hubSubChannel: String?,
+    selectedTarget: String,
+    onSelectTarget: (String) -> Unit,
     onNotify: (String) -> Unit,
-    onSelectPeerForPlayground: (String) -> Unit,
 ) {
     val c = AdbComTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val otherPeers = peers.filter { it.peerId != Adbcom.peerId }
+    val effectiveTarget = when {
+        selectedTarget == Target.PC || selectedTarget == Target.ALL -> selectedTarget
+        otherPeers.any { it.peerId == selectedTarget } -> selectedTarget
+        else -> Target.PC
+    }
+    val targetLabel = when (effectiveTarget) {
+        Target.PC -> "PC Hub"
+        Target.ALL -> "All (${otherPeers.size + 1})"
+        else -> otherPeers.firstOrNull { it.peerId == effectiveTarget }?.let { p ->
+            p.model.ifBlank { p.appName.ifBlank { p.peerId } }
+        } ?: effectiveTarget
+    }
+
+    // Action tab inside the focused node card: 0 = Request, 1 = Send, 2 = Subscribe.
+    var actionIndex by rememberSaveable { mutableIntStateOf(0) }
+    var reqChannel by rememberSaveable { mutableStateOf("echo") }
+    var sendChannel by rememberSaveable { mutableStateOf("chat") }
+    var subChannelInput by rememberSaveable { mutableStateOf("chat") }
+    var payloadText by rememberSaveable { mutableStateOf("hello from ${BuildConfig.DEMO_NAME}") }
+    var busy by rememberSaveable { mutableStateOf(false) }
+    var showLinkDetails by rememberSaveable { mutableStateOf(false) }
     var lanUrl by rememberSaveable { mutableStateOf("ws://192.168.1.100:9527/ws") }
 
     val connected = state as? ConnectionState.Connected
     val links = connected?.allTransports.orEmpty()
     val active = connected?.activeTransport
     val lanLinked = links.any { it.wireName == TransportKind.LAN.wireName }
+    val isBroadcast = effectiveTarget == Target.ALL
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // First screen hero: live interactive hub topology.
+        // 1. Live Interactive Topology Hero
         item {
             TopologyCard(
                 app = app,
                 state = state,
                 peers = peers,
                 pulses = pulses,
+                selectedTarget = effectiveTarget,
                 onNotify = onNotify,
-                onSelectPeer = onSelectPeerForPlayground,
+                onSelectPeer = { next ->
+                    onSelectTarget(next)
+                    if (next == Target.ALL && actionIndex == 0) {
+                        actionIndex = 1
+                    }
+                },
             )
         }
 
-        // Connection details card.
+        // 2. Focused Node Interaction Card (Request / Send / Subscribe)
         item {
-            AppCard(contentPadding = PaddingValues(0.dp)) {
-                Column(
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Overline("Hub connection")
-                    val (headline, tone) = when (state) {
-                        is ConnectionState.Connected -> "Connected" to Tone.Success
-                        is ConnectionState.Connecting -> "Connecting" to Tone.Warning
-                        is ConnectionState.Disconnected -> "Offline" to Tone.Danger
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusDot(color = toneColor(tone), size = 10.dp, pulse = state is ConnectionState.Connecting)
-                        Spacer(Modifier.width(10.dp))
-                        Text(text = headline, style = AdbComType.title, color = c.text1)
-                    }
-                    Text(
-                        text = when (state) {
-                            is ConnectionState.Connected ->
-                                "Routing over ${transportLabel(state.activeTransport.wireName)}$DOT${links.size} link${if (links.size == 1) "" else "s"} available"
-                            is ConnectionState.Connecting -> "Waiting for adbcom-daemon on the PC"
-                            is ConnectionState.Disconnected -> "No transport is configured"
-                        },
-                        style = AdbComType.desc,
-                        color = c.text3,
-                    )
-                }
-                Divider()
-                TransportRow(
-                    wire = "adb",
-                    title = "USB",
-                    detail = "adb reverse tcp:19527",
-                    state = when {
-                        active?.wireName == "adb" -> LinkState.Active
-                        links.any { it.wireName == "adb" } -> LinkState.Standby
-                        else -> LinkState.Off
-                    },
-                )
-                Divider(modifier = Modifier.padding(start = 56.dp))
-                TransportRow(
-                    wire = "lan",
-                    title = "LAN WebSocket",
-                    detail = if (lanLinked) "Connected" else "Not configured",
-                    state = when {
-                        active?.wireName == "lan" -> LinkState.Active
-                        lanLinked -> LinkState.Standby
-                        else -> LinkState.Off
-                    },
-                )
-                Divider()
+            AppCard(contentPadding = PaddingValues(16.dp)) {
                 Row(
-                    modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Overline("Peer ID")
+                    StatusDot(color = if (connected != null) c.success else c.danger, size = 8.dp)
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = Adbcom.peerId,
-                            style = AdbComType.monoSm,
+                            text = "Target: $targetLabel",
+                            style = AdbComType.heading,
                             color = c.text1,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Text(
+                            text = if (isBroadcast) "Broadcast to every online peer" else effectiveTarget,
+                            style = AdbComType.monoXs,
+                            color = c.text3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    IconAction(
-                        icon = Icons.Copy,
-                        contentDescription = "Copy peer ID",
-                        onClick = {
-                            clipboard.setText(AnnotatedString(Adbcom.peerId))
-                            onNotify("Peer ID copied")
-                        },
-                    )
+                    if (hubSubChannel != null) {
+                        Tag("SUB $hubSubChannel", Tone.Info)
+                    }
                 }
-            }
-        }
 
-        // LAN link management. Connecting is the single primary action of this screen.
-        item {
-            AppCard {
-                if (lanLinked) {
-                    CardHeader(
-                        title = "LAN link",
-                        subtitle = "Wi-Fi link is up. USB stays preferred while the cable is connected.",
-                        trailing = { Tag("Linked", Tone.Success) },
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    SecondaryButton(
-                        text = "Disconnect LAN",
-                        icon = Icons.Unlink,
-                        danger = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            Adbcom.transports.disconnectLan()
-                            app.recordLog(LogDirection.SYSTEM, "transport", "lan", "disconnectLan()")
-                            onNotify("LAN link removed")
-                        },
-                    )
-                } else {
-                    CardHeader(
-                        title = "Add LAN link",
-                        subtitle = "Connect over Wi-Fi alongside USB. Traffic fails over automatically.",
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    InputField(value = lanUrl, onValueChange = { lanUrl = it }, placeholder = "ws://host:9527/ws")
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Chip(label = "10.0.2.2", selected = lanUrl == "ws://10.0.2.2:9527/ws", mono = true, small = true, onClick = { lanUrl = "ws://10.0.2.2:9527/ws" })
-                        Chip(label = "127.0.0.1", selected = lanUrl == "ws://127.0.0.1:9527/ws", mono = true, small = true, onClick = { lanUrl = "ws://127.0.0.1:9527/ws" })
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    PrimaryButton(
-                        text = "Connect",
-                        icon = Icons.Link,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            val url = lanUrl.trim()
-                            if (url.isEmpty()) {
-                                onNotify("Enter a ws:// URL")
-                            } else {
-                                Adbcom.transports.connectLan(url)
-                                app.recordLog(LogDirection.SYSTEM, "transport", "lan", "connectLan($url)")
-                                onNotify("Connecting to $url")
+                Spacer(Modifier.height(12.dp))
+                Segmented(
+                    options = listOf("Request", "Send", "Subscribe"),
+                    selectedIndex = actionIndex,
+                    onSelect = { actionIndex = it },
+                )
+                Spacer(Modifier.height(14.dp))
+
+                when (actionIndex) {
+                    0 -> {
+                        FieldLabel("Channel")
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf("echo", "device_info").forEach { ch ->
+                                Chip(
+                                    label = ch,
+                                    selected = reqChannel == ch,
+                                    small = true,
+                                    onClick = { reqChannel = ch },
+                                )
                             }
-                        },
-                    )
-                }
-            }
-        }
+                        }
+                        if (reqChannel == "echo") {
+                            Spacer(Modifier.height(10.dp))
+                            FieldLabel("Message")
+                            Spacer(Modifier.height(6.dp))
+                            InputField(
+                                value = payloadText,
+                                onValueChange = { payloadText = it },
+                                placeholder = "Enter message to echo...",
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        PrimaryButton(
+                            text = if (busy) "Waiting reply..." else "Send Request -> $targetLabel",
+                            icon = Icons.ArrowLeftRight,
+                            enabled = !busy && connected != null && !isBroadcast,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    val body = if (reqChannel == "device_info") "" else payloadText
+                                    val res = app.hubRequest(effectiveTarget, reqChannel, body)
+                                    busy = false
+                                    if (res.isError) onNotify(res.text)
+                                }
+                            },
+                        )
+                        if (isBroadcast) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "RPC requires a single target. Tap PC Hub or a phone in the topology above.",
+                                style = AdbComType.caption,
+                                color = c.text3,
+                            )
+                        }
+                    }
 
-        // Online peers.
-        item {
-            AppCard(contentPadding = PaddingValues(top = 16.dp, bottom = 6.dp)) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    CardHeader(
-                        title = "Online peers",
-                        subtitle = "Tap a peer to call it from the API tab.",
-                        trailing = { Text(text = peers.size.toString(), style = AdbComType.mono, color = c.text3) },
-                    )
+                    1 -> {
+                        FieldLabel("Channel")
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf("chat", "notify").forEach { ch ->
+                                Chip(
+                                    label = ch,
+                                    selected = sendChannel == ch,
+                                    small = true,
+                                    onClick = { sendChannel = ch },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FieldLabel("Message")
+                        Spacer(Modifier.height(6.dp))
+                        InputField(
+                            value = payloadText,
+                            onValueChange = { payloadText = it },
+                            placeholder = "Type a message...",
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        PrimaryButton(
+                            text = "Send -> $targetLabel",
+                            icon = Icons.Send,
+                            enabled = !busy && connected != null && payloadText.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    val ok = app.hubSend(effectiveTarget, sendChannel, payloadText)
+                                    busy = false
+                                    if (ok) onNotify("Sent to $targetLabel")
+                                }
+                            },
+                        )
+                    }
+
+                    else -> {
+                        FieldLabel("Channel to subscribe")
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf("chat", "notify", "*").forEach { ch ->
+                                Chip(
+                                    label = if (ch == "*") "* (all)" else ch,
+                                    selected = subChannelInput == ch,
+                                    small = true,
+                                    onClick = { subChannelInput = ch },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        val isActiveSub = hubSubChannel == subChannelInput
+                        if (isActiveSub) {
+                            SecondaryButton(
+                                text = "Unsubscribe ($hubSubChannel)",
+                                icon = Icons.Stop,
+                                danger = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    app.toggleHubSubscribe(null)
+                                    onNotify("Unsubscribed")
+                                },
+                            )
+                        } else {
+                            PrimaryButton(
+                                text = "Subscribe ($subChannelInput)",
+                                icon = Icons.Radio,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    app.toggleHubSubscribe(subChannelInput)
+                                    onNotify("Listening on $subChannelInput")
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Inline live response & message feed
+                Spacer(Modifier.height(14.dp))
+                Divider()
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Overline("Recent activity")
+                    Spacer(Modifier.weight(1f))
+                    if (hubFeed.isNotEmpty()) {
+                        Text(
+                            text = "Clear",
+                            style = AdbComType.caption,
+                            color = c.text3,
+                            modifier = Modifier.clickable { app.clearHubFeed() },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (peers.isEmpty()) {
+                if (hubFeed.isEmpty()) {
                     Text(
-                        text = "No peers yet. Start adbcom-daemon on your PC.",
+                        text = "Replies and subscribed messages appear here in real time.",
                         style = AdbComType.bodySm,
                         color = c.text3,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        hubFeed.take(6).forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.surface2)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val badgeTone = when {
+                                    item.isError -> Tone.Danger
+                                    item.kind == "REQ" -> Tone.Success
+                                    item.kind == "SUB" -> Tone.Info
+                                    else -> Tone.Neutral
+                                }
+                                val badgeText = if (item.elapsedMs != null && !item.isError) {
+                                    String.format(Locale.US, "%.1fms", item.elapsedMs)
+                                } else {
+                                    item.kind
+                                }
+                                Tag(badgeText, badgeTone)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.text,
+                                        style = AdbComType.monoSm,
+                                        color = if (item.isError) c.danger else c.text1,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${item.channel}$DOT${item.peer}$DOT${item.timestamp}",
+                                        style = AdbComType.monoXs,
+                                        color = c.text3,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Compact Collapsible Connection & LAN Details
+        item {
+            AppCard(contentPadding = PaddingValues(0.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showLinkDetails = !showLinkDetails }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StatusDot(
+                        color = when (state) {
+                            is ConnectionState.Connected -> c.success
+                            is ConnectionState.Connecting -> c.warning
+                            is ConnectionState.Disconnected -> c.danger
+                        },
+                        size = 8.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when (state) {
+                                is ConnectionState.Connected -> "Connected (${transportLabel(state.activeTransport.wireName)})"
+                                is ConnectionState.Connecting -> "Connecting to PC daemon..."
+                                is ConnectionState.Disconnected -> "Offline"
+                            },
+                            style = AdbComType.label,
+                            color = c.text1,
+                        )
+                        Text(
+                            text = "${links.size} link${if (links.size == 1) "" else "s"} active${DOT}Tap for USB / LAN settings",
+                            style = AdbComType.caption,
+                            color = c.text3,
+                        )
+                    }
+                    LcIcon(
+                        id = Icons.ChevronRight,
+                        tint = c.text3,
+                        size = 16.dp,
+                        modifier = Modifier.rotate(if (showLinkDetails) 90f else 0f),
                     )
                 }
-                peers.forEachIndexed { index, peer ->
-                    if (index > 0) Divider(modifier = Modifier.padding(start = 64.dp))
-                    PeerRow(peer = peer, onClick = { onSelectPeerForPlayground(peer.peerId) })
+
+                if (showLinkDetails) {
+                    Divider()
+                    TransportRow(
+                        wire = "adb",
+                        title = "USB",
+                        detail = "adb reverse tcp:19527",
+                        state = when {
+                            active?.wireName == "adb" -> LinkState.Active
+                            links.any { it.wireName == "adb" } -> LinkState.Standby
+                            else -> LinkState.Off
+                        },
+                    )
+                    Divider(modifier = Modifier.padding(start = 56.dp))
+                    TransportRow(
+                        wire = "lan",
+                        title = "LAN WebSocket",
+                        detail = if (lanLinked) "Connected" else "Optional Wi-Fi failover",
+                        state = when {
+                            active?.wireName == "lan" -> LinkState.Active
+                            lanLinked -> LinkState.Standby
+                            else -> LinkState.Off
+                        },
+                    )
+                    Divider()
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FieldLabel("LAN WebSocket URL")
+                        InputField(
+                            value = lanUrl,
+                            onValueChange = { lanUrl = it },
+                            placeholder = "ws://192.168.x.x:9527/ws",
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton(
+                                text = "Connect LAN",
+                                icon = Icons.Wifi,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val url = lanUrl.trim()
+                                    if (url.isNotEmpty()) {
+                                        Adbcom.transports.connectLan(url)
+                                        app.recordLog(LogDirection.SYSTEM, "transport", "lan", "connectLan($url)")
+                                        onNotify("Connecting LAN...")
+                                    }
+                                },
+                            )
+                            if (lanLinked) {
+                                SecondaryButton(
+                                    text = "Disconnect",
+                                    danger = true,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        Adbcom.transports.disconnectLan()
+                                        onNotify("LAN disconnected")
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -236,7 +474,12 @@ fun OverviewTab(
 private enum class LinkState { Active, Standby, Off }
 
 @Composable
-private fun TransportRow(wire: String, title: String, detail: String, state: LinkState) {
+private fun TransportRow(
+    wire: String,
+    title: String,
+    detail: String,
+    state: LinkState,
+) {
     val c = AdbComTheme.colors
     Row(
         modifier = Modifier
@@ -244,56 +487,29 @@ private fun TransportRow(wire: String, title: String, detail: String, state: Lin
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LcIcon(transportIcon(wire), tint = if (state == LinkState.Off) c.text3 else c.text1, size = 20.dp)
-        Spacer(Modifier.width(20.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(text = title, style = AdbComType.label, color = if (state == LinkState.Off) c.text2 else c.text1)
-            Text(text = detail, style = AdbComType.monoXs, color = c.text3)
-        }
-        when (state) {
-            LinkState.Active -> Tag("Active", Tone.Success)
-            LinkState.Standby -> Tag("Standby")
-            LinkState.Off -> Text(text = "Off", style = AdbComType.caption, color = c.text3)
-        }
-    }
-}
-
-@Composable
-private fun PeerRow(peer: PeerInfo, onClick: () -> Unit) {
-    val c = AdbComTheme.colors
-    val isSelf = peer.peerId == Adbcom.peerId
-    val links = peer.transports.ifEmpty { listOf(peer.activeTransport) }
-        .sortedByDescending { it == peer.activeTransport }
-        .joinToString(" + ") { transportLabel(it.wireName) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !isSelf, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconTile(Icons.Smartphone, tint = if (isSelf) c.text1 else c.text2)
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = peer.appName.ifBlank { peer.packageName },
-                    style = AdbComType.label.copy(fontSize = AdbComType.body.fontSize),
-                    color = c.text1,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (isSelf) Tag("This app")
-            }
-            Text(
-                text = "${peer.model.ifBlank { "Android" }}$DOT$links",
-                style = AdbComType.bodySm.copy(fontSize = AdbComType.caption.fontSize),
-                color = c.text3,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(c.surface2)
+                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                .padding(8.dp),
+        ) {
+            LcIcon(
+                id = transportIcon(wire),
+                tint = if (state == LinkState.Active) c.accentText else c.text2,
+                size = 16.dp,
             )
         }
-        if (!isSelf) LcIcon(Icons.ChevronRight, tint = c.text3, size = 18.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = AdbComType.label, color = c.text1)
+            Text(detail, style = AdbComType.monoXs, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val (tagLabel, tone) = when (state) {
+            LinkState.Active -> "Active" to Tone.Success
+            LinkState.Standby -> "Standby" to Tone.Info
+            LinkState.Off -> "Off" to Tone.Neutral
+        }
+        Tag(tagLabel, tone)
     }
 }

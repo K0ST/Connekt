@@ -103,8 +103,8 @@ class MainActivity : ComponentActivity() {
 private enum class Destination(val label: String, val icon: Int) {
     CONNECT("Hub", Icons.Network),
     APPS("Apps", Icons.Apps),
-    API("API", Icons.Braces),
     BENCH("Bench", Icons.Gauge),
+    API("API", Icons.Braces),
     LOGS("Logs", Icons.Logs),
 }
 
@@ -112,29 +112,35 @@ private enum class Destination(val label: String, val icon: Int) {
 private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     val systemDark = isSystemInDarkTheme()
     var darkTheme by rememberSaveable { mutableStateOf(systemDark) }
-    LaunchedEffect(darkTheme) { onDarkThemeChanged(darkTheme) }
+    LaunchedEffect(darkTheme) {
+        app.reportCurrentTheme(darkTheme)
+        onDarkThemeChanged(darkTheme)
+    }
 
     val state by Adbcom.state.collectAsState()
     val peers by Adbcom.peers.collectAsState()
     val logs by app.logs.collectAsState()
     val pulses by app.trafficPulses.collectAsState()
-    val toggleEnabled by app.toggleHandlerEnabled.collectAsState()
+    val hubFeed by app.hubFeed.collectAsState()
+    val hubSubChannel by app.hubSubChannel.collectAsState()
     val streamRunning by app.streamRunning.collectAsState()
     val streamRateHz by app.streamRateHz.collectAsState()
+    val streamTarget by app.streamTarget.collectAsState()
     val streamSent by app.streamSentCount.collectAsState()
-    val streamDropped by app.streamDroppedCount.collectAsState()
+    val liveEventsOut by app.liveEventsOut.collectAsState()
+    val liveEventsRx by app.liveEventsRx.collectAsState()
     val benchRunning by app.benchRunning.collectAsState()
     val benchHistory by app.benchHistory.collectAsState()
-    val streamPolicy by app.streamPolicy.collectAsState()
-    val recentStreams by app.recentStreams.collectAsState()
+    val continuousBench by app.continuousBench.collectAsState()
     val sceneSync by app.sceneSync.collectAsState()
+    val themeSync by app.themeSync.collectAsState()
     val fileDropItems by app.fileDropItems.collectAsState()
     val fileDropProgress by app.fileDropProgress.collectAsState()
     val videoStreamState by app.videoStreamState.collectAsState()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var activeScene by rememberSaveable { mutableStateOf(MiniAppScene.HOME) }
-    var apiTarget by rememberSaveable { mutableStateOf(Target.PC) }
+    var hubTarget by rememberSaveable { mutableStateOf(Target.PC) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val notify: (String) -> Unit = { msg ->
@@ -171,6 +177,14 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         }
     }
 
+    LaunchedEffect(themeSync?.nonce) {
+        val ev = themeSync ?: return@LaunchedEffect
+        if (darkTheme != ev.dark) {
+            darkTheme = ev.dark
+            notify("Theme synced: ${if (ev.dark) "Dark" else "Light"} (${ev.from})")
+        }
+    }
+
     AdbComDemoTheme(darkTheme = darkTheme) {
         val c = AdbComTheme.colors
         Scaffold(
@@ -196,8 +210,12 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         Spacer(Modifier.weight(1f))
                         IconAction(
                             icon = if (darkTheme) Icons.Sun else Icons.Moon,
-                            contentDescription = "Toggle theme",
-                            onClick = { darkTheme = !darkTheme },
+                            contentDescription = "Toggle theme across all devices",
+                            onClick = {
+                                val next = !darkTheme
+                                darkTheme = next
+                                app.broadcastTheme(next)
+                            },
                         )
                     }
                 }
@@ -245,11 +263,11 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         state = state,
                         peers = peers,
                         pulses = pulses,
+                        hubFeed = hubFeed,
+                        hubSubChannel = hubSubChannel,
+                        selectedTarget = hubTarget,
+                        onSelectTarget = { hubTarget = it },
                         onNotify = notify,
-                        onSelectPeerForPlayground = { id ->
-                            apiTarget = id
-                            tab = Destination.API.ordinal
-                        },
                     )
                     Destination.APPS -> AppsTab(
                         app = app,
@@ -267,26 +285,21 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         },
                         onNotify = notify,
                     )
-                    Destination.API -> PlaygroundTab(
-                        app = app,
-                        peers = peers,
-                        logs = logs,
-                        selectedTarget = apiTarget,
-                        onTargetSelected = { apiTarget = it },
-                        toggleHandlerEnabled = toggleEnabled,
-                        streamPolicy = streamPolicy,
-                        recentStreams = recentStreams,
-                        onNotify = notify,
-                    )
                     Destination.BENCH -> DataStreamTab(
                         app = app,
                         peers = peers,
                         benchRunning = benchRunning,
                         benchHistory = benchHistory,
+                        continuousBench = continuousBench,
                         streamRunning = streamRunning,
                         streamRateHz = streamRateHz,
+                        streamTarget = streamTarget,
                         streamSentCount = streamSent,
-                        streamDroppedCount = streamDropped,
+                        liveEventsOut = liveEventsOut,
+                        liveEventsRx = liveEventsRx,
+                        onNotify = notify,
+                    )
+                    Destination.API -> PlaygroundTab(
                         onNotify = notify,
                     )
                     Destination.LOGS -> InspectorTab(

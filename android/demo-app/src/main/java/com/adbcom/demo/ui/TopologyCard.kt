@@ -76,6 +76,7 @@ fun TopologyCard(
     state: ConnectionState,
     peers: List<PeerInfo>,
     pulses: List<TrafficPulse>,
+    selectedTarget: String = Target.PC,
     onNotify: (String) -> Unit,
     onSelectPeer: (String) -> Unit,
 ) {
@@ -201,11 +202,7 @@ fun TopologyCard(
     AppCard {
         CardHeader(
             title = "Live topology",
-            subtitle = if (lastPingMs != null) {
-                String.format(Locale.US, "Ping %.1f ms${DOT}Tap a peer to call", lastPingMs)
-            } else {
-                "Hub links & packet flow${DOT}Tap a peer to call"
-            },
+            subtitle = "Tap any node (or All *) to interact below",
             trailing = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -213,38 +210,11 @@ fun TopologyCard(
                 ) {
                     if (extraCount > 0) Tag("+$extraCount")
                     Chip(
-                        label = if (pinging) "..." else "Ping",
-                        icon = Icons.ArrowLeftRight,
-                        selected = pinging,
+                        label = "All *",
+                        icon = Icons.Radio,
+                        selected = selectedTarget == Target.ALL,
                         small = true,
-                        onClick = {
-                            if (pinging || connected == null) return@Chip
-                            pinging = true
-                            scope.launch {
-                                val t0 = System.nanoTime()
-                                try {
-                                    val resp = Adbcom.channel("echo").request(
-                                        text = "ping from ${BuildConfig.DEMO_NAME}",
-                                        to = Target.PC,
-                                        timeoutMs = 4_000L,
-                                    )
-                                    val rtt = (System.nanoTime() - t0) / 1_000_000.0
-                                    lastPingMs = rtt
-                                    app.recordLog(
-                                        LogDirection.OUT_REQ,
-                                        "echo",
-                                        Target.PC,
-                                        String.format(Locale.US, "topology ping %.1f ms -> %s", rtt, resp.text.take(80)),
-                                        resp.size,
-                                    )
-                                } catch (t: Throwable) {
-                                    app.recordLog(LogDirection.ERROR, "echo", Target.PC, "ping failed: ${t.message}")
-                                    onNotify(t.message ?: "Ping failed")
-                                } finally {
-                                    pinging = false
-                                }
-                            }
-                        },
+                        onClick = { onSelectPeer(Target.ALL) },
                     )
                 }
             },
@@ -439,13 +409,19 @@ fun TopologyCard(
                     .padding(horizontal = padH, vertical = padV),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // PC Hub anchor card.
+                // PC Hub anchor card (tappable to target PC).
+                val pcSelected = selectedTarget == Target.PC
                 Column(
                     modifier = Modifier
                         .width(hubWidth)
                         .clip(TopoNodeShape)
-                        .background(c.surface)
-                        .border(1.dp, if (connected != null) c.borderStrong else c.border, TopoNodeShape)
+                        .background(if (pcSelected) c.accentSubtle else c.surface)
+                        .border(
+                            width = if (pcSelected) 1.5.dp else 1.dp,
+                            color = if (pcSelected) c.accent else if (connected != null) c.borderStrong else c.border,
+                            shape = TopoNodeShape,
+                        )
+                        .clickable { onSelectPeer(Target.PC) }
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -503,10 +479,12 @@ fun TopologyCard(
                         val isLeaving = leaveFrac != null
                         val isEntering = node.enteringAtMs != null && !isLeaving
                         val cardAlpha = if (leaveFrac != null) (1f - leaveFrac).coerceIn(0.05f, 1f) else 1f
+                        val isSelected = !node.isSelf && selectedTarget == node.peerId
                         val cardBorder = when {
                             isLeaving -> c.danger
                             isEntering -> c.success
-                            node.isSelf -> c.accent
+                            isSelected -> c.accent
+                            node.isSelf -> c.borderStrong
                             else -> c.border
                         }
                         Row(
@@ -515,9 +493,9 @@ fun TopologyCard(
                                 .height(rowHeight)
                                 .alpha(cardAlpha)
                                 .clip(TopoNodeShape)
-                                .background(c.surface)
+                                .background(if (isSelected) c.accentSubtle else c.surface)
                                 .border(
-                                    width = if (node.isSelf || isEntering || isLeaving) 1.5.dp else 1.dp,
+                                    width = if (isSelected || isEntering || isLeaving) 1.5.dp else 1.dp,
                                     color = cardBorder,
                                     shape = TopoNodeShape,
                                 )

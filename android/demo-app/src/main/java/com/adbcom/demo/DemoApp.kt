@@ -136,6 +136,56 @@ data class SceneSyncEvent(
     val nonce: Long,
 )
 
+data class ThemeSyncEvent(
+    val dark: Boolean,
+    val from: String,
+    val nonce: Long,
+)
+
+data class HubFeedItem(
+    val id: Long,
+    val timestamp: String,
+    val kind: String,
+    val channel: String,
+    val peer: String,
+    val text: String,
+    val elapsedMs: Double? = null,
+    val isError: Boolean = false,
+)
+
+data class ContinuousBenchStats(
+    val running: Boolean = false,
+    val target: String = Target.PC,
+    val sizeKb: Int = 1024,
+    val mode: BenchmarkMode = BenchmarkMode.UPLOAD,
+    val currentMbps: Double = 0.0,
+    val avgMbps: Double = 0.0,
+    val totalBytes: Long = 0L,
+    val lastRttMs: Double = 0.0,
+    val iterations: Int = 0,
+    val verified: Boolean = true,
+    val transport: String = "",
+    val samples: List<Double> = emptyList(),
+    val error: String? = null,
+)
+
+data class LiveEventItem(
+    val id: Long,
+    val direction: String,
+    val seq: Long,
+    val peerLabel: String,
+    val channel: String,
+    val summary: String,
+    val timestamp: String,
+)
+
+data class LiveEventRxState(
+    val total: Long = 0L,
+    val rateHz: Double = 0.0,
+    val lastFrom: String = "",
+    val recent: List<LiveEventItem> = emptyList(),
+)
+
 data class FileDropItem(
     val id: Long,
     val direction: String,
@@ -207,6 +257,154 @@ class DemoApp : Application() {
 
     private val _sceneSync = MutableStateFlow<SceneSyncEvent?>(null)
     val sceneSync: StateFlow<SceneSyncEvent?> = _sceneSync.asStateFlow()
+
+    private val _themeSync = MutableStateFlow<ThemeSyncEvent?>(null)
+    val themeSync: StateFlow<ThemeSyncEvent?> = _themeSync.asStateFlow()
+
+    @Volatile
+    private var currentDarkTheme: Boolean = true
+
+    private val _hubFeed = MutableStateFlow<List<HubFeedItem>>(emptyList())
+    val hubFeed: StateFlow<List<HubFeedItem>> = _hubFeed.asStateFlow()
+
+    private val _hubSubChannel = MutableStateFlow<String?>(null)
+    val hubSubChannel: StateFlow<String?> = _hubSubChannel.asStateFlow()
+
+    @Volatile
+    private var hubSubscription: Subscription? = null
+
+    private val _continuousBench = MutableStateFlow(ContinuousBenchStats())
+    val continuousBench: StateFlow<ContinuousBenchStats> = _continuousBench.asStateFlow()
+
+    @Volatile
+    private var continuousBenchJob: Job? = null
+
+    private val _streamTarget = MutableStateFlow(Target.PC)
+    val streamTarget: StateFlow<String> = _streamTarget.asStateFlow()
+
+    private val _liveEventsOut = MutableStateFlow<List<LiveEventItem>>(emptyList())
+    val liveEventsOut: StateFlow<List<LiveEventItem>> = _liveEventsOut.asStateFlow()
+
+    private val _liveEventsRx = MutableStateFlow(LiveEventRxState())
+    val liveEventsRx: StateFlow<LiveEventRxState> = _liveEventsRx.asStateFlow()
+
+    @Volatile
+    private var rxWindowStartNs: Long = System.nanoTime()
+
+    @Volatile
+    private var rxWindowCount: Long = 0L
+
+    fun reportCurrentTheme(dark: Boolean) {
+        currentDarkTheme = dark
+    }
+
+    fun broadcastTheme(dark: Boolean) {
+        currentDarkTheme = dark
+        val body = JSONObject().put("theme", if (dark) "dark" else "light").toString()
+        Adbcom.channel("theme_sync").post(body, to = Target.ALL)
+    }
+
+    fun clearHubFeed() {
+        _hubFeed.value = emptyList()
+    }
+
+    private fun recordHubSubMessage(src: String, channel: String, text: String) {
+        if (channel == "theme_sync" || channel == "scene_sync" || channel == "live_events") return
+        val from = resolvePeerLabel(src)
+        val item = HubFeedItem(
+            id = entryIdSeq.getAndIncrement(),
+            timestamp = nowTimestamp(),
+            kind = "SUB",
+            channel = channel,
+            peer = from,
+            text = text.take(200),
+        )
+        _hubFeed.update { (listOf(item) + it).take(30) }
+    }
+
+    @Synchronized
+    fun toggleHubSubscribe(channel: String?) {
+        hubSubscription?.cancel()
+        hubSubscription = null
+        val cleaned = channel?.trim()?.ifBlank { null }
+        if (cleaned == null) {
+            _hubSubChannel.value = null
+            return
+        }
+        _hubSubChannel.value = cleaned
+        hubSubscription = if (cleaned == "*") {
+            Adbcom.onAnyMessage { msg -> recordHubSubMessage(msg.src, msg.channel, msg.text) }
+        } else {
+            Adbcom.channel(cleaned).onMessage { msg -> recordHubSubMessage(msg.src, msg.channel, msg.text) }
+        }
+    }
+
+    suspend fun hubSend(target: String, channel: String, text: String): Boolean {
+        val ch = channel.trim().ifBlank { "chat" }
+        return try {
+            Adbcom.channel(ch).send(text, to = target)
+            val label = resolvePeerLabel(target)
+            recordLog(LogDirection.OUT_DATA, ch, target, text.take(160), text.toByteArray().size)
+            val item = HubFeedItem(
+                id = entryIdSeq.getAndIncrement(),
+                timestamp = nowTimestamp(),
+                kind = "SEND",
+                channel = ch,
+                peer = label,
+                text = text.take(200),
+            )
+            _hubFeed.update { (listOf(item) + it).take(30) }
+            true
+        } catch (t: Throwable) {
+            val item = HubFeedItem(
+                id = entryIdSeq.getAndIncrement(),
+                timestamp = nowTimestamp(),
+                kind = "ERR",
+                channel = ch,
+                peer = resolvePeerLabel(target),
+                text = t.message ?: "Send failed",
+                isError = true,
+            )
+            _hubFeed.update { (listOf(item) + it).take(30) }
+            false
+        }
+    }
+
+    suspend fun hubRequest(target: String, channel: String, text: String): HubFeedItem {
+        val ch = channel.trim().ifBlank { "echo" }
+        val label = resolvePeerLabel(target)
+        val startNs = System.nanoTime()
+        return try {
+            val resp = Adbcom.channel(ch).request(text, to = target, timeoutMs = 6_000L)
+            val ms = (System.nanoTime() - startNs) / 1_000_000.0
+            recordLog(LogDirection.OUT_REQ, ch, target, "Reply (${String.format(Locale.US, "%.1f", ms)}ms): ${resp.text.take(140)}", resp.size)
+            val item = HubFeedItem(
+                id = entryIdSeq.getAndIncrement(),
+                timestamp = nowTimestamp(),
+                kind = "REQ",
+                channel = ch,
+                peer = label,
+                text = resp.text.take(240),
+                elapsedMs = ms,
+            )
+            _hubFeed.update { (listOf(item) + it).take(30) }
+            item
+        } catch (t: Throwable) {
+            val ms = (System.nanoTime() - startNs) / 1_000_000.0
+            val item = HubFeedItem(
+                id = entryIdSeq.getAndIncrement(),
+                timestamp = nowTimestamp(),
+                kind = "ERR",
+                channel = ch,
+                peer = label,
+                text = t.message ?: "Request failed",
+                elapsedMs = ms,
+                isError = true,
+            )
+            _hubFeed.update { (listOf(item) + it).take(30) }
+            item
+        }
+    }
 
     private val _fileDropItems = MutableStateFlow<List<FileDropItem>>(emptyList())
     val fileDropItems: StateFlow<List<FileDropItem>> = _fileDropItems.asStateFlow()
@@ -899,6 +1097,76 @@ class DemoApp : Application() {
             )
         }
 
+        // Cross-device theme sync (`theme_sync` channel): toggling dark/light updates every connected device.
+        Adbcom.channel("theme_sync").onMessage { msg ->
+            if (msg.src == Adbcom.peerId) return@onMessage
+            val theme = runCatching { JSONObject(msg.text).optString("theme", "") }.getOrDefault("")
+            if (theme != "dark" && theme != "light") return@onMessage
+            val dark = theme == "dark"
+            currentDarkTheme = dark
+            _themeSync.value = ThemeSyncEvent(
+                dark = dark,
+                from = resolvePeerLabel(msg.src),
+                nonce = entryIdSeq.getAndIncrement(),
+            )
+        }
+
+        // Demo RPC 12: return current theme & live_events rx counters (for live E2E verification).
+        Adbcom.channel("theme_state").onRequest {
+            val rx = _liveEventsRx.value
+            val obj = JSONObject().apply {
+                put("dark", currentDarkTheme)
+                put("rx_total", rx.total)
+                put("rx_hz", rx.rateHz)
+                put("rx_from", rx.lastFrom)
+                put("bench_continuous", _continuousBench.value.running)
+                put("bench_mbps", _continuousBench.value.currentMbps)
+                put("stream_running", _streamRunning.value)
+            }
+            Payload.of(obj.toString())
+        }
+
+        // Live Events receiver (`live_events` channel): displays real-time incoming events in Bench -> Live Events.
+        Adbcom.channel("live_events").onMessage { msg ->
+            if (msg.src == Adbcom.peerId) return@onMessage
+            val fromLabel = resolvePeerLabel(msg.src)
+            val obj = runCatching { JSONObject(msg.text) }.getOrNull()
+            val seq = obj?.optLong("seq", 0L) ?: 0L
+            val summary = if (obj != null) {
+                val load = obj.optString("load", "")
+                val ts = obj.optString("ts", nowTimestamp())
+                "seq=$seq  ts=$ts${if (load.isNotEmpty()) "  load=$load" else ""}"
+            } else {
+                msg.text.take(120)
+            }
+            rxWindowCount += 1L
+            val nowNs = System.nanoTime()
+            val dt = (nowNs - rxWindowStartNs) / 1_000_000_000.0
+            var nextHz: Double? = null
+            if (dt >= 0.5) {
+                nextHz = rxWindowCount / dt
+                rxWindowStartNs = nowNs
+                rxWindowCount = 0L
+            }
+            val item = LiveEventItem(
+                id = entryIdSeq.getAndIncrement(),
+                direction = "in",
+                seq = seq,
+                peerLabel = fromLabel,
+                channel = "live_events",
+                summary = summary,
+                timestamp = nowTimestamp(),
+            )
+            _liveEventsRx.update { cur ->
+                cur.copy(
+                    total = cur.total + 1L,
+                    rateHz = nextHz ?: cur.rateHz,
+                    lastFrom = fromLabel,
+                    recent = (listOf(item) + cur.recent).take(25),
+                )
+            }
+        }
+
         // File Drop receiver (`file_drop` channel): streams directly to Download/AdbCom/ with O(1) memory.
         Adbcom.channel("file_drop").onStream { stream ->
             val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
@@ -996,68 +1264,72 @@ class DemoApp : Application() {
     }
 
     fun setStreamRate(rateHz: Int) {
-        val clamped = rateHz.coerceIn(1, 100)
+        val clamped = rateHz.coerceIn(1, 60)
         _streamRateHz.value = clamped
         if (_streamRunning.value) {
-            startLiveStream(clamped)
+            startLiveStream(clamped, _streamTarget.value)
+        }
+    }
+
+    fun setStreamTarget(target: String) {
+        _streamTarget.value = target
+        if (_streamRunning.value) {
+            startLiveStream(_streamRateHz.value, target)
         }
     }
 
     @Synchronized
-    fun startLiveStream(rateHz: Int = _streamRateHz.value) {
+    fun startLiveStream(rateHz: Int = _streamRateHz.value, target: String = _streamTarget.value) {
+        // Strictly mutually exclusive with Throughput benchmark.
+        stopContinuousBenchmark()
         streamJob?.cancel()
-        val clamped = rateHz.coerceIn(1, 100)
+        val clamped = rateHz.coerceIn(1, 60)
         _streamRateHz.value = clamped
+        _streamTarget.value = target
         _streamRunning.value = true
 
-        val intervalMs = (1000L / clamped).coerceAtLeast(10L)
+        val intervalMs = (1000L / clamped).coerceAtLeast(16L)
+        val dstLabel = resolvePeerLabel(target)
         recordLog(
             direction = LogDirection.SYSTEM,
-            channel = "stream",
-            peer = Target.PC,
-            summary = "Started SSE-style live stream at $clamped msg/s",
+            channel = "live_events",
+            peer = target,
+            summary = "Started live event stream -> $dstLabel at $clamped msg/s",
         )
 
         streamJob = appScope.launch {
             var seq = 0L
             while (isActive) {
                 seq++
-                val endpoint = SAMPLE_ENDPOINTS[(seq % SAMPLE_ENDPOINTS.size).toInt()]
-                val status = SAMPLE_STATUSES[((seq * 7) % SAMPLE_STATUSES.size).toInt()]
-                val durationMs = 12 + ((seq * 19) % 240).toInt()
-                val bodySize = 256 + ((seq * 521) % 24_576).toInt()
-
-                val networkJson = JSONObject().apply {
+                val ts = nowTimestamp()
+                val load = String.format(Locale.US, "%.2f", 0.25 + ((seq * 13) % 60) / 100.0)
+                val payloadJson = JSONObject().apply {
                     put("seq", seq)
-                    put("method", endpoint.first)
-                    put("url", endpoint.second)
-                    put("status", status)
-                    put("duration_ms", durationMs)
-                    put("size_bytes", bodySize)
-                    put("app", BuildConfig.DEMO_LABEL)
+                    put("from", BuildConfig.DEMO_LABEL)
+                    put("to", dstLabel)
+                    put("ts", ts)
+                    put("load", load)
                 }.toString()
 
-                val postedNet = Adbcom.channel("network").post(networkJson)
-                if (postedNet) {
+                val posted = Adbcom.channel("live_events").post(payloadJson, to = target)
+                if (posted) {
                     _streamSentCount.update { it + 1 }
                     if (seq % 3L == 1L) {
-                        emitPulse(LogDirection.OUT_DATA, Target.PC, "network", networkJson.length)
+                        emitPulse(LogDirection.OUT_DATA, target, "live_events", payloadJson.length)
                     }
+                    val item = LiveEventItem(
+                        id = entryIdSeq.getAndIncrement(),
+                        direction = "out",
+                        seq = seq,
+                        peerLabel = dstLabel,
+                        channel = "live_events",
+                        summary = "seq=$seq  ts=$ts  load=$load",
+                        timestamp = ts,
+                    )
+                    _liveEventsOut.update { (listOf(item) + it).take(25) }
                 } else {
                     _streamDroppedCount.update { it + 1 }
                 }
-
-                if (seq % 4L == 0L) {
-                    val heapMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024 * 1024)
-                    val logLine = "[${BuildConfig.DEMO_LABEL}] #$seq frame=${8 + (seq % 14)}ms heap=${heapMb}MB"
-                    val postedLog = Adbcom.channel("log").post(logLine)
-                    if (postedLog) {
-                        _streamSentCount.update { it + 1 }
-                    } else {
-                        _streamDroppedCount.update { it + 1 }
-                    }
-                }
-
                 delay(intervalMs)
             }
         }
@@ -1071,9 +1343,9 @@ class DemoApp : Application() {
             _streamRunning.value = false
             recordLog(
                 direction = LogDirection.SYSTEM,
-                channel = "stream",
-                peer = Target.PC,
-                summary = "Stopped live stream (sent=${_streamSentCount.value}, dropped=${_streamDroppedCount.value})",
+                channel = "live_events",
+                peer = _streamTarget.value,
+                summary = "Stopped live event stream (sent=${_streamSentCount.value}, dropped=${_streamDroppedCount.value})",
             )
         }
     }
@@ -1081,6 +1353,98 @@ class DemoApp : Application() {
     fun resetStreamCounters() {
         _streamSentCount.value = 0L
         _streamDroppedCount.value = 0L
+        _liveEventsOut.value = emptyList()
+        _liveEventsRx.value = LiveEventRxState()
+    }
+
+    @Synchronized
+    fun startContinuousBenchmark(target: String, sizeKb: Int, mode: BenchmarkMode) {
+        // Strictly mutually exclusive with Live Events.
+        stopLiveStream()
+        continuousBenchJob?.cancel()
+        _benchRunning.value = true
+        _continuousBench.value = ContinuousBenchStats(
+            running = true,
+            target = target,
+            sizeKb = sizeKb,
+            mode = mode,
+            transport = currentTransportLabel(),
+        )
+        continuousBenchJob = appScope.launch(Dispatchers.Default) {
+            val sizeBytes = sizeKb * 1024
+            val payload = ByteArray(sizeBytes) { i -> ((i * 31 + 17) and 0xFF).toByte() }
+            val expectedCrc = crc32Hex(payload)
+            val startAllNs = System.nanoTime()
+            var totalBytes = 0L
+            var iter = 0
+            try {
+                while (isActive) {
+                    val transport = currentTransportLabel()
+                    val t0 = System.nanoTime()
+                    val resp = Adbcom.channel(mode.channel).request(
+                        data = payload,
+                        to = target,
+                        timeoutMs = 15_000L,
+                    )
+                    val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+                    val verified: Boolean
+                    val roundBytes: Long
+                    when (mode) {
+                        BenchmarkMode.UPLOAD -> {
+                            val obj = JSONObject(resp.text)
+                            verified = obj.optInt("bytes", -1) == sizeBytes &&
+                                obj.optString("crc32", "") == expectedCrc
+                            roundBytes = sizeBytes.toLong()
+                        }
+                        BenchmarkMode.ROUND_TRIP -> {
+                            verified = resp.size == sizeBytes && crc32Hex(resp.bytes) == expectedCrc
+                            roundBytes = sizeBytes.toLong() * 2L
+                        }
+                    }
+                    iter += 1
+                    totalBytes += roundBytes
+                    val curMbps = (roundBytes.toDouble() / (1024.0 * 1024.0)) / (elapsedMs / 1000.0).coerceAtLeast(0.001)
+                    val allSec = ((System.nanoTime() - startAllNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                    val avgMbps = (totalBytes.toDouble() / (1024.0 * 1024.0)) / allSec
+                    if (iter % 2 == 1) {
+                        emitPulse(LogDirection.OUT_REQ, target, mode.channel, sizeBytes)
+                    }
+                    _continuousBench.update { cur ->
+                        cur.copy(
+                            running = true,
+                            currentMbps = curMbps,
+                            avgMbps = avgMbps,
+                            totalBytes = totalBytes,
+                            lastRttMs = elapsedMs,
+                            iterations = iter,
+                            verified = verified,
+                            transport = transport,
+                            samples = (cur.samples + curMbps).takeLast(32),
+                            error = null,
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                if (isActive) {
+                    _continuousBench.update { cur ->
+                        cur.copy(running = false, error = t.message ?: t.javaClass.simpleName)
+                    }
+                }
+            } finally {
+                _benchRunning.value = false
+                _continuousBench.update { cur -> cur.copy(running = false) }
+            }
+        }
+    }
+
+    @Synchronized
+    fun stopContinuousBenchmark() {
+        continuousBenchJob?.cancel()
+        continuousBenchJob = null
+        if (_continuousBench.value.running) {
+            _continuousBench.update { it.copy(running = false) }
+            _benchRunning.value = false
+        }
     }
 
     suspend fun runBenchmark(
@@ -1088,6 +1452,8 @@ class DemoApp : Application() {
         sizeKb: Int,
         mode: BenchmarkMode,
     ): BenchResult {
+        stopLiveStream()
+        stopContinuousBenchmark()
         if (!_benchRunning.compareAndSet(false, true)) {
             return BenchResult(
                 id = benchIdSeq.getAndIncrement(),
