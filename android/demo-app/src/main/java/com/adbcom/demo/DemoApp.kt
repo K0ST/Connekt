@@ -1,12 +1,18 @@
 package com.adbcom.demo
 
 import android.app.Application
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.Payload
 import com.adbcom.sdk.Subscription
@@ -29,6 +35,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -92,6 +99,34 @@ enum class BenchmarkMode(val label: String, val channel: String) {
     ROUND_TRIP("Round-Trip (bench_echo)", "bench_echo"),
 }
 
+enum class MiniAppScene(val wireId: String, val label: String) {
+    HOME("home", "Apps"),
+    FILE_DROP("file_drop", "File Drop"),
+}
+
+data class SceneSyncEvent(
+    val scene: MiniAppScene,
+    val from: String,
+    val nonce: Long,
+)
+
+data class FileDropItem(
+    val id: Long,
+    val direction: String,
+    val filename: String,
+    val mime: String,
+    val bytes: Long,
+    val mbps: Double,
+    val peerLabel: String,
+    val contentUri: String = "",
+)
+
+data class FileDropProgress(
+    val title: String,
+    val fraction: Float,
+    val rateLabel: String,
+)
+
 data class BenchResult(
     val id: Long,
     val timestamp: String,
@@ -143,6 +178,20 @@ class DemoApp : Application() {
 
     private val _recentStreams = MutableStateFlow<List<StreamRecord>>(emptyList())
     val recentStreams: StateFlow<List<StreamRecord>> = _recentStreams.asStateFlow()
+
+    private val _sceneSync = MutableStateFlow<SceneSyncEvent?>(null)
+    val sceneSync: StateFlow<SceneSyncEvent?> = _sceneSync.asStateFlow()
+
+    private val _fileDropItems = MutableStateFlow<List<FileDropItem>>(emptyList())
+    val fileDropItems: StateFlow<List<FileDropItem>> = _fileDropItems.asStateFlow()
+
+    private val _fileDropProgress = MutableStateFlow<FileDropProgress?>(null)
+    val fileDropProgress: StateFlow<FileDropProgress?> = _fileDropProgress.asStateFlow()
+
+    fun broadcastScene(scene: MiniAppScene) {
+        val body = JSONObject().put("scene", scene.wireId).toString()
+        Adbcom.channel("scene_sync").post(body, to = Target.ALL)
+    }
 
     fun setStreamPolicy(policy: StreamPolicy) {
         _streamPolicy.value = policy
@@ -538,6 +587,77 @@ class DemoApp : Application() {
             Payload.of(reply.toString())
         }
 
+        // Cross-device scene sync for Apps showcase (`scene_sync` channel).
+        Adbcom.channel("scene_sync").onMessage { msg ->
+            if (msg.src == Adbcom.peerId) return@onMessage
+            val sceneId = runCatching { JSONObject(msg.text).optString("scene", "") }.getOrDefault("")
+            val scene = MiniAppScene.entries.firstOrNull { it.wireId == sceneId } ?: return@onMessage
+            _sceneSync.value = SceneSyncEvent(
+                scene = scene,
+                from = resolvePeerLabel(msg.src),
+                nonce = entryIdSeq.getAndIncrement(),
+            )
+        }
+
+        // File Drop receiver (`file_drop` channel): streams directly to Download/AdbCom/ with O(1) memory.
+        Adbcom.channel("file_drop").onStream { stream ->
+            val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
+            val rawName = stream.meta["filename"].orEmpty().trim()
+            val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "file_${stream.streamId}.bin" }
+            val expectedBytes = stream.meta["size"]?.toLongOrNull() ?: 0L
+            val fromLabel = resolvePeerLabel(stream.src)
+            val startNs = System.nanoTime()
+            var received = 0L
+            var sink: DownloadSink? = null
+            try {
+                sink = withContext(Dispatchers.IO) { openDownloadSink(safeName, mime) }
+                stream.chunks.collect { chunk ->
+                    val data = chunk.bytes
+                    withContext(Dispatchers.IO) { sink.out.write(data) }
+                    received += data.size
+                    val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                    val mbps = (received / (1024.0 * 1024.0)) / elapsedS
+                    val frac = if (expectedBytes > 0L) (received.toFloat() / expectedBytes.toFloat()).coerceIn(0f, 1f) else 1f
+                    _fileDropProgress.value = FileDropProgress(
+                        title = "$safeName <- $fromLabel",
+                        fraction = frac,
+                        rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
+                    )
+                }
+                withContext(Dispatchers.IO) { sink.finish() }
+                val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                val mbps = (received / (1024.0 * 1024.0)) / elapsedS
+                val item = FileDropItem(
+                    id = entryIdSeq.getAndIncrement(),
+                    direction = "in",
+                    filename = safeName,
+                    mime = mime,
+                    bytes = received,
+                    mbps = mbps,
+                    peerLabel = fromLabel,
+                    contentUri = sink.uri.toString(),
+                )
+                _fileDropItems.update { (listOf(item) + it).take(30) }
+                recordLog(
+                    direction = LogDirection.IN_DATA,
+                    channel = "file_drop",
+                    peer = stream.src,
+                    summary = "Saved $safeName (${formatBytes(received.toInt())})",
+                    sizeBytes = received.toInt(),
+                )
+            } catch (t: Throwable) {
+                runCatching { sink?.abort() }
+                recordLog(
+                    direction = LogDirection.ERROR,
+                    channel = "file_drop",
+                    peer = stream.src,
+                    summary = "File Drop receive failed: ${t.message}",
+                )
+            } finally {
+                _fileDropProgress.value = null
+            }
+        }
+
         // Enable toggle_test subscription by default so users can test disabling it via Subscription.cancel().
         setToggleHandlerEnabled(true)
     }
@@ -831,6 +951,144 @@ class DemoApp : Application() {
 
     fun clearLogs() {
         _logs.value = emptyList()
+    }
+
+    private fun resolvePeerLabel(peerId: String): String {
+        if (peerId == Target.PC) return "PC"
+        if (peerId == Target.ALL) return "All"
+        return Adbcom.peers.value.firstOrNull { it.peerId == peerId }?.appName?.ifBlank { peerId } ?: peerId
+    }
+
+    private data class DownloadSink(
+        val uri: Uri,
+        val out: OutputStream,
+        val finish: () -> Unit,
+        val abort: () -> Unit,
+    )
+
+    private fun openDownloadSink(filename: String, mime: String): DownloadSink {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/AdbCom")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Failed to create MediaStore download entry")
+            val out = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("Failed to open MediaStore output stream")
+            return DownloadSink(
+                uri = uri,
+                out = out,
+                finish = {
+                    out.flush()
+                    out.close()
+                    val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    resolver.update(uri, done, null, null)
+                },
+                abort = {
+                    runCatching { out.close() }
+                    runCatching { resolver.delete(uri, null, null) }
+                },
+            )
+        } else {
+            val dir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "AdbCom").apply { mkdirs() }
+            val file = File(dir, "${System.currentTimeMillis()}_$filename")
+            val out = FileOutputStream(file)
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            return DownloadSink(
+                uri = uri,
+                out = out,
+                finish = {
+                    out.flush()
+                    out.close()
+                },
+                abort = {
+                    runCatching { out.close() }
+                    file.delete()
+                },
+            )
+        }
+    }
+
+    fun sendFileDropUri(uri: Uri, targets: List<String>, targetLabel: String, onDone: (String) -> Unit) {
+        appScope.launch(Dispatchers.IO) {
+            var filename = "shared_file.bin"
+            var totalBytes = 0L
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) filename = c.getString(nameIdx)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) totalBytes = c.getLong(sizeIdx)
+                }
+            }
+            val mime = contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+            val meta = mapOf(
+                "filename" to filename,
+                "mime" to mime,
+                "size" to totalBytes.toString(),
+                "source" to BuildConfig.DEMO_LABEL,
+            )
+            val startNs = System.nanoTime()
+            var sent = 0L
+            try {
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Cannot read selected file")
+                input.use { streamIn ->
+                    Adbcom.channel("file_drop").openStream(to = targets, meta = meta).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = streamIn.read(buf)
+                            if (n <= 0) break
+                            val chunk = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
+                            out.write(chunk)
+                            sent += n
+                            val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                            val mbps = (sent / (1024.0 * 1024.0)) / elapsedS
+                            val frac = if (totalBytes > 0L) (sent.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 1f
+                            _fileDropProgress.value = FileDropProgress(
+                                title = "$filename -> $targetLabel",
+                                fraction = frac,
+                                rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
+                            )
+                        }
+                    }
+                }
+                val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                val mbps = (sent / (1024.0 * 1024.0)) / elapsedS
+                val item = FileDropItem(
+                    id = entryIdSeq.getAndIncrement(),
+                    direction = "out",
+                    filename = filename,
+                    mime = mime,
+                    bytes = sent,
+                    mbps = mbps,
+                    peerLabel = targetLabel,
+                )
+                _fileDropItems.update { (listOf(item) + it).take(30) }
+                recordLog(
+                    direction = LogDirection.OUT_DATA,
+                    channel = "file_drop",
+                    peer = targets.joinToString(","),
+                    summary = "Sent $filename (${formatBytes(sent.toInt())}) -> $targetLabel",
+                    sizeBytes = sent.toInt(),
+                )
+                withContext(Dispatchers.Main) { onDone("Sent $filename to $targetLabel") }
+            } catch (t: Throwable) {
+                recordLog(
+                    direction = LogDirection.ERROR,
+                    channel = "file_drop",
+                    peer = targets.joinToString(","),
+                    summary = "File Drop send failed: ${t.message}",
+                )
+                withContext(Dispatchers.Main) { onDone("Send failed: ${t.message}") }
+            } finally {
+                _fileDropProgress.value = null
+            }
+        }
     }
 
     private fun currentTransportLabel(): String {

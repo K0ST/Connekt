@@ -49,6 +49,7 @@ import com.adbcom.demo.ui.AdbComDemoTheme
 import com.adbcom.demo.ui.AdbComLogo
 import com.adbcom.demo.ui.AdbComTheme
 import com.adbcom.demo.ui.AdbComType
+import com.adbcom.demo.ui.AppsTab
 import com.adbcom.demo.ui.DataStreamTab
 import com.adbcom.demo.ui.Divider
 import com.adbcom.demo.ui.IconAction
@@ -100,6 +101,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class Destination(val label: String, val icon: Int) {
     CONNECT("Hub", Icons.Network),
+    APPS("Apps", Icons.Apps),
     API("API", Icons.Braces),
     BENCH("Bench", Icons.Gauge),
     LOGS("Logs", Icons.Logs),
@@ -124,8 +126,12 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     val benchHistory by app.benchHistory.collectAsState()
     val streamPolicy by app.streamPolicy.collectAsState()
     val recentStreams by app.recentStreams.collectAsState()
+    val sceneSync by app.sceneSync.collectAsState()
+    val fileDropItems by app.fileDropItems.collectAsState()
+    val fileDropProgress by app.fileDropProgress.collectAsState()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var activeScene by rememberSaveable { mutableStateOf(MiniAppScene.HOME) }
     var apiTarget by rememberSaveable { mutableStateOf(Target.PC) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -133,6 +139,15 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
             snackbar.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(sceneSync?.nonce) {
+        val ev = sceneSync ?: return@LaunchedEffect
+        tab = Destination.APPS.ordinal
+        activeScene = ev.scene
+        if (ev.scene != MiniAppScene.HOME) {
+            notify("Synced from ${ev.from}: ${ev.scene.label}")
         }
     }
 
@@ -210,6 +225,18 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                             apiTarget = id
                             tab = Destination.API.ordinal
                         },
+                    )
+                    Destination.APPS -> AppsTab(
+                        app = app,
+                        peers = peers,
+                        activeScene = activeScene,
+                        fileDropItems = fileDropItems,
+                        fileDropProgress = fileDropProgress,
+                        onOpenScene = { next ->
+                            activeScene = next
+                            app.broadcastScene(next)
+                        },
+                        onNotify = notify,
                     )
                     Destination.API -> PlaygroundTab(
                         app = app,
