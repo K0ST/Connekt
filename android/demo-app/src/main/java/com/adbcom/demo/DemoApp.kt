@@ -107,6 +107,7 @@ enum class MiniAppScene(val wireId: String, val label: String) {
     FILE_DROP("file_drop", "File Drop"),
     VIDEO_STREAM("video_stream", "Video Stream"),
     EMBER_ARENA("ember_arena", "Ember Arena"),
+    NEON_PONG("neon_pong", "Neon Pong"),
 }
 
 enum class VideoStreamRole {
@@ -387,6 +388,32 @@ class DemoApp : Application() {
     fun sendArenaCtl(action: String) {
         val body = JSONObject().put("k", "ctl").put("a", action).toString()
         Adbcom.channel("game_in").post(body, to = Target.PC)
+    }
+
+    private val _pongState = MutableStateFlow(PongSnapshot())
+    val pongState: StateFlow<PongSnapshot> = _pongState.asStateFlow()
+
+    private val pongSeq = AtomicLong(1L)
+
+    fun sendPongPad(pos: Float) {
+        val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
+        val body = JSONObject()
+            .put("k", "pad")
+            .put("p", String.format(Locale.US, "%.4f", pos.coerceIn(0.05f, 0.95f)).toDouble())
+            .put("ts", ts)
+            .toString()
+        Adbcom.channel("pong_in").post(body, to = Target.PC)
+    }
+
+    fun sendPongSmash() {
+        val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
+        val body = JSONObject().put("k", "smash").put("ts", ts).toString()
+        Adbcom.channel("pong_in").post(body, to = Target.PC)
+    }
+
+    fun sendPongCtl(action: String) {
+        val body = JSONObject().put("k", "ctl").put("a", action).toString()
+        Adbcom.channel("pong_in").post(body, to = Target.PC)
     }
 
     @Volatile
@@ -803,9 +830,24 @@ class DemoApp : Application() {
             }
         }
 
+        // Neon Pong 50Hz state stream from PC authoritative physics engine.
+        Adbcom.channel("pong_state").onMessage { msg ->
+            val nowEl = android.os.SystemClock.elapsedRealtime()
+            val snap = PongSnapshot.parse(
+                json = msg.text,
+                seq = pongSeq.getAndIncrement(),
+                myPeerId = Adbcom.peerId,
+                nowElapsedMs = nowEl,
+                prevRtt = _pongState.value.rttMs,
+            )
+            if (snap != null) {
+                _pongState.value = snap
+            }
+        }
+
         // Observe all incoming unidirectional DATA messages.
         Adbcom.onAnyMessage { msg ->
-            if (msg.channel == "game_state" || msg.channel == "game_in") return@onAnyMessage
+            if (msg.channel == "game_state" || msg.channel == "game_in" || msg.channel == "pong_state" || msg.channel == "pong_in") return@onAnyMessage
             val byteLen = msg.bytes.size
             val preview = if (byteLen <= 4096) {
                 msg.text.take(240)

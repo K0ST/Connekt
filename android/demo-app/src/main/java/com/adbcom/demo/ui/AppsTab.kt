@@ -61,6 +61,7 @@ import com.adbcom.demo.DemoApp
 import com.adbcom.demo.FileDropItem
 import com.adbcom.demo.FileDropProgress
 import com.adbcom.demo.MiniAppScene
+import com.adbcom.demo.PongSnapshot
 import com.adbcom.demo.VideoStreamRole
 import com.adbcom.demo.VideoStreamState
 import com.adbcom.sdk.Adbcom
@@ -84,6 +85,7 @@ fun AppsTab(
     fileDropProgress: FileDropProgress?,
     videoStreamState: VideoStreamState,
     arenaState: ArenaSnapshot,
+    pongState: PongSnapshot,
     onOpenScene: (MiniAppScene) -> Unit,
     onNotify: (String) -> Unit,
 ) {
@@ -108,6 +110,12 @@ fun AppsTab(
             app = app,
             connectionState = connectionState,
             snapshot = arenaState,
+            onBack = { onOpenScene(MiniAppScene.HOME) },
+        )
+        MiniAppScene.NEON_PONG -> NeonPongScreen(
+            app = app,
+            connectionState = connectionState,
+            snapshot = pongState,
             onBack = { onOpenScene(MiniAppScene.HOME) },
         )
     }
@@ -231,49 +239,39 @@ private fun AppsGallery(onOpenScene: (MiniAppScene) -> Unit) {
             }
         }
         item {
-            PlannedAppCard(
-                icon = Icons.Activity,
-                iconBg = Color(0x24C084FC),
-                iconTint = Color(0xFFC084FC),
-                title = "Neon Pong",
-                subtitle = "Multi-wall arcade rally.",
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlannedAppCard(
-    icon: Int,
-    iconBg: Color,
-    iconTint: Color,
-    title: String,
-    subtitle: String,
-) {
-    val c = AdbComTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.surface)
-            .border(1.dp, c.border, RoundedCornerShape(16.dp))
-            .padding(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(iconBg),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.surface)
+                    .border(1.3.dp, Color(0x8CC084FC), RoundedCornerShape(16.dp))
+                    .padding(16.dp),
             ) {
-                LcIcon(icon, tint = iconTint, size = 18.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0x24C084FC)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LcIcon(Icons.Activity, tint = Color(0xFFC084FC), size = 18.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Neon Pong", style = AdbComType.heading, color = c.text1)
+                            Text("60fps  |  Multi-Wall Rally", style = AdbComType.monoXs, color = c.text2)
+                        }
+                        Tag("LIVE", Tone.Success)
+                    }
+                    Text("Multi-wall arcade rally across devices.", style = AdbComType.bodySm, color = c.text2)
+                    PrimaryButton(
+                        text = "Play Now",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onOpenScene(MiniAppScene.NEON_PONG) },
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = AdbComType.heading, color = c.text1)
-                Text(subtitle, style = AdbComType.bodySm, color = c.text2)
-            }
-            Tag("SOON")
         }
     }
 }

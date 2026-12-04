@@ -715,15 +715,15 @@
             <div class="app-card-proto">post 60Hz &middot; Joystick &amp; Cannon</div>
             <button id="openEmberArenaBtn" class="btn">Open</button>
           </div>
-          <div class="app-card">
+          <div class="app-card live">
             <div class="app-card-top">
               <div class="app-icon purple"><svg class="i" style="width:20px;height:20px"><use href="#i-activity"/></svg></div>
-              <span class="tag">SOON</span>
+              <span class="tag ok">LIVE</span>
             </div>
             <div class="app-card-title">Neon Pong</div>
             <div class="app-card-desc">Multi-wall arcade rally across devices.</div>
             <div class="app-card-proto">post 60Hz &middot; Multi-Wall Rally</div>
-            <div class="app-soon">Coming soon</div>
+            <button id="openNeonPongBtn" class="btn">Open</button>
           </div>
         </div>
       </div>
@@ -890,6 +890,63 @@
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px">
               <button id="arenaMatchBtn" class="btn btn-primary"><svg class="i"><use href="#i-play"/></svg><span>Start 45s Match</span></button>
               <button id="arenaFireBtn" class="btn"><svg class="i"><use href="#i-zap"/></svg><span>Fire / Hold</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="appsNeonPong" class="fd-wrap" hidden>
+        <div class="page-head">
+          <div class="page-head-l">
+            <button id="pongBackBtn" class="btn btn-sm">&larr; Apps</button>
+            <div>
+              <div class="page-title">Neon Pong</div>
+              <div class="page-desc">Each device defends its own glowing wall at 60fps &mdash; slide, spin &amp; trigger Hyper Smash.</div>
+            </div>
+          </div>
+          <div class="page-actions">
+            <span id="pongStatsPill" class="tag ok">60 FPS</span>
+            <button id="pongSoundBtn" class="btn btn-sm">SFX On</button>
+          </div>
+        </div>
+
+        <div class="grid-2 g-7-5 arena-row">
+          <div class="card" style="padding:14px">
+            <div id="pongStage" class="arena-stage">
+              <canvas id="pongCanvas" class="arena-canvas"></canvas>
+              <div class="arena-hud-top">
+                <div id="pongModePill" class="arena-pill"><span class="dot" style="background:#C084FC"></span><span>FREE RALLY</span></div>
+                <div id="pongRallyPill" class="arena-pill">BEST 0</div>
+              </div>
+              <div id="pongBanner" class="arena-banner" hidden>
+                <div class="arena-banner-box">
+                  <div id="pongBannerBig" class="arena-banner-big">3</div>
+                  <div id="pongBannerSub" class="arena-banner-sub">GET READY</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="gap:14px">
+            <div class="card-head" style="margin-bottom:0">
+              <div>
+                <div class="card-title">Wall defenders</div>
+                <div class="card-desc">PC holds TOP; each phone automatically claims its own wall.</div>
+              </div>
+              <span id="pongPlayersTag" class="tag info">2 WALLS</span>
+            </div>
+
+            <div id="pongLeaderboard" class="arena-board"></div>
+
+            <div class="arena-keys">
+              <div><span class="kbd">A / D</span> or <span class="kbd">Mouse</span> &mdash; Slide PC Hub top paddle</div>
+              <div><span class="kbd">Space</span> / <span class="kbd">Click</span> &mdash; Power Surge (timed Hyper Smash!)</div>
+              <div><span class="kbd">Phones</span> &mdash; Wide neon track slider + Smash button + haptics</div>
+            </div>
+
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px">
+              <button id="pongMatchBtn" class="btn btn-primary"><svg class="i"><use href="#i-play"/></svg><span>First to 7</span></button>
+              <button id="pongSmashBtn" class="btn"><svg class="i"><use href="#i-zap"/></svg><span>Power Smash</span></button>
             </div>
           </div>
         </div>
@@ -1351,14 +1408,16 @@
 
     function setTab(tab, broadcast = true) {
       const leavingApps = state.tab === 'apps' && tab !== 'apps';
-      if (leavingApps && (state.apps.scene === 'video_stream' || state.apps.scene === 'ember_arena')) {
+      if (leavingApps && (state.apps.scene === 'video_stream' || state.apps.scene === 'ember_arena' || state.apps.scene === 'neon_pong')) {
         if (state.apps.scene === 'video_stream') stopVideoStreamSession();
         if (state.apps.scene === 'ember_arena') stopEmberArena();
+        if (state.apps.scene === 'neon_pong') stopNeonPong();
         state.apps.scene = 'home';
         $('appsHome').hidden = false;
         $('appsFileDrop').hidden = true;
         $('appsVideoStream').hidden = true;
         $('appsEmberArena').hidden = true;
+        $('appsNeonPong').hidden = true;
       }
       state.tab = tab;
       document.querySelectorAll('#sideNav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
@@ -1573,15 +1632,18 @@
       if (prev === 'video_stream' && scene !== 'video_stream') stopVideoStreamSession();
       else if (scene === 'video_stream' && prev !== 'video_stream') stopVideoStreamSession();
       if (prev === 'ember_arena' && scene !== 'ember_arena') stopEmberArena();
+      if (prev === 'neon_pong' && scene !== 'neon_pong') stopNeonPong();
       state.apps.scene = scene;
       if (state.tab !== 'apps') setTab('apps', false);
       $('appsHome').hidden = scene !== 'home';
       $('appsFileDrop').hidden = scene !== 'file_drop';
       $('appsVideoStream').hidden = scene !== 'video_stream';
       $('appsEmberArena').hidden = scene !== 'ember_arena';
+      $('appsNeonPong').hidden = scene !== 'neon_pong';
       if (scene === 'file_drop') renderFileDrop();
       if (scene === 'video_stream') renderVideoStream();
       if (scene === 'ember_arena') startEmberArena();
+      if (scene === 'neon_pong') startNeonPong();
       if (broadcast) broadcastNavSync();
     }
 
@@ -2763,6 +2825,737 @@
       arena.pcCharging = false;
     }
 
+    // ---------- 2d. Neon Pong (60fps Multi-Wall Arcade Rally) ----------
+    const PONG_COLORS = ['#FF5A1F', '#38BDF8', '#4ADE80', '#C084FC', '#FACC15'];
+    const PONG_EDGE_NAMES = ['TOP', 'BOTTOM', 'LEFT', 'RIGHT'];
+    const PONG_INSET = 0.046;
+    const PONG_PAD_HALF = 0.115;
+    const PONG_BALL_R = 0.017;
+    const PONG_WIN_SCORE = 7;
+
+    const pong = {
+      running: false,
+      rafId: 0,
+      lastFrameMs: 0,
+      lastBroadcastMs: 0,
+      lastHudMs: 0,
+      fpsSmooth: 60,
+      mode: 'free',
+      countdown: 0,
+      winner: '',
+      soundOn: true,
+      rally: 0,
+      bestRally: 0,
+      shake: 0,
+      wallFlash: [0, 0, 0, 0],
+      players: new Map(),
+      ball: { x: 0.5, y: 0.5, vx: 0, vy: 0.55, colorIdx: 0, hot: 0, serveTimer: 0.7, serveAngle: Math.PI / 2, lastHitter: '', trail: [] },
+      particles: [],
+      rings: [],
+      popups: [],
+      pendingEvents: [],
+      keys: new Set(),
+      mousePos: { active: false, x: 0.5 },
+    };
+
+    function pongSfx(kind, rally = 1) {
+      if (!pong.soundOn) return;
+      try {
+        if (!arena.audioCtx) arena.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const ac = arena.audioCtx;
+        if (ac.state === 'suspended') ac.resume();
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.connect(gain);
+        gain.connect(ac.destination);
+        if (kind === 'hit') {
+          const base = Math.min(980, 320 + rally * 42);
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(base, now);
+          osc.frequency.exponentialRampToValueAtTime(base * 1.45, now + 0.07);
+          gain.gain.setValueAtTime(0.11, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+          osc.start(now); osc.stop(now + 0.1);
+        } else if (kind === 'smash') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(190, now);
+          osc.frequency.exponentialRampToValueAtTime(780, now + 0.06);
+          osc.frequency.exponentialRampToValueAtTime(95, now + 0.24);
+          gain.gain.setValueAtTime(0.16, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+          osc.start(now); osc.stop(now + 0.27);
+        } else if (kind === 'wall') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(240, now);
+          osc.frequency.exponentialRampToValueAtTime(140, now + 0.06);
+          gain.gain.setValueAtTime(0.06, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+          osc.start(now); osc.stop(now + 0.08);
+        } else if (kind === 'goal') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(220, now);
+          osc.frequency.exponentialRampToValueAtTime(62, now + 0.32);
+          gain.gain.setValueAtTime(0.16, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+          osc.start(now); osc.stop(now + 0.36);
+        } else if (kind === 'beep') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(rally === 0 ? 880 : 480, now);
+          gain.gain.setValueAtTime(0.11, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+          osc.start(now); osc.stop(now + 0.13);
+        }
+      } catch (_) {}
+    }
+
+    function pongSpawnFx(kind, x, y, colorIdx, targetPid = '', val = 0) {
+      const col = kind === 'smash' ? '#FACC15' : (kind === 'wall' ? '#94A3B8' : PONG_COLORS[colorIdx % PONG_COLORS.length]);
+      const count = kind === 'goal' ? 28 : (kind === 'smash' ? 24 : (kind === 'hit' ? 12 : 7));
+      for (let i = 0; i < count; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = (0.12 + Math.random() * 0.42) * (kind === 'goal' || kind === 'smash' ? 1.35 : 0.85);
+        pong.particles.push({
+          x, y,
+          vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+          life: 1.0,
+          col: (kind === 'smash' && i % 3 === 0) ? '#FF5A1F' : col,
+          sz: (kind === 'goal' || kind === 'smash' ? 3.4 : 2.3) + Math.random() * 2.4,
+        });
+      }
+      if (kind !== 'wall') {
+        pong.rings.push({
+          x, y, r: 0.02,
+          maxR: kind === 'goal' ? 0.28 : (kind === 'smash' ? 0.22 : 0.12),
+          life: 1.0, col,
+        });
+      }
+      if (kind === 'goal') pong.shake = Math.min(1.2, pong.shake + 0.95);
+      else if (kind === 'smash') pong.shake = Math.min(1.0, pong.shake + 0.55);
+      else if (kind === 'hit') pong.shake = Math.min(0.6, pong.shake + 0.16);
+
+      if (kind === 'smash') pong.popups.push({ x, y: Math.max(0.14, Math.min(0.86, y)), text: 'SMASH!', col: '#FACC15', life: 1.1 });
+      else if (kind === 'goal') pong.popups.push({ x: 0.5, y: 0.42, text: 'GOAL +1!', col, life: 1.25 });
+
+      pong.pendingEvents.push([kind, Number(x.toFixed(3)), Number(y.toFixed(3)), colorIdx, targetPid, val]);
+      pongSfx(kind, val || pong.rally);
+    }
+
+    function pongResetBall(towardEdge = -1) {
+      const b = pong.ball;
+      b.x = 0.5; b.y = 0.5; b.vx = 0; b.vy = 0;
+      b.hot = 0; b.colorIdx = 0; b.lastHitter = ''; b.trail = [];
+      b.serveTimer = 0.82;
+      const activeEdges = Array.from(pong.players.values()).map((p) => p.edge);
+      const pick = (towardEdge >= 0 && activeEdges.includes(towardEdge))
+        ? towardEdge
+        : activeEdges[Math.floor(Math.random() * Math.max(1, activeEdges.length))] ?? 1;
+      const baseAngles = [-Math.PI / 2, Math.PI / 2, Math.PI, 0];
+      const jitter = (Math.random() - 0.5) * 0.72;
+      b.serveAngle = baseAngles[pick] + jitter;
+    }
+
+    function pongSyncPlayers() {
+      const desired = [{ id: 'pc', name: 'PC Hub', edge: 0, colorIdx: 0 }];
+      const phones = [...state.peers].sort((a, b) => peerName(a).localeCompare(peerName(b), undefined, { sensitivity: 'base' }) || a.peer_id.localeCompare(b.peer_id)).slice(0, 3);
+      if (phones.length === 0) {
+        desired.push({ id: 'ai_bot', name: 'Neon Bot', edge: 1, colorIdx: 1 });
+      } else {
+        phones.forEach((p, idx) => {
+          desired.push({ id: p.peer_id, name: peerName(p), edge: idx + 1, colorIdx: idx + 1 });
+        });
+      }
+      const aliveIds = new Set(desired.map((d) => d.id));
+      for (const id of Array.from(pong.players.keys())) {
+        if (!aliveIds.has(id)) pong.players.delete(id);
+      }
+      for (const d of desired) {
+        const cur = pong.players.get(d.id);
+        if (!cur) {
+          pong.players.set(d.id, {
+            id: d.id, name: d.name, edge: d.edge, colorIdx: d.colorIdx,
+            pos: 0.5, targetPos: 0.5, vel: 0, halfLen: PONG_PAD_HALF,
+            score: 0, smashGlow: 0, smashCd: 0, echoTs: 0,
+          });
+        } else {
+          cur.name = d.name;
+          cur.edge = d.edge;
+          cur.colorIdx = d.colorIdx;
+        }
+      }
+    }
+
+    function pongTriggerSmash(pl) {
+      if (!pl || pl.smashCd > 0 || pong.mode === 'countdown' || pong.mode === 'over') return;
+      pl.smashGlow = 0.28;
+      pl.smashCd = 1.05;
+      const sx = pl.edge === 2 ? PONG_INSET : (pl.edge === 3 ? 1 - PONG_INSET : pl.pos);
+      const sy = pl.edge === 0 ? PONG_INSET : (pl.edge === 1 ? 1 - PONG_INSET : pl.pos);
+      pong.rings.push({ x: sx, y: sy, r: 0.02, maxR: 0.11, life: 0.85, col: '#FACC15' });
+    }
+
+    function pongStartMatch() {
+      pongSyncPlayers();
+      for (const pl of pong.players.values()) {
+        pl.score = 0; pl.pos = 0.5; pl.targetPos = 0.5; pl.vel = 0; pl.smashGlow = 0; pl.smashCd = 0;
+      }
+      pong.rally = 0;
+      pong.mode = 'countdown';
+      pong.countdown = 3.0;
+      pong.winner = '';
+      pongResetBall(-1);
+      pongSfx('beep', 3);
+      renderPongHud();
+    }
+
+    function pongSetFreePlay() {
+      pong.mode = 'free';
+      pong.countdown = 0;
+      pong.winner = '';
+      pong.rally = 0;
+      for (const pl of pong.players.values()) { pl.score = 0; pl.smashGlow = 0; pl.smashCd = 0; }
+      pongResetBall(-1);
+      renderPongHud();
+    }
+
+    function handlePongInput(srcPeerId, rawPayload) {
+      if (!pong.running) return;
+      try {
+        const o = JSON.parse(rawPayload || '{}');
+        if (o.k === 'ctl') {
+          if (o.a === 'start') pongStartMatch();
+          else if (o.a === 'free') pongSetFreePlay();
+          return;
+        }
+        pongSyncPlayers();
+        const pl = pong.players.get(srcPeerId);
+        if (!pl) return;
+        if (o.ts) pl.echoTs = Number(o.ts) || 0;
+        if (o.k === 'pad') {
+          const minP = 0.06 + pl.halfLen;
+          const maxP = 0.94 - pl.halfLen;
+          pl.targetPos = Math.max(minP, Math.min(maxP, Number(o.p) || 0.5));
+        } else if (o.k === 'smash') {
+          pongTriggerSmash(pl);
+        }
+      } catch (_) {}
+    }
+
+    function stepNeonPong(dt) {
+      pongSyncPlayers();
+      const minP = 0.06 + PONG_PAD_HALF;
+      const maxP = 0.94 - PONG_PAD_HALF;
+
+      // PC Top Paddle input (A/D, Arrows, or Mouse X)
+      const pc = pong.players.get('pc');
+      if (pc) {
+        let dir = 0;
+        if (pong.keys.has('KeyA') || pong.keys.has('ArrowLeft')) dir -= 1;
+        if (pong.keys.has('KeyD') || pong.keys.has('ArrowRight')) dir += 1;
+        if (dir !== 0) {
+          pong.mousePos.active = false;
+          pc.targetPos = Math.max(minP, Math.min(maxP, pc.targetPos + dir * 1.15 * dt));
+        } else if (pong.mousePos.active) {
+          pc.targetPos = Math.max(minP, Math.min(maxP, pong.mousePos.x));
+        }
+      }
+
+      // Solo AI Bot (only when 0 phones online)
+      const bot = pong.players.get('ai_bot');
+      if (bot) {
+        const b = pong.ball;
+        const aim = b.vy > 0 ? b.x + b.vx * 0.12 : 0.5;
+        const diff = aim - bot.targetPos;
+        const maxStep = 0.78 * dt;
+        bot.targetPos = Math.max(minP, Math.min(maxP, bot.targetPos + Math.max(-maxStep, Math.min(maxStep, diff))));
+      }
+
+      // Countdown tick
+      if (pong.mode === 'countdown') {
+        const prevC = Math.ceil(pong.countdown);
+        pong.countdown = Math.max(0, pong.countdown - dt);
+        const nextC = Math.ceil(pong.countdown);
+        if (nextC !== prevC && nextC > 0) pongSfx('beep', nextC);
+        if (pong.countdown <= 0) {
+          pong.mode = 'play';
+          pongSfx('beep', 0);
+        }
+      }
+
+      // Smooth all paddles + decay cooldowns
+      const edgeMap = [null, null, null, null];
+      for (const pl of pong.players.values()) {
+        edgeMap[pl.edge] = pl;
+        const prev = pl.pos;
+        const alpha = Math.min(1, 1 - Math.exp(-32 * dt));
+        pl.pos += (pl.targetPos - pl.pos) * alpha;
+        pl.vel = (pl.pos - prev) / Math.max(0.004, dt);
+        if (pl.smashGlow > 0) pl.smashGlow = Math.max(0, pl.smashGlow - dt);
+        if (pl.smashCd > 0) pl.smashCd = Math.max(0, pl.smashCd - dt);
+      }
+
+      const frozen = pong.mode === 'countdown' || pong.mode === 'over';
+      const b = pong.ball;
+      if (!frozen) {
+        if (b.serveTimer > 0) {
+          b.serveTimer -= dt;
+          if (b.serveTimer <= 0) {
+            const sp = 0.56;
+            b.vx = Math.cos(b.serveAngle) * sp;
+            b.vy = Math.sin(b.serveAngle) * sp;
+          }
+        } else {
+          // 2 sub-steps per frame prevent high-speed tunneling
+          const steps = 2;
+          const sdt = dt / steps;
+          let scored = false;
+          for (let s = 0; s < steps && !scored; s++) {
+            b.x += b.vx * sdt;
+            b.y += b.vy * sdt;
+
+            const bounceEdge = (edgeIdx, isVert, normalSign) => {
+              const pl = edgeMap[edgeIdx];
+              const coord = isVert ? b.y : b.x;
+              const wallLine = normalSign > 0 ? PONG_INSET + PONG_BALL_R : 1 - PONG_INSET - PONG_BALL_R;
+              const goalLine = normalSign > 0 ? 0.008 : 0.992;
+              const posAxis = isVert ? b.x : b.y;
+              const velAxis = isVert ? b.vx : b.vy;
+
+              if (!pl) {
+                // Solid energy barrier
+                if ((normalSign > 0 && posAxis <= wallLine && velAxis < 0) || (normalSign < 0 && posAxis >= wallLine && velAxis > 0)) {
+                  if (isVert) { b.x = wallLine; b.vx = Math.abs(b.vx) * normalSign; }
+                  else { b.y = wallLine; b.vy = Math.abs(b.vy) * normalSign; }
+                  pong.wallFlash[edgeIdx] = 1.0;
+                  pongSpawnFx('wall', b.x, b.y, edgeIdx);
+                }
+                return;
+              }
+
+              // Active player wall: check paddle strike first
+              const atPaddle = normalSign > 0
+                ? (posAxis <= wallLine + 0.008 && posAxis >= PONG_INSET - 0.018 && velAxis < 0)
+                : (posAxis >= wallLine - 0.008 && posAxis <= 1 - PONG_INSET + 0.018 && velAxis > 0);
+              if (atPaddle && Math.abs(coord - pl.pos) <= pl.halfLen + PONG_BALL_R * 1.15) {
+                const off = Math.max(-1, Math.min(1, (coord - pl.pos) / pl.halfLen));
+                const isSmash = pl.smashGlow > 0;
+                pong.rally += 1;
+                if (pong.rally > pong.bestRally) pong.bestRally = pong.rally;
+                const curSp = Math.hypot(b.vx, b.vy);
+                const nextSp = isSmash
+                  ? Math.min(1.56, Math.max(curSp * 1.32, 0.98))
+                  : Math.min(1.36, curSp * 1.065 + 0.014);
+                const deflect = Math.max(-1.05, Math.min(1.05, off * 0.92 + Math.max(-0.30, Math.min(0.30, pl.vel * 0.24))));
+                const normalAngle = isVert ? (normalSign > 0 ? 0 : Math.PI) : (normalSign > 0 ? Math.PI / 2 : -Math.PI / 2);
+                const outAng = normalAngle + (isVert ? (normalSign > 0 ? deflect : -deflect) : (normalSign > 0 ? -deflect : deflect));
+                b.vx = Math.cos(outAng) * nextSp;
+                b.vy = Math.sin(outAng) * nextSp;
+                if (isVert) b.x = wallLine + normalSign * 0.002;
+                else b.y = wallLine + normalSign * 0.002;
+                b.lastHitter = pl.id;
+                b.colorIdx = isSmash ? 4 : pl.colorIdx;
+                b.hot = isSmash ? 1.0 : Math.min(1, pong.rally / 10);
+                if (isSmash) pl.smashGlow = 0;
+                pongSpawnFx(isSmash ? 'smash' : 'hit', b.x, b.y, b.colorIdx, pl.id, pong.rally);
+                return;
+              }
+
+              // Check Goal / Breach past outer edge
+              if ((normalSign > 0 && posAxis < goalLine) || (normalSign < 0 && posAxis > goalLine)) {
+                scored = true;
+                const scorer = b.lastHitter && b.lastHitter !== pl.id ? pong.players.get(b.lastHitter) : null;
+                if (scorer) {
+                  scorer.score += 1;
+                } else {
+                  for (const other of pong.players.values()) {
+                    if (other.id !== pl.id) other.score += 1;
+                  }
+                }
+                const gx = Math.max(0.03, Math.min(0.97, b.x));
+                const gy = Math.max(0.03, Math.min(0.97, b.y));
+                pongSpawnFx('goal', gx, gy, scorer ? scorer.colorIdx : pl.colorIdx, pl.id, 1);
+                pong.rally = 0;
+
+                if (pong.mode === 'play') {
+                  const winPl = Array.from(pong.players.values()).find((p) => p.score >= PONG_WIN_SCORE);
+                  if (winPl) {
+                    pong.mode = 'over';
+                    pong.winner = `${winPl.name} (${winPl.score} pts)`;
+                    pongSfx('beep', 0);
+                    return;
+                  }
+                }
+                pongResetBall(pl.edge);
+              }
+            };
+
+            bounceEdge(0, false, 1);
+            if (!scored) bounceEdge(1, false, -1);
+            if (!scored) bounceEdge(2, true, 1);
+            if (!scored) bounceEdge(3, true, -1);
+          }
+          if (!scored) {
+            b.trail.push({ x: b.x, y: b.y });
+            if (b.trail.length > 16) b.trail.shift();
+          }
+        }
+      }
+
+      // Decay FX
+      pong.shake = Math.max(0, pong.shake - dt * 3.8);
+      for (let i = 0; i < 4; i++) pong.wallFlash[i] = Math.max(0, pong.wallFlash[i] - dt * 3.5);
+      for (let i = pong.particles.length - 1; i >= 0; i--) {
+        const pt = pong.particles[i];
+        pt.x += pt.vx * dt; pt.y += pt.vy * dt;
+        pt.vx *= Math.pow(0.08, dt); pt.vy *= Math.pow(0.08, dt);
+        pt.life -= dt * 2.2;
+        if (pt.life <= 0) pong.particles.splice(i, 1);
+      }
+      for (let i = pong.rings.length - 1; i >= 0; i--) {
+        const rg = pong.rings[i];
+        rg.life -= dt * 2.6;
+        rg.r = 0.02 + (rg.maxR - 0.02) * (1 - rg.life);
+        if (rg.life <= 0) pong.rings.splice(i, 1);
+      }
+      for (let i = pong.popups.length - 1; i >= 0; i--) {
+        const pp = pong.popups[i];
+        pp.y -= dt * 0.07;
+        pp.life -= dt * 1.4;
+        if (pp.life <= 0) pong.popups.splice(i, 1);
+      }
+    }
+
+    function broadcastPongState() {
+      const playersArr = Array.from(pong.players.values()).map((pl) => {
+        const echoed = pl.echoTs;
+        pl.echoTs = 0;
+        return [
+          pl.id, pl.name, pl.edge,
+          Number(pl.pos.toFixed(4)),
+          Number(pl.halfLen.toFixed(3)),
+          pl.score,
+          Number(pl.smashGlow.toFixed(2)),
+          Number(pl.smashCd.toFixed(2)),
+          pl.colorIdx, echoed,
+        ];
+      });
+      const b = pong.ball;
+      const payload = JSON.stringify({
+        m: pong.mode,
+        cd: Math.ceil(pong.countdown),
+        w: pong.winner,
+        r: pong.rally,
+        br: pong.bestRally,
+        b: [
+          Number(b.x.toFixed(4)), Number(b.y.toFixed(4)),
+          Number(b.vx.toFixed(3)), Number(b.vy.toFixed(3)),
+          Number(b.hot.toFixed(2)), b.colorIdx,
+          Number(Math.max(0, b.serveTimer).toFixed(2)),
+          Number(b.serveAngle.toFixed(3)),
+        ],
+        p: playersArr,
+        e: pong.pendingEvents,
+      });
+      pong.pendingEvents = [];
+      if (state.peers.length > 0) {
+        wsSend({ action: 'send', dst: '*', ch: 'pong_state', payload_encoding: 'utf8', payload });
+      }
+    }
+
+    function drawNeonPong(nowMs) {
+      const canvas = $('pongCanvas');
+      const stage = $('pongStage');
+      if (!canvas || !stage) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = stage.clientWidth, h = stage.clientHeight;
+      if (w < 10 || h < 10) return;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.save();
+      ctx.scale(dpr, dpr);
+
+      const side = Math.min(w, h) - 16;
+      const ox = (w - side) / 2, oy = (h - side) / 2;
+      const sx = pong.shake > 0 ? (Math.random() - 0.5) * pong.shake * 10 : 0;
+      const sy = pong.shake > 0 ? (Math.random() - 0.5) * pong.shake * 10 : 0;
+
+      ctx.fillStyle = '#09090D';
+      ctx.fillRect(0, 0, w, h);
+      ctx.translate(ox + sx, oy + sy);
+
+      // Ambient court glow
+      const glow = ctx.createRadialGradient(side * 0.5, side * 0.5, side * 0.05, side * 0.5, side * 0.5, side * 0.65);
+      glow.addColorStop(0, pong.ball.hot > 0.6 ? 'rgba(250, 204, 21, 0.09)' : 'rgba(192, 132, 252, 0.08)');
+      glow.addColorStop(1, 'rgba(9, 9, 13, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, side, side);
+
+      // Court geometry: center ring & dashed crosshairs
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(side * 0.5, side * 0.5, side * 0.16, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([5, 7]);
+      ctx.beginPath();
+      ctx.moveTo(side * 0.08, side * 0.5); ctx.lineTo(side * 0.92, side * 0.5);
+      ctx.moveTo(side * 0.5, side * 0.08); ctx.lineTo(side * 0.5, side * 0.92);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Giant translucent Rally watermark in court center
+      if (pong.rally > 0) {
+        ctx.font = `700 ${Math.round(side * 0.18)}px "JetBrains Mono", monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = pong.rally >= 8 ? 'rgba(250, 204, 21, 0.14)' : 'rgba(255, 255, 255, 0.07)';
+        ctx.fillText(String(pong.rally).padStart(2, '0'), side * 0.5, side * 0.5);
+        ctx.textBaseline = 'alphabetic';
+      }
+
+      // 4 Walls: Active goal rail OR solid glowing barrier
+      const edgeMap = [null, null, null, null];
+      for (const pl of pong.players.values()) edgeMap[pl.edge] = pl;
+      const wallSegs = [
+        [0.05, 0.014, 0.95, 0.014],
+        [0.05, 0.986, 0.95, 0.986],
+        [0.014, 0.05, 0.014, 0.95],
+        [0.986, 0.05, 0.986, 0.95],
+      ];
+      for (let e = 0; e < 4; e++) {
+        const [x1, y1, x2, y2] = wallSegs[e];
+        const pl = edgeMap[e];
+        ctx.beginPath();
+        ctx.moveTo(x1 * side, y1 * side);
+        ctx.lineTo(x2 * side, y2 * side);
+        if (pl) {
+          ctx.setLineDash([6, 6]);
+          ctx.strokeStyle = `${PONG_COLORS[pl.colorIdx % PONG_COLORS.length]}55`;
+          ctx.lineWidth = 2;
+        } else {
+          const fl = pong.wallFlash[e];
+          ctx.setLineDash([]);
+          ctx.strokeStyle = fl > 0.05 ? `rgba(226, 232, 240, ${0.45 + fl * 0.55})` : 'rgba(148, 163, 184, 0.34)';
+          ctx.lineWidth = 3 + fl * 3;
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Shockwaves
+      for (const rg of pong.rings) {
+        ctx.beginPath();
+        ctx.arc(rg.x * side, rg.y * side, rg.r * side, 0, Math.PI * 2);
+        ctx.strokeStyle = rg.col;
+        ctx.globalAlpha = Math.max(0, rg.life * 0.78);
+        ctx.lineWidth = 2.6 * rg.life;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      // Active Paddles
+      for (const pl of pong.players.values()) {
+        const col = pl.smashGlow > 0 ? '#FACC15' : PONG_COLORS[pl.colorIdx % PONG_COLORS.length];
+        const isVert = pl.edge >= 2;
+        const thick = 0.017 * side;
+        const len = pl.halfLen * 2 * side;
+        const cx = (pl.edge === 2 ? PONG_INSET : (pl.edge === 3 ? 1 - PONG_INSET : pl.pos)) * side;
+        const cy = (pl.edge === 0 ? PONG_INSET : (pl.edge === 1 ? 1 - PONG_INSET : pl.pos)) * side;
+
+        ctx.save();
+        ctx.shadowColor = col;
+        ctx.shadowBlur = pl.smashGlow > 0 ? 22 : 12;
+        ctx.fillStyle = col;
+        const rx = isVert ? cx - thick / 2 : cx - len / 2;
+        const ry = isVert ? cy - len / 2 : cy - thick / 2;
+        const rw = isVert ? thick : len;
+        const rh = isVert ? len : thick;
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, rw, rh, thick / 2);
+        ctx.fill();
+
+        // Inner crisp white core
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.globalAlpha = pl.smashGlow > 0 ? 0.92 : 0.65;
+        ctx.beginPath();
+        ctx.roundRect(rx + (isVert ? thick * 0.28 : 6), ry + (isVert ? 6 : thick * 0.28), Math.max(2, rw - (isVert ? thick * 0.56 : 12)), Math.max(2, rh - (isVert ? 12 : thick * 0.56)), 3);
+        ctx.fill();
+        ctx.restore();
+
+        // Subtle name label next to paddle
+        ctx.font = '600 10.5px Inter, sans-serif';
+        ctx.fillStyle = 'rgba(244, 244, 246, 0.85)';
+        ctx.textAlign = 'center';
+        if (pl.edge === 0) ctx.fillText(pl.name, cx, cy + thick + 13);
+        else if (pl.edge === 1) ctx.fillText(pl.name, cx, cy - thick - 7);
+        else if (pl.edge === 2) { ctx.textAlign = 'left'; ctx.fillText(pl.name, cx + thick + 6, cy + 4); }
+        else { ctx.textAlign = 'right'; ctx.fillText(pl.name, cx - thick - 6, cy + 4); }
+      }
+
+      // Serve guide arrow OR Flying Neon Ball + Comet Trail
+      const b = pong.ball;
+      const bx = b.x * side, by = b.y * side, br = PONG_BALL_R * side;
+      const bCol = b.hot > 0.7 ? '#FACC15' : PONG_COLORS[b.colorIdx % PONG_COLORS.length];
+
+      if (b.serveTimer > 0 && pong.mode !== 'over') {
+        const pulse = 0.55 + Math.sin(nowMs * 0.015) * 0.35;
+        const ax = bx + Math.cos(b.serveAngle) * side * 0.11;
+        const ay = by + Math.sin(b.serveAngle) * side * 0.11;
+        ctx.strokeStyle = `rgba(255, 255, 255, ${pulse})`;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(ax, ay); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      if (b.trail.length > 1) {
+        for (let i = 1; i < b.trail.length; i++) {
+          const frac = i / b.trail.length;
+          const p0 = b.trail[i - 1], p1 = b.trail[i];
+          ctx.beginPath();
+          ctx.moveTo(p0.x * side, p0.y * side);
+          ctx.lineTo(p1.x * side, p1.y * side);
+          ctx.strokeStyle = bCol;
+          ctx.globalAlpha = frac * 0.72;
+          ctx.lineWidth = Math.max(2, br * 1.6 * frac);
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      const bHalo = ctx.createRadialGradient(bx, by, br * 0.2, bx, by, br * 3.0);
+      bHalo.addColorStop(0, `${bCol}CC`);
+      bHalo.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = bHalo;
+      ctx.beginPath(); ctx.arc(bx, by, br * 3.0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = bCol;
+      ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath(); ctx.arc(bx, by, br * 0.58, 0, Math.PI * 2); ctx.fill();
+
+      // Sparks & popups
+      for (const pt of pong.particles) {
+        ctx.fillStyle = pt.col;
+        ctx.globalAlpha = Math.max(0, pt.life);
+        ctx.beginPath(); ctx.arc(pt.x * side, pt.y * side, pt.sz * pt.life, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.font = '700 13px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      for (const pp of pong.popups) {
+        ctx.globalAlpha = Math.min(1, Math.max(0, pp.life));
+        ctx.fillStyle = pp.col;
+        ctx.fillText(pp.text, pp.x * side, pp.y * side);
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    function renderPongHud() {
+      const list = Array.from(pong.players.values()).sort((a, b) => b.score - a.score || a.edge - b.edge);
+      $('pongStatsPill').textContent = `${Math.round(pong.fpsSmooth)} FPS`;
+      $('pongPlayersTag').textContent = `${list.length} WALLS`;
+      $('pongRallyPill').textContent = `RALLY ${pong.rally} ${DOT} BEST ${pong.bestRally}`;
+      if (pong.mode === 'free') {
+        $('pongModePill').innerHTML = `<span class="dot" style="background:#C084FC"></span><span>FREE RALLY</span>`;
+      } else if (pong.mode === 'countdown') {
+        $('pongModePill').innerHTML = `<span class="dot" style="background:var(--warning)"></span><span>STARTING</span>`;
+      } else if (pong.mode === 'play') {
+        $('pongModePill').innerHTML = `<span class="dot" style="background:var(--accent)"></span><span>FIRST TO ${PONG_WIN_SCORE}</span>`;
+      } else {
+        $('pongModePill').innerHTML = `<span class="dot" style="background:var(--warning)"></span><span>FINISH</span>`;
+      }
+
+      const banner = $('pongBanner');
+      if (pong.mode === 'countdown') {
+        banner.hidden = false;
+        $('pongBannerBig').textContent = String(Math.max(1, Math.ceil(pong.countdown)));
+        $('pongBannerSub').textContent = 'DEFEND YOUR WALL';
+      } else if (pong.mode === 'over') {
+        banner.hidden = false;
+        $('pongBannerBig').textContent = pong.winner || 'MATCH OVER';
+        $('pongBannerSub').textContent = 'CHAMPION';
+      } else {
+        banner.hidden = true;
+      }
+
+      const mKey = pong.mode === 'play' || pong.mode === 'countdown' ? 'free' : 'start';
+      setBtnState(
+        $('pongMatchBtn'), mKey,
+        mKey === 'free' ? 'btn btn-danger' : 'btn btn-primary',
+        false,
+        mKey === 'free' ? `${icon('square', 15)}<span>End Match</span>` : `${icon('play', 15)}<span>First to ${PONG_WIN_SCORE}</span>`,
+      );
+
+      const pc = pong.players.get('pc');
+      const ready = !pc || pc.smashCd <= 0.02;
+      setBtnState(
+        $('pongSmashBtn'), ready ? 'ready' : 'cd',
+        ready ? 'btn' : 'btn',
+        !ready,
+        ready ? `${icon('zap', 15)}<span>Power Smash</span>` : `${icon('zap', 15)}<span>Recharging...</span>`,
+      );
+
+      const boardKey = list.map((p) => `${p.id}:${p.name}:${p.edge}:${p.score}:${p.colorIdx}`).join('|');
+      setHtmlKeyed($('pongLeaderboard'), boardKey, list.map((p, idx) => {
+        const col = PONG_COLORS[p.colorIdx % PONG_COLORS.length];
+        const edgeLbl = PONG_EDGE_NAMES[p.edge] || 'WALL';
+        const peer = (p.id === 'pc' || p.id === 'ai_bot') ? null : peerById(p.id);
+        const linkLbl = p.id === 'pc' ? 'HOST' : (p.id === 'ai_bot' ? 'BOT' : transportName(peer && peer.active_transport));
+        return `<div class="arena-player-row ${idx === 0 && p.score > 0 ? 'lead' : ''}">
+          <span class="arena-swatch" style="background:${col}; box-shadow:0 0 10px ${col}"></span>
+          <div style="flex:1; min-width:0">
+            <div class="target-name" style="font-size:13px">${esc(p.name)} <span class="tag">${edgeLbl}</span></div>
+            <div class="target-sub">${esc(linkLbl)}</div>
+          </div>
+          <div class="arena-score">${p.score}</div>
+        </div>`;
+      }).join(''));
+    }
+
+    function pongLoop(nowMs) {
+      if (!pong.running) return;
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - (pong.lastFrameMs || nowMs)) / 1000));
+      pong.lastFrameMs = nowMs;
+      pong.fpsSmooth = pong.fpsSmooth * 0.9 + (1 / dt) * 0.1;
+
+      stepNeonPong(dt);
+      drawNeonPong(nowMs);
+
+      if (nowMs - pong.lastBroadcastMs >= 20) {
+        pong.lastBroadcastMs = nowMs;
+        broadcastPongState();
+      }
+      if (nowMs - pong.lastHudMs >= 80) {
+        pong.lastHudMs = nowMs;
+        renderPongHud();
+      }
+      pong.rafId = requestAnimationFrame(pongLoop);
+    }
+
+    function startNeonPong() {
+      if (pong.running) return;
+      pong.running = true;
+      pong.lastFrameMs = performance.now();
+      pong.lastBroadcastMs = 0;
+      pong.lastHudMs = 0;
+      pongSyncPlayers();
+      pongResetBall(-1);
+      renderPongHud();
+      broadcastPongState();
+      pong.rafId = requestAnimationFrame(pongLoop);
+    }
+
+    function stopNeonPong() {
+      pong.running = false;
+      if (pong.rafId) { cancelAnimationFrame(pong.rafId); pong.rafId = 0; }
+      pong.keys.clear();
+      pong.mousePos.active = false;
+    }
+
     // ---------- 3. Bench (Mutually Exclusive + Live Receiver + Auto-Restore) ----------
     function postBenchSync(kind, st, dst) {
       wsSend({ action: 'send', dst, ch: 'bench_sync', payload_encoding: 'utf8', payload: JSON.stringify({ kind, state: st, from: 'PC Hub' }) });
@@ -3714,7 +4507,7 @@
                 if (sc.tab && ['hub', 'apps', 'bench', 'api', 'logs'].includes(sc.tab)) {
                   setTab(sc.tab, false);
                 }
-                if (sc.scene === 'file_drop' || sc.scene === 'video_stream' || sc.scene === 'ember_arena') {
+                if (sc.scene === 'file_drop' || sc.scene === 'video_stream' || sc.scene === 'ember_arena' || sc.scene === 'neon_pong') {
                   openAppScene(sc.scene, false);
                 } else if (sc.scene === 'home') {
                   stopVideoStreamSession();
@@ -3729,6 +4522,13 @@
               break;
             }
             if (msg.ch === 'game_state') {
+              break;
+            }
+            if (msg.ch === 'pong_in' && msg.src !== 'pc') {
+              handlePongInput(msg.src, msg.payload);
+              break;
+            }
+            if (msg.ch === 'pong_state') {
               break;
             }
             if (msg.ch === 'bench_sync' && msg.src !== 'pc') {
@@ -3922,6 +4722,44 @@
       $('vsBackBtn').addEventListener('click', () => openAppScene('home', true));
       $('openEmberArenaBtn').addEventListener('click', () => openAppScene('ember_arena', true));
       $('arenaBackBtn').addEventListener('click', () => openAppScene('home', true));
+      $('openNeonPongBtn').addEventListener('click', () => openAppScene('neon_pong', true));
+      $('pongBackBtn').addEventListener('click', () => openAppScene('home', true));
+      $('pongSoundBtn').addEventListener('click', () => {
+        pong.soundOn = !pong.soundOn;
+        $('pongSoundBtn').textContent = pong.soundOn ? 'SFX On' : 'SFX Off';
+      });
+      $('pongMatchBtn').addEventListener('click', () => {
+        if (pong.mode === 'play' || pong.mode === 'countdown') pongSetFreePlay();
+        else pongStartMatch();
+      });
+      $('pongSmashBtn').addEventListener('click', () => pongTriggerSmash(pong.players.get('pc')));
+      const updatePongMouse = (e) => {
+        const st = $('pongStage');
+        const r = st.getBoundingClientRect();
+        const side = Math.min(r.width, r.height) - 16;
+        const ox = r.left + (r.width - side) / 2;
+        pong.mousePos.active = true;
+        pong.mousePos.x = Math.max(0.05, Math.min(0.95, (e.clientX - ox) / side));
+      };
+      $('pongStage').addEventListener('pointermove', (e) => { if (pong.running) updatePongMouse(e); });
+      $('pongStage').addEventListener('pointerdown', (e) => {
+        if (!pong.running) return;
+        updatePongMouse(e);
+        pongTriggerSmash(pong.players.get('pc'));
+      });
+      window.addEventListener('keydown', (e) => {
+        if (!pong.running) return;
+        const tag = (document.activeElement && document.activeElement.tagName) || '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (['KeyA', 'KeyD', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+          e.preventDefault();
+          pong.keys.add(e.code);
+        } else if (e.code === 'Space') {
+          e.preventDefault();
+          if (!e.repeat) pongTriggerSmash(pong.players.get('pc'));
+        }
+      });
+      window.addEventListener('keyup', (e) => { pong.keys.delete(e.code); });
       $('arenaSoundBtn').addEventListener('click', () => {
         arena.soundOn = !arena.soundOn;
         $('arenaSoundBtn').textContent = arena.soundOn ? 'SFX On' : 'SFX Off';

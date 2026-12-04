@@ -151,6 +151,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     val fileDropProgress by app.fileDropProgress.collectAsState()
     val videoStreamState by app.videoStreamState.collectAsState()
     val arenaState by app.arenaState.collectAsState()
+    val pongState by app.pongState.collectAsState()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var activeScene by rememberSaveable { mutableStateOf(MiniAppScene.HOME) }
@@ -375,6 +376,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         fileDropProgress = fileDropProgress,
                         videoStreamState = videoStreamState,
                         arenaState = arenaState,
+                        pongState = pongState,
                         onOpenScene = { next ->
                             if (next == MiniAppScene.HOME || activeScene == MiniAppScene.VIDEO_STREAM || next == MiniAppScene.VIDEO_STREAM) {
                                 app.clearVideoStream()
