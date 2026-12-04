@@ -1761,6 +1761,37 @@
         <line x1="0" y1="108" x2="760" y2="108" stroke="var(--border)" stroke-width="1"/>`;
     }
 
+    function setHtmlKeyed(el, key, html) {
+      if (el.dataset.rk === key) return;
+      el.dataset.rk = key;
+      el.innerHTML = html;
+    }
+
+    function setBtnState(el, key, cls, disabled, html) {
+      if (el.className !== cls) el.className = cls;
+      if (el.disabled !== disabled) el.disabled = disabled;
+      if (el.dataset.rk !== key) {
+        el.dataset.rk = key;
+        el.innerHTML = html;
+      }
+    }
+
+    function renderEvLiveStats() {
+      const b = state.bench;
+      $('evSentCount').textContent = String(b.evSent);
+      $('evRxCount').textContent = String(b.evRx);
+      $('evRxRate').textContent = `${b.evRxHz.toFixed(0)} /s`;
+      if (!b.evFeed.length) {
+        setHtmlKeyed($('evFeed'), 'empty', `<div class="card-desc" style="text-align:center; padding:18px 8px">Start streaming on the left, or start Live Events on any phone to watch live events here.</div>`);
+      } else {
+        $('evFeed').dataset.rk = '';
+        $('evFeed').innerHTML = b.evFeed.slice(0, 18).map((ev) => {
+          const cls = ev.dir === 'in' ? 'ok' : 'info';
+          return `<div class="feed-row"><span class="tag ${cls}">${ev.dir === 'in' ? 'IN' : 'OUT'}</span><div class="feed-body"><div class="feed-text">${esc(ev.summary)}</div><div class="feed-meta">${esc(ev.peer)} ${DOT} ${ev.time}</div></div></div>`;
+        }).join('');
+      }
+    }
+
     function renderBenchUi() {
       const b = state.bench;
       if (!b.target || !peerById(b.target)) b.target = state.peers[0] ? state.peers[0].peer_id : '';
@@ -1782,9 +1813,10 @@
         $('benchRxPackets').textContent = String(b.inbound.packets);
         renderSparkline('benchRxSparkSvg', b.inbound.samples);
       } else {
-        $('benchTargetChips').innerHTML = state.peers.length
+        const btKey = state.peers.map((p) => `${p.peer_id}:${peerName(p)}`).join('|') + '#' + b.target;
+        setHtmlKeyed($('benchTargetChips'), btKey, state.peers.length
           ? state.peers.map((p) => `<button class="chip ${b.target === p.peer_id ? 'on' : ''}" data-bt="${esc(p.peer_id)}">${esc(peerName(p))}</button>`).join('')
-          : `<span class="card-desc">No phones connected</span>`;
+          : `<span class="card-desc">No phones connected</span>`);
         document.querySelectorAll('#benchSizeSeg button').forEach((btn) => btn.classList.toggle('on', Number(btn.dataset.kb) === b.kb));
         document.querySelectorAll('#benchRunSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.run === b.runMode));
         document.querySelectorAll('#benchDirSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.dir === b.dir));
@@ -1801,13 +1833,10 @@
         const actBtn = $('benchActionBtn');
         const szLbl = b.kb >= 1024 ? `${b.kb / 1024} MB` : `${b.kb} KB`;
         if (b.running) {
-          actBtn.className = 'btn btn-danger';
-          actBtn.disabled = false;
-          actBtn.innerHTML = `${icon('square', 15)}<span>Stop Continuous Test</span>`;
+          setBtnState(actBtn, 'stop', 'btn btn-danger', false, `${icon('square', 15)}<span>Stop Continuous Test</span>`);
         } else {
-          actBtn.className = 'btn btn-primary';
-          actBtn.disabled = !b.target;
-          actBtn.innerHTML = `${icon('zap', 15)}<span>${b.runMode === 'continuous' ? `Start Continuous Test (${szLbl})` : `Run ${szLbl} Once`}</span>`;
+          const lbl = b.runMode === 'continuous' ? `Start Continuous Test (${szLbl})` : `Run ${szLbl} Once`;
+          setBtnState(actBtn, `start:${lbl}`, 'btn btn-primary', !b.target, `${icon('zap', 15)}<span>${lbl}</span>`);
         }
         renderSparkline('benchSparkSvg', b.samples);
       }
@@ -1817,6 +1846,7 @@
       $('evSenderControls').hidden = showRxEvents;
       if (showRxEvents) {
         $('evCardTitle').textContent = `Receiving live events from ${b.evRxFrom}`;
+        $('evCardDesc').dataset.rk = '';
         $('evCardDesc').textContent = 'Restores automatically when sender stops.';
         $('evSenderRole').textContent = 'Sender';
         $('evSenderName').textContent = b.evRxFrom || 'Phone';
@@ -1828,41 +1858,27 @@
       } else {
         const evDstName = b.evTarget === '*' ? `All (${state.peers.length} phones)` : peerShort(b.evTarget);
         $('evCardTitle').textContent = 'Live events';
-        $('evCardDesc').innerHTML = 'Visual sender-to-receiver event stream on channel <code>live_events</code>. Mutually exclusive with Throughput.';
+        setHtmlKeyed($('evCardDesc'), 'sender', 'Visual sender-to-receiver event stream on channel <code>live_events</code>. Mutually exclusive with Throughput.');
         $('evSenderRole').textContent = 'Sender (This PC)';
         $('evSenderName').textContent = 'PC Hub';
         $('evReceiverRole').textContent = 'Receiver';
         $('evFlowReceiver').textContent = evDstName;
         $('evFlowRateTag').textContent = `${b.evRate} msg/s`;
         $('evRateLabel').textContent = `${b.evRate} msg/s`;
-        $('evRateRange').value = String(b.evRate);
+        if (document.activeElement !== $('evRateRange')) $('evRateRange').value = String(b.evRate);
         $('evStatusTag').className = b.evRunning ? 'tag ok' : 'tag';
         $('evStatusTag').textContent = b.evRunning ? 'LIVE' : 'IDLE';
-        $('evTargetChips').innerHTML = `<button class="chip ${b.evTarget === '*' ? 'on' : ''}" data-evt="*">All (${state.peers.length})</button>` +
-          state.peers.map((p) => `<button class="chip ${b.evTarget === p.peer_id ? 'on' : ''}" data-evt="${esc(p.peer_id)}">${esc(peerName(p))}</button>`).join('');
+        const etKey = state.peers.map((p) => `${p.peer_id}:${peerName(p)}`).join('|') + '#' + b.evTarget;
+        setHtmlKeyed($('evTargetChips'), etKey, `<button class="chip ${b.evTarget === '*' ? 'on' : ''}" data-evt="*">All (${state.peers.length})</button>` +
+          state.peers.map((p) => `<button class="chip ${b.evTarget === p.peer_id ? 'on' : ''}" data-evt="${esc(p.peer_id)}">${esc(peerName(p))}</button>`).join(''));
         const evBtn = $('evActionBtn');
         if (b.evRunning) {
-          evBtn.className = 'btn btn-danger';
-          evBtn.disabled = false;
-          evBtn.innerHTML = `${icon('square', 15)}<span>Stop Live Event Stream</span>`;
+          setBtnState(evBtn, 'stop', 'btn btn-danger', false, `${icon('square', 15)}<span>Stop Live Event Stream</span>`);
         } else {
-          evBtn.className = 'btn btn-primary';
-          evBtn.disabled = state.peers.length === 0;
-          evBtn.innerHTML = `${icon('play', 15)}<span>Start Stream -> ${esc(evDstName)}</span>`;
+          setBtnState(evBtn, `start:${evDstName}`, 'btn btn-primary', state.peers.length === 0, `${icon('play', 15)}<span>Start Stream -> ${esc(evDstName)}</span>`);
         }
       }
-      $('evSentCount').textContent = String(b.evSent);
-      $('evRxCount').textContent = String(b.evRx);
-      $('evRxRate').textContent = `${b.evRxHz.toFixed(0)} /s`;
-
-      if (!b.evFeed.length) {
-        $('evFeed').innerHTML = `<div class="card-desc" style="text-align:center; padding:18px 8px">Start streaming on the left, or start Live Events on any phone to watch live events here.</div>`;
-      } else {
-        $('evFeed').innerHTML = b.evFeed.slice(0, 18).map((ev) => {
-          const cls = ev.dir === 'in' ? 'ok' : 'info';
-          return `<div class="feed-row"><span class="tag ${cls}">${ev.dir === 'in' ? 'IN' : 'OUT'}</span><div class="feed-body"><div class="feed-text">${esc(ev.summary)}</div><div class="feed-meta">${esc(ev.peer)} ${DOT} ${ev.time}</div></div></div>`;
-        }).join('');
-      }
+      renderEvLiveStats();
     }
 
     function stopThroughputBench() {
@@ -1943,6 +1959,30 @@
       if (wasRunning) postBenchSync('events', 'stop', dst);
     }
 
+    function sendOneLiveEvent() {
+      const b = state.bench;
+      if (!b.evRunning || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+      b.evSeq += 1;
+      const ts = clock();
+      const load = (0.25 + ((b.evSeq * 17) % 60) / 100).toFixed(2);
+      const dst = b.evTarget;
+      const dstLbl = dst === '*' ? `All (${state.peers.length})` : peerShort(dst);
+      wsSend({ action: 'send', dst, ch: 'live_events', payload_encoding: 'utf8', payload: JSON.stringify({ seq: b.evSeq, from: 'PC Hub', to: dstLbl, ts, load }) });
+      b.evSent += 1;
+      b.evFeed.unshift({ dir: 'out', peer: `-> ${dstLbl}`, summary: `seq=${b.evSeq}  ts=${ts}  load=${load}`, time: ts });
+      if (b.evFeed.length > 30) b.evFeed.length = 30;
+      if (b.evSeq % 4 === 1) addTopoPulse(dst, false);
+      if (state.tab === 'bench' && state.bench.mode === 'events') renderEvLiveStats();
+    }
+
+    function rescheduleLiveEvents() {
+      const b = state.bench;
+      if (b.evTimer) { clearInterval(b.evTimer); b.evTimer = null; }
+      if (!b.evRunning) return;
+      const periodMs = Math.max(16, Math.round(1000 / b.evRate));
+      b.evTimer = setInterval(sendOneLiveEvent, periodMs);
+    }
+
     function startLiveEvents() {
       const b = state.bench;
       if (b.evRunning) { stopLiveEvents(); renderBenchUi(); return; }
@@ -1950,23 +1990,8 @@
       stopThroughputBench();
       b.evRunning = true;
       postBenchSync('events', 'start', b.evTarget);
-      const periodMs = Math.max(16, Math.round(1000 / b.evRate));
-      const tick = () => {
-        if (!b.evRunning || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-        b.evSeq += 1;
-        const ts = clock();
-        const load = (0.25 + ((b.evSeq * 17) % 60) / 100).toFixed(2);
-        const dst = b.evTarget;
-        const dstLbl = dst === '*' ? `All (${state.peers.length})` : peerShort(dst);
-        wsSend({ action: 'send', dst, ch: 'live_events', payload_encoding: 'utf8', payload: JSON.stringify({ seq: b.evSeq, from: 'PC Hub', to: dstLbl, ts, load }) });
-        b.evSent += 1;
-        b.evFeed.unshift({ dir: 'out', peer: `-> ${dstLbl}`, summary: `seq=${b.evSeq}  ts=${ts}  load=${load}`, time: ts });
-        if (b.evFeed.length > 30) b.evFeed.length = 30;
-        if (b.evSeq % 4 === 1) addTopoPulse(dst, false);
-        if (state.tab === 'bench' && state.bench.mode === 'events') renderBenchUi();
-      };
-      b.evTimer = setInterval(tick, periodMs);
-      tick();
+      rescheduleLiveEvents();
+      sendOneLiveEvent();
       renderBenchUi();
     }
 
@@ -2557,8 +2582,8 @@
       $('evTargetChips').addEventListener('click', (e) => { const b = e.target.closest('[data-evt]'); if (b) { state.bench.evTarget = b.dataset.evt; renderBenchUi(); } });
       $('evRateRange').addEventListener('input', (e) => {
         state.bench.evRate = Number(e.target.value);
-        if (state.bench.evRunning) { stopLiveEvents(); startLiveEvents(); }
-        else renderBenchUi();
+        if (state.bench.evRunning) rescheduleLiveEvents();
+        renderBenchUi();
       });
       $('evActionBtn').addEventListener('click', startLiveEvents);
       $('evClearBtn').addEventListener('click', () => { state.bench.evSent = 0; state.bench.evRx = 0; state.bench.evRxHz = 0; state.bench.evFeed = []; renderBenchUi(); });
