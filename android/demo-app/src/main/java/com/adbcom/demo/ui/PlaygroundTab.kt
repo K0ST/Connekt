@@ -164,11 +164,16 @@ fun PlaygroundTab(
         }
     }
 
-    val snippet = remember(method, codeLangIdx, snippetTargets, ch, payload, subFilter, toggleHandlerEnabled) {
+    val peerNames = remember(otherPeers) {
+        otherPeers.associate { it.peerId to it.appName.ifBlank { it.packageName } }
+    }
+
+    val snippet = remember(method, codeLangIdx, snippetTargets, peerNames, ch, payload, subFilter, toggleHandlerEnabled) {
         buildAndroidSnippet(
             method = method,
             java = codeLangIdx == 1,
             targets = snippetTargets,
+            peerNames = peerNames,
             channel = ch,
             payload = payload,
             subFilter = subFilter,
@@ -368,11 +373,13 @@ fun PlaygroundTab(
                         .clip(RoundedCornerShape(10.dp))
                         .background(c.surface2)
                         .border(1.dp, c.borderSubtle, RoundedCornerShape(10.dp))
+                        .horizontalScroll(rememberScrollState())
                         .padding(12.dp),
                 ) {
                     Text(
                         text = highlightMobileCode(snippet, c),
                         style = AdbComType.monoSm.copy(lineHeight = AdbComType.mono.lineHeight),
+                        softWrap = false,
                     )
                 }
             }
@@ -672,41 +679,74 @@ private fun targetExpr(target: String): String = when (target) {
     else -> "\"${escapeQuotes(target)}\""
 }
 
-private fun targetsExpr(targets: List<String>, java: Boolean): String {
+private fun targetComment(target: String, peerNames: Map<String, String>): String {
+    if (target == Target.PC || target == Target.ALL) return ""
+    val raw = peerNames[target]?.trim().orEmpty()
+    val short = raw.removePrefix("AdbCom ").removePrefix("Adbcom ").ifBlank { raw }
+    return if (short.isNotEmpty()) " // $short" else ""
+}
+
+private fun buildTargetBinding(
+    targets: List<String>,
+    peerNames: Map<String, String>,
+    java: Boolean,
+): Pair<String, String> {
     if (targets.size <= 1) {
-        return targetExpr(targets.firstOrNull() ?: Target.PC)
+        val single = targets.firstOrNull() ?: Target.PC
+        if (single == Target.PC || single == Target.ALL) {
+            return "" to targetExpr(single)
+        }
+        val comment = targetComment(single, peerNames)
+        val decl = if (java) {
+            "String peerId = ${targetExpr(single)};$comment\n\n"
+        } else {
+            "val peerId = ${targetExpr(single)}$comment\n\n"
+        }
+        return decl to "peerId"
     }
-    val joined = targets.joinToString(", ") { targetExpr(it) }
-    return if (java) "Arrays.asList($joined)" else "listOf($joined)"
+
+    val decl = if (java) {
+        val items = targets.mapIndexed { idx, id ->
+            val comma = if (idx < targets.lastIndex) "," else ""
+            "  ${targetExpr(id)}$comma${targetComment(id, peerNames)}"
+        }.joinToString("\n")
+        "List<String> targets = Arrays.asList(\n$items\n);\n\n"
+    } else {
+        val items = targets.joinToString("\n") { id ->
+            "  ${targetExpr(id)},${targetComment(id, peerNames)}"
+        }
+        "val targets = listOf(\n$items\n)\n\n"
+    }
+    return decl to "targets"
 }
 
 private fun buildAndroidSnippet(
     method: SdkMethod,
     java: Boolean,
     targets: List<String>,
+    peerNames: Map<String, String>,
     channel: String,
     payload: String,
     subFilter: String,
 ): String {
     val ch = escapeQuotes(channel)
     val text = escapeQuotes(payload.take(48))
-    val dst = targetsExpr(targets, java)
+    val (decl, dst) = buildTargetBinding(targets, peerNames, java)
     val subCh = escapeQuotes(subFilter.ifEmpty { "network" })
 
     if (java) {
         return when (method) {
             SdkMethod.REQUEST, SdkMethod.REQUEST_ASYNC ->
-                "Adbcom.channel(\"$ch\").requestAsync(\n" +
+                "${decl}Adbcom.channel(\"$ch\").requestAsync(\n" +
                     "    \"$text\", $dst, 5000L,\n" +
                     "    reply -> Log.d(\"AdbCom\", reply.getText()),\n" +
                     "    err -> Log.e(\"AdbCom\", err.getMessage())\n" +
                     ");"
             SdkMethod.SEND ->
                 "// Suspending API is Kotlin-first; use post() from Java:\n" +
-                    "boolean ok = Adbcom.channel(\"$ch\").post(\"$text\", $dst);"
+                    "${decl}boolean ok = Adbcom.channel(\"$ch\")\n  .post(\"$text\", $dst);"
             SdkMethod.POST ->
-                "boolean queued = Adbcom.channel(\"$ch\")\n" +
-                    "    .post(\"$text\", $dst);"
+                "${decl}boolean queued = Adbcom.channel(\"$ch\")\n  .post(\"$text\", $dst);"
             SdkMethod.ON_REQUEST ->
                 "Subscription sub = Adbcom.channel(\"toggle_test\")\n" +
                     "    .onRequest((req, cont) -> Payload.of(\"ok:\" + req.getText()));\n" +
@@ -726,26 +766,17 @@ private fun buildAndroidSnippet(
 
     return when (method) {
         SdkMethod.REQUEST ->
-            "val reply = Adbcom.channel(\"$ch\").request(\n" +
-                "    text = \"$text\",\n" +
-                "    to = $dst,\n" +
-                "    timeoutMs = 5_000L,\n" +
-                ")\n" +
-                "println(reply.text)"
+            "${decl}val reply = Adbcom.channel(\"$ch\")\n  .request(\"$text\", to = $dst)\nprintln(reply.text)"
         SdkMethod.REQUEST_ASYNC ->
-            "Adbcom.channel(\"$ch\").requestAsync(\n" +
-                "    text = \"$text\", to = $dst,\n" +
-                "    onSuccess = { reply -> println(reply.text) },\n" +
-                "    onError = { err -> println(err.message) },\n" +
+            "${decl}Adbcom.channel(\"$ch\").requestAsync(\n" +
+                "  text = \"$text\", to = $dst,\n" +
+                "  onSuccess = { reply -> println(reply.text) },\n" +
+                "  onError = { err -> println(err.message) },\n" +
                 ")"
         SdkMethod.SEND ->
-            "Adbcom.channel(\"$ch\").send(\n" +
-                "    text = \"$text\",\n" +
-                "    to = $dst,\n" +
-                ")"
+            "${decl}Adbcom.channel(\"$ch\")\n  .send(\"$text\", to = $dst)"
         SdkMethod.POST ->
-            "val queued: Boolean = Adbcom.channel(\"$ch\")\n" +
-                "    .post(text = \"$text\", to = $dst)"
+            "${decl}val queued = Adbcom.channel(\"$ch\")\n  .post(\"$text\", to = $dst)"
         SdkMethod.ON_REQUEST ->
             "val sub = Adbcom.channel(\"toggle_test\").onRequest { req ->\n" +
                 "    Payload.of(\"ok:\${req.text}\")\n" +

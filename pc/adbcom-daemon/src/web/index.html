@@ -466,7 +466,7 @@
     .method-seg button.on { background: var(--accent-subtle); color: var(--accent-text); }
     .method-note { font-size: 12px; color: var(--text-3); }
     .studio-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-    .code-sdk { min-height: 156px; max-height: 240px; font-size: 12px; line-height: 19px; }
+    .code-sdk { min-height: 156px; max-height: 240px; font-size: 12px; line-height: 19px; white-space: pre; overflow-x: auto; word-break: normal; }
     .code-res { min-height: 150px; max-height: 240px; }
     .c-kw { color: var(--accent-text); font-weight: 500; }
     .c-str { color: var(--success); }
@@ -1583,6 +1583,11 @@
         });
     }
 
+    function peerLabelComment(id, prefix) {
+      const p = peerById(id);
+      return p ? ` ${prefix} ${peerName(p)}` : '';
+    }
+
     function buildSdkSnippet() {
       const m = state.studio.method;
       const lang = state.studio.lang;
@@ -1591,15 +1596,22 @@
       const payloadEsc = JSON.stringify(rawPayload);
       const timeout = Number($('timeout').value) || 5000;
       const isBroadcast = state.target === '*';
-      const peerLit = isBroadcast ? 'Target.ALL' : JSON.stringify(state.target);
-      const peerRust = isBroadcast ? 'PEER_BROADCAST' : JSON.stringify(state.target);
       const dstRaw = isBroadcast ? '*' : state.target;
       const subCh = state.studio.subCh || 'network';
 
       if (m === 'request') {
-        if (lang === 'ts') return `const res = await client\n  .channel(${JSON.stringify(ch)})\n  .request(${JSON.stringify(dstRaw)}, ${payloadEsc}, ${timeout});\nconsole.log(res.text);`;
-        if (lang === 'py') return `resp = client.channel(${JSON.stringify(ch)}).request(\n    ${JSON.stringify(dstRaw)}, ${payloadEsc}, timeout_s=${(timeout / 1000).toFixed(1)}\n)\nprint(resp.text)`;
-        if (lang === 'rust') return `let resp = hub.channel(${JSON.stringify(ch)})\n    .request(${JSON.stringify(dstRaw)}, ${payloadEsc}, Duration::from_millis(${timeout}))\n    .await?;\nprintln!("{}", String::from_utf8_lossy(&resp));`;
+        if (lang === 'ts') {
+          if (isBroadcast) return `const res = await client.channel(${JSON.stringify(ch)})\n  .request(Target.ALL, ${payloadEsc}, ${timeout});\nconsole.log(res.text);`;
+          return `const peerId = ${JSON.stringify(dstRaw)};${peerLabelComment(dstRaw, '//')}\n\nconst res = await client.channel(${JSON.stringify(ch)})\n  .request(peerId, ${payloadEsc}, ${timeout});\nconsole.log(res.text);`;
+        }
+        if (lang === 'py') {
+          if (isBroadcast) return `resp = client.channel(${JSON.stringify(ch)}).request(\n    Target.ALL, ${payloadEsc}, timeout_s=${(timeout / 1000).toFixed(1)}\n)\nprint(resp.text)`;
+          return `peer_id = ${JSON.stringify(dstRaw)}${peerLabelComment(dstRaw, ' #')}\n\nresp = client.channel(${JSON.stringify(ch)}).request(\n    peer_id, ${payloadEsc}, timeout_s=${(timeout / 1000).toFixed(1)}\n)\nprint(resp.text)`;
+        }
+        if (lang === 'rust') {
+          if (isBroadcast) return `let resp = hub.channel(${JSON.stringify(ch)})\n    .request(PEER_BROADCAST, ${payloadEsc}, Duration::from_millis(${timeout}))\n    .await?;\nprintln!("{}", String::from_utf8_lossy(&resp));`;
+          return `let peer_id = ${JSON.stringify(dstRaw)};${peerLabelComment(dstRaw, '//')}\n\nlet resp = hub.channel(${JSON.stringify(ch)})\n    .request(peer_id, ${payloadEsc}, Duration::from_millis(${timeout}))\n    .await?;\nprintln!("{}", String::from_utf8_lossy(&resp));`;
+        }
         return `curl -s -X POST http://127.0.0.1:9527/api/v1/request \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ dst: dstRaw, ch, payload: rawPayload, timeout_ms: timeout })}'`;
       }
       if (m === 'send') {
@@ -1607,11 +1619,30 @@
         const sendAll = picked.includes('*') || picked.length === 0;
         const sendMulti = !sendAll && picked.length > 1;
         const sendDstWire = sendAll ? '*' : (sendMulti ? picked : picked[0]);
-        const sendLit = sendAll ? 'Target.ALL' : JSON.stringify(sendDstWire);
-        const sendRust = sendAll ? 'PEER_BROADCAST' : (sendMulti ? `[${picked.map((x) => JSON.stringify(x)).join(', ')}]` : JSON.stringify(picked[0]));
-        if (lang === 'ts') return `await client\n  .channel(${JSON.stringify(ch)})\n  .send(${sendLit}, ${payloadEsc});`;
-        if (lang === 'py') return `client.channel(${JSON.stringify(ch)}).send(${sendLit}, ${payloadEsc})`;
-        if (lang === 'rust') return `hub.channel(${JSON.stringify(ch)})\n    .send(${sendRust}, ${payloadEsc})\n    .await?;`;
+        if (lang === 'ts') {
+          if (sendAll) return `await client.channel(${JSON.stringify(ch)})\n  .send(Target.ALL, ${payloadEsc});`;
+          if (sendMulti) {
+            const lines = picked.map((id) => `  ${JSON.stringify(id)},${peerLabelComment(id, '//')}`).join('\n');
+            return `const targets = [\n${lines}\n];\n\nawait client.channel(${JSON.stringify(ch)})\n  .send(targets, ${payloadEsc});`;
+          }
+          return `const peerId = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nawait client.channel(${JSON.stringify(ch)})\n  .send(peerId, ${payloadEsc});`;
+        }
+        if (lang === 'py') {
+          if (sendAll) return `client.channel(${JSON.stringify(ch)}).send(Target.ALL, ${payloadEsc})`;
+          if (sendMulti) {
+            const lines = picked.map((id) => `    ${JSON.stringify(id)},${peerLabelComment(id, ' #')}`).join('\n');
+            return `targets = [\n${lines}\n]\n\nclient.channel(${JSON.stringify(ch)}).send(targets, ${payloadEsc})`;
+          }
+          return `peer_id = ${JSON.stringify(picked[0])}${peerLabelComment(picked[0], ' #')}\n\nclient.channel(${JSON.stringify(ch)}).send(peer_id, ${payloadEsc})`;
+        }
+        if (lang === 'rust') {
+          if (sendAll) return `hub.channel(${JSON.stringify(ch)})\n    .send(PEER_BROADCAST, ${payloadEsc})\n    .await?;`;
+          if (sendMulti) {
+            const lines = picked.map((id) => `    ${JSON.stringify(id)},${peerLabelComment(id, '//')}`).join('\n');
+            return `let targets = [\n${lines}\n];\n\nhub.channel(${JSON.stringify(ch)})\n    .send(targets, ${payloadEsc})\n    .await?;`;
+          }
+          return `let peer_id = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nhub.channel(${JSON.stringify(ch)})\n    .send(peer_id, ${payloadEsc})\n    .await?;`;
+        }
         return `curl -s -X POST http://127.0.0.1:9527/api/v1/send \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ dst: sendDstWire, ch, payload: rawPayload })}'`;
       }
       if (m === 'onMessage') {
