@@ -117,12 +117,21 @@ data class Frame(
             jsonHeader: String,
             payload: ByteArray = ByteArray(0),
             reqId: Int = 0,
+            streamId: Int = 0,
             flags: Int = 0,
         ): Frame = Frame(
             type = type,
             flags = flags,
             reqId = reqId,
+            streamId = streamId,
             header = jsonHeader.toByteArray(Charsets.UTF_8),
+            payload = payload,
+        )
+
+        /** Builds a zero-JSON-header `STREAM_CHUNK` frame (19-byte fixed header + raw payload). */
+        fun streamChunk(streamId: Int, payload: ByteArray): Frame = Frame(
+            type = FrameType.STREAM_CHUNK,
+            streamId = streamId,
             payload = payload,
         )
 

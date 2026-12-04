@@ -2,7 +2,11 @@ package com.adbcom.sdk.internal
 
 import com.adbcom.sdk.AdbcomConfig
 import com.adbcom.sdk.AdbcomException
+import com.adbcom.sdk.DEFAULT_STREAM_CHUNK_SIZE
 import com.adbcom.sdk.ErrorCode
+import com.adbcom.sdk.InboundStream
+import com.adbcom.sdk.InboundStreamItem
+import com.adbcom.sdk.OutboundStream
 import com.adbcom.sdk.Payload
 import com.adbcom.sdk.Subscription
 import com.adbcom.sdk.protocol.ConnectionState
@@ -57,10 +61,17 @@ internal class SessionManager(
     private val activeConnections = ConcurrentHashMap<TransportKind, FrameConnection>()
     private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<Payload>>()
     private val nextReqId = AtomicInteger(1)
+    private val nextStreamId = AtomicInteger(1)
 
     private val messageListeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(IncomingMessage) -> Unit>>()
     private val globalMessageListeners = CopyOnWriteArrayList<(IncomingMessage) -> Unit>()
     private val requestHandlers = ConcurrentHashMap<String, suspend (IncomingRequest) -> Payload>()
+    private val streamHandlers = ConcurrentHashMap<String, suspend (InboundStream) -> Unit>()
+    private val outboundStreams = ConcurrentHashMap<Int, OutboundStream>()
+    private val inboundStreams = ConcurrentHashMap<Int, InboundStream>()
+
+    internal val activeStreamCount: Int
+        get() = outboundStreams.size + inboundStreams.size
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -142,6 +153,7 @@ internal class SessionManager(
         pending.forEach {
             it.completeExceptionally(AdbcomException(ErrorCode.PEER_OFFLINE, "SDK stopped"))
         }
+        failAllStreams("SDK stopped")
 
         _peers.value = emptyList()
         _connectionState.value = ConnectionState.Disconnected
@@ -175,6 +187,140 @@ internal class SessionManager(
 
     fun removeRequestHandler(channel: String): Boolean {
         return requestHandlers.remove(channel) != null
+    }
+
+    fun onStream(channel: String, handler: suspend (InboundStream) -> Unit): Subscription {
+        streamHandlers[channel] = handler
+        return Subscription { streamHandlers.remove(channel, handler) }
+    }
+
+    suspend fun openStream(
+        dst: String,
+        channel: String,
+        meta: Map<String, String> = emptyMap(),
+    ): OutboundStream {
+        if (dst.isBlank()) {
+            throw AdbcomException(ErrorCode.INVALID_REQUEST, "Stream destination is blank")
+        }
+        val header = RouteHeader(src = identity.peerId, dst = dst, ch = channel, meta = meta)
+        return openStreamWithRoute(header)
+    }
+
+    suspend fun openStream(
+        dsts: Collection<String>,
+        channel: String,
+        meta: Map<String, String> = emptyMap(),
+    ): OutboundStream {
+        val base = buildMulticastRoute(dsts, channel)
+            ?: throw AdbcomException(ErrorCode.INVALID_REQUEST, "Stream destination list is empty")
+        return openStreamWithRoute(base.copy(meta = meta))
+    }
+
+    private suspend fun openStreamWithRoute(header: RouteHeader): OutboundStream {
+        if (activeStreamCount >= MAX_ACTIVE_STREAMS) {
+            throw AdbcomException(
+                ErrorCode.INVALID_REQUEST,
+                "Max active streams limit ($MAX_ACTIVE_STREAMS) reached",
+            )
+        }
+        val conn = selectActiveConnection()
+            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
+        val streamId = allocStreamId()
+        val stream = OutboundStream(
+            streamId = streamId,
+            channel = header.ch,
+            chunkSize = DEFAULT_STREAM_CHUNK_SIZE,
+            writeChunkFn = { sid, chunk -> writeOutboundStreamChunk(sid, chunk) },
+            tryWriteChunkFn = { sid, chunk -> tryWriteOutboundStreamChunk(sid, chunk) },
+            closeFn = { sid, code, reason -> closeOutboundStream(sid, header.ch, code, reason) },
+        )
+        outboundStreams[streamId] = stream
+        val openFrame = Frame.withJsonHeader(
+            type = FrameType.STREAM_OPEN,
+            jsonHeader = header.toJsonString(),
+            streamId = streamId,
+        )
+        try {
+            withContext(Dispatchers.IO) {
+                conn.writeFrame(openFrame)
+            }
+        } catch (t: Throwable) {
+            outboundStreams.remove(streamId)
+            throw AdbcomException(ErrorCode.PEER_OFFLINE, t.message ?: "Failed to open stream", t)
+        }
+        return stream
+    }
+
+    private suspend fun writeOutboundStreamChunk(streamId: Int, payload: ByteArray) {
+        val conn = selectActiveConnection()
+            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
+        val frame = Frame.streamChunk(streamId, payload)
+        withContext(Dispatchers.IO) {
+            conn.writeFrame(frame)
+        }
+    }
+
+    private fun tryWriteOutboundStreamChunk(streamId: Int, payload: ByteArray): Boolean {
+        if (!running.get() || activeConnections.isEmpty()) return false
+        val queue = postQueue ?: return false
+        return queue.trySend(Frame.streamChunk(streamId, payload)).isSuccess
+    }
+
+    private fun closeOutboundStream(streamId: Int, channel: String, code: ErrorCode?, reason: String?) {
+        outboundStreams.remove(streamId)
+        val frame = buildStreamCloseFrame(streamId, channel, code, reason)
+        val queue = postQueue
+        if (queue != null && queue.trySend(frame).isSuccess) {
+            return
+        }
+        val conn = selectActiveConnection() ?: return
+        scope?.launch {
+            runCatching { conn.writeFrame(frame) }
+        }
+    }
+
+    private fun terminateInboundStream(streamId: Int, channel: String, code: ErrorCode, reason: String) {
+        inboundStreams.remove(streamId)
+        val frame = buildStreamCloseFrame(streamId, channel, code, reason)
+        val queue = postQueue
+        if (queue != null && queue.trySend(frame).isSuccess) {
+            return
+        }
+        val conn = selectActiveConnection() ?: return
+        scope?.launch {
+            runCatching { conn.writeFrame(frame) }
+        }
+    }
+
+    private fun buildStreamCloseFrame(
+        streamId: Int,
+        channel: String,
+        code: ErrorCode?,
+        reason: String?,
+    ): Frame {
+        if (code == null) {
+            return Frame(type = FrameType.STREAM_CLOSE, streamId = streamId)
+        }
+        val hdr = RouteHeader(
+            src = identity.peerId,
+            dst = "",
+            ch = channel,
+            errCode = code,
+            errMsg = reason ?: code.wireName,
+        )
+        return Frame.withJsonHeader(
+            type = FrameType.STREAM_CLOSE,
+            jsonHeader = hdr.toJsonString(),
+            streamId = streamId,
+            flags = ProtocolConstants.FLAG_IS_ERROR,
+        )
+    }
+
+    private fun allocStreamId(): Int {
+        while (true) {
+            val id = nextStreamId.getAndIncrement() and 0x7FFF_FFFF
+            if (id != 0) return id
+        }
     }
 
     /**
@@ -419,7 +565,7 @@ internal class SessionManager(
         }
     }
 
-    private fun handleFrame(conn: FrameConnection, frame: Frame) {
+    private suspend fun handleFrame(conn: FrameConnection, frame: Frame) {
         when (frame.type) {
             FrameType.PING -> {
                 runCatching { conn.writeFrame(frame.copy(type = FrameType.PONG)) }
@@ -513,6 +659,88 @@ internal class SessionManager(
                     waiter.complete(Payload(frame.payload))
                 }
             }
+            FrameType.STREAM_OPEN -> {
+                val route = runCatching { RouteHeader.fromJsonString(frame.headerAsString()) }
+                    .getOrNull() ?: return
+                val sid = frame.streamId
+                val handler = streamHandlers[route.ch]
+                if (handler == null) {
+                    val close = buildStreamCloseFrame(
+                        streamId = sid,
+                        channel = route.ch,
+                        code = ErrorCode.NO_HANDLER,
+                        reason = "No stream handler registered for channel '${route.ch}'",
+                    )
+                    runCatching { conn.writeFrame(close) }
+                    return
+                }
+                if (activeStreamCount >= MAX_ACTIVE_STREAMS) {
+                    val close = buildStreamCloseFrame(
+                        streamId = sid,
+                        channel = route.ch,
+                        code = ErrorCode.INTERNAL_ERROR,
+                        reason = "Max active streams limit ($MAX_ACTIVE_STREAMS) reached",
+                    )
+                    runCatching { conn.writeFrame(close) }
+                    return
+                }
+                val itemCh = Channel<InboundStreamItem>(capacity = STREAM_BUFFER_CHUNKS)
+                val inbound = InboundStream(
+                    streamId = sid,
+                    src = route.src,
+                    channel = route.ch,
+                    meta = route.meta,
+                    itemChannel = itemCh,
+                    terminateUpstreamFn = { id, code, reason ->
+                        terminateInboundStream(id, route.ch, code, reason)
+                    },
+                )
+                inboundStreams[sid] = inbound
+                scope?.launch {
+                    try {
+                        handler(inbound)
+                    } catch (t: Throwable) {
+                        if (!inbound.isFinished) {
+                            inbound.cancel(t.message ?: t.javaClass.simpleName)
+                        }
+                    } finally {
+                        if (!inbound.isFinished) {
+                            inbound.cancel("stream handler returned before EOF")
+                        }
+                        inboundStreams.remove(sid, inbound)
+                    }
+                }
+            }
+            FrameType.STREAM_CHUNK -> {
+                val inbound = inboundStreams[frame.streamId] ?: return
+                runCatching {
+                    inbound.itemChannel.send(InboundStreamItem.Chunk(frame.payload))
+                }
+            }
+            FrameType.STREAM_CLOSE -> {
+                val sid = frame.streamId
+                val parsed = if (frame.isError && frame.header.isNotEmpty()) {
+                    runCatching { RouteHeader.fromJsonString(frame.headerAsString()) }.getOrNull()
+                } else {
+                    null
+                }
+                val errCode = parsed?.errCode ?: ErrorCode.INTERNAL_ERROR
+                val errMsg = parsed?.errMsg ?: "Stream closed with error"
+
+                val outbound = outboundStreams.remove(sid)
+                if (outbound != null) {
+                    outbound.onRemoteTerminated(errCode, errMsg)
+                    return
+                }
+                val inbound = inboundStreams.remove(sid)
+                if (inbound != null) {
+                    val err = if (frame.isError) AdbcomException(errCode, errMsg) else null
+                    runCatching {
+                        inbound.itemChannel.send(InboundStreamItem.Closed(err))
+                    }
+                    inbound.itemChannel.close()
+                }
+            }
             else -> Unit
         }
     }
@@ -548,5 +776,27 @@ internal class SessionManager(
                 AdbcomException(ErrorCode.PEER_OFFLINE, reason),
             )
         }
+        failAllStreams(reason)
+    }
+
+    private fun failAllStreams(reason: String) {
+        val outKeys = outboundStreams.keys.toList()
+        for (sid in outKeys) {
+            outboundStreams.remove(sid)?.onRemoteTerminated(ErrorCode.PEER_OFFLINE, reason)
+        }
+        val inKeys = inboundStreams.keys.toList()
+        for (sid in inKeys) {
+            val inbound = inboundStreams.remove(sid) ?: continue
+            inbound.markFinished()
+            inbound.itemChannel.trySend(
+                InboundStreamItem.Closed(AdbcomException(ErrorCode.PEER_OFFLINE, reason)),
+            )
+            inbound.itemChannel.close()
+        }
+    }
+
+    companion object {
+        private const val STREAM_BUFFER_CHUNKS = 32
+        private const val MAX_ACTIVE_STREAMS = 64
     }
 }

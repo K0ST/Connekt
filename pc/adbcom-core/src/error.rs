@@ -12,6 +12,8 @@ pub enum ErrorCode {
     HandlerError,
     InvalidRequest,
     InternalError,
+    StreamRejected,
+    StreamCancelled,
 }
 
 impl ErrorCode {
@@ -23,6 +25,8 @@ impl ErrorCode {
             Self::HandlerError => "HANDLER_ERROR",
             Self::InvalidRequest => "INVALID_REQUEST",
             Self::InternalError => "INTERNAL_ERROR",
+            Self::StreamRejected => "STREAM_REJECTED",
+            Self::StreamCancelled => "STREAM_CANCELLED",
         }
     }
 }

@@ -8,13 +8,15 @@
 
 import base64
 import json
+import queue
+import struct
 import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-from ._ws import OPCODE_TEXT, SimpleWebSocket
+from ._ws import OPCODE_BINARY, OPCODE_TEXT, SimpleWebSocket
 
 
 class Target:
@@ -181,8 +183,156 @@ def _decode_inbound(raw: str, encoding: str) -> Payload:
     return Payload(raw.encode("utf-8"), encoding="utf8", text=raw)
 
 
+DEFAULT_STREAM_CHUNK_SIZE = 64 * 1024
+
+
+def _to_raw_bytes(value: PayloadInput) -> bytes:
+    if isinstance(value, Payload):
+        return value.bytes
+    if isinstance(value, bytes):
+        return value
+    return value.encode("utf-8")
+
+
+class OutboundStream:
+    """Sender handle for a 0-RTT unidirectional outbound stream over binary Control WS frames."""
+
+    def __init__(self, client: "AdbcomClient", stream_id: int, channel: str) -> None:
+        self._client = client
+        self.stream_id = stream_id
+        self.channel = channel
+        self._closed = False
+        self._remote_error: Optional[AdbcomError] = None
+        self._lock = threading.Lock()
+
+    def __enter__(self) -> "OutboundStream":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if exc_type is not None:
+            self.abort(str(exc))
+        else:
+            self.close()
+
+    @property
+    def is_closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    def _on_remote_close(self, code: str, message: str) -> None:
+        with self._lock:
+            self._closed = True
+            self._remote_error = AdbcomError(code, message)
+
+    def write(self, data: PayloadInput) -> None:
+        raw = _to_raw_bytes(data)
+        with self._lock:
+            if self._closed:
+                raise self._remote_error or AdbcomError("STREAM_CANCELLED", "Stream is already closed")
+        for offset in range(0, len(raw), DEFAULT_STREAM_CHUNK_SIZE):
+            with self._lock:
+                if self._closed:
+                    raise self._remote_error or AdbcomError("STREAM_CANCELLED", "Stream closed mid-write")
+            self._client._send_stream_chunk(
+                self.stream_id, raw[offset : offset + DEFAULT_STREAM_CHUNK_SIZE]
+            )
+
+    def try_write(self, data: PayloadInput) -> bool:
+        try:
+            self.write(data)
+            return True
+        except AdbcomError:
+            return False
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._client._close_outbound_stream(self.stream_id, True)
+
+    def abort(self, reason: str = "aborted") -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._client._close_outbound_stream(self.stream_id, False, "HANDLER_ERROR", reason)
+
+
+class InboundStream:
+    """Receiver handle for an incoming unidirectional stream (`for chunk in stream:`)."""
+
+    def __init__(
+        self,
+        client: "AdbcomClient",
+        stream_id: int,
+        src: str,
+        channel: str,
+        meta: Dict[str, str],
+    ) -> None:
+        self._client = client
+        self.stream_id = stream_id
+        self.src = src
+        self.channel = channel
+        self.meta = dict(meta)
+        self._q: "queue.Queue[Tuple[str, Any]]" = queue.Queue(maxsize=64)
+        self._finished = False
+        self._lock = threading.Lock()
+
+    @property
+    def is_finished(self) -> bool:
+        with self._lock:
+            return self._finished
+
+    def _push_chunk(self, data: bytes) -> None:
+        with self._lock:
+            if self._finished:
+                return
+        self._q.put(("chunk", Payload(data, encoding="base64")))
+
+    def _push_close(self, ok: bool, err_code: Optional[str] = None, err_msg: Optional[str] = None) -> None:
+        with self._lock:
+            if self._finished:
+                return
+            self._finished = True
+        if ok:
+            self._q.put(("eof", None))
+        else:
+            self._q.put(("error", AdbcomError(err_code or "INTERNAL_ERROR", err_msg or "stream error")))
+
+    def reject(self, reason: str = "rejected") -> None:
+        with self._lock:
+            if self._finished:
+                return
+            self._finished = True
+        self._q.put(("eof", None))
+        self._client._terminate_inbound_stream(self.stream_id, "STREAM_REJECTED", reason)
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        with self._lock:
+            if self._finished:
+                return
+            self._finished = True
+        self._q.put(("eof", None))
+        self._client._terminate_inbound_stream(self.stream_id, "STREAM_CANCELLED", reason)
+
+    def __iter__(self) -> Iterator[Payload]:
+        try:
+            while True:
+                kind, val = self._q.get()
+                if kind == "chunk":
+                    yield val
+                elif kind == "eof":
+                    return
+                else:
+                    raise val
+        finally:
+            if not self.is_finished:
+                self.cancel("iterator exited before EOF")
+
+
 class AdbcomChannel:
-    """Channel-scoped handle exposing the 4 PC-side verbs: send, request, on_message, on_request."""
+    """Channel-scoped handle exposing send, request, open_stream, on_message, on_request, on_stream."""
 
     def __init__(self, client: "AdbcomClient", name: str) -> None:
         self._client = client
@@ -201,6 +351,14 @@ class AdbcomChannel:
         """Sends a REQ command to `to` and returns a unified `Payload` response."""
         return self._client._request(to, self.name, data, timeout_ms=timeout_ms)
 
+    def open_stream(
+        self,
+        to: TargetInput,
+        meta: Optional[Dict[str, str]] = None,
+    ) -> OutboundStream:
+        """Opens a 0-RTT unidirectional outbound stream to a single peer, sequence of peers, or Target.ALL."""
+        return self._client._open_stream(to, self.name, meta or {})
+
     def on_message(self, listener: Callable[[IncomingMessage], None]) -> Subscription:
         """Subscribes to incoming DATA messages on this channel. Call `cancel()` to unregister."""
         return self._client._on_message(self.name, listener)
@@ -208,6 +366,10 @@ class AdbcomChannel:
     def on_request(self, handler: Callable[[IncomingRequest], PayloadInput]) -> Subscription:
         """Registers a handler for Android-initiated REQ frames on this channel."""
         return self._client._on_request(self.name, handler)
+
+    def on_stream(self, handler: Callable[[InboundStream], None]) -> Subscription:
+        """Registers a handler for incoming streams on this channel. Call `cancel()` to unregister."""
+        return self._client._on_stream(self.name, handler)
 
 
 class AdbcomClient:
@@ -224,6 +386,10 @@ class AdbcomClient:
         self._msg_listeners: Dict[str, List[Callable[[IncomingMessage], None]]] = {}
         self._any_msg_listeners: List[Callable[[IncomingMessage], None]] = []
         self._req_handlers: Dict[str, Callable[[IncomingRequest], PayloadInput]] = {}
+        self._stream_handlers: Dict[str, Callable[[InboundStream], None]] = {}
+        self._outbound_streams: Dict[int, OutboundStream] = {}
+        self._inbound_streams: Dict[int, InboundStream] = {}
+        self._stream_seq = 1
         self._peers_listeners: List[Callable[[List[PeerInfo]], None]] = []
 
     def __enter__(self) -> "AdbcomClient":
@@ -248,6 +414,9 @@ class AdbcomClient:
         ready_event = threading.Event()
         with self._lock:
             self._ws = ws
+            registered_stream_chs = list(self._stream_handlers.keys())
+        for ch in registered_stream_chs:
+            ws.send_text(json.dumps({"action": "register_stream", "ch": ch}))
 
         def _read_loop() -> None:
             try:
@@ -256,6 +425,14 @@ class AdbcomClient:
                     if item is None:
                         break
                     opcode, raw = item
+                    if opcode == OPCODE_BINARY:
+                        if len(raw) >= 4:
+                            sid = struct.unpack(">I", raw[:4])[0]
+                            with self._lock:
+                                inbound = self._inbound_streams.get(sid)
+                            if inbound is not None:
+                                inbound._push_chunk(raw[4:])
+                        continue
                     if opcode != OPCODE_TEXT:
                         continue
                     msg = json.loads(raw.decode("utf-8"))
@@ -272,6 +449,14 @@ class AdbcomClient:
                 with self._lock:
                     if self._ws is ws:
                         self._ws = None
+                    out_streams = list(self._outbound_streams.values())
+                    in_streams = list(self._inbound_streams.values())
+                    self._outbound_streams.clear()
+                    self._inbound_streams.clear()
+                for s in out_streams:
+                    s._on_remote_close("PEER_OFFLINE", "Control WebSocket closed")
+                for s in in_streams:
+                    s._push_close(False, "PEER_OFFLINE", "Control WebSocket closed")
 
         thread = threading.Thread(target=_read_loop, name="adbcom-control-ws", daemon=True)
         self._reader_thread = thread
@@ -400,6 +585,89 @@ class AdbcomClient:
 
         return Subscription(_cancel)
 
+    def _open_stream(self, dst: TargetInput, ch: str, meta: Dict[str, str]) -> OutboundStream:
+        wire_dst: Union[str, List[str]] = dst if isinstance(dst, str) else list(dst)
+        with self._lock:
+            ws = self._ws
+            if ws is None:
+                raise AdbcomError("PEER_OFFLINE", "Control WebSocket is not connected")
+            sid = self._stream_seq
+            self._stream_seq += 1
+            stream = OutboundStream(self, sid, ch)
+            self._outbound_streams[sid] = stream
+        ws.send_text(
+            json.dumps(
+                {"action": "stream_open", "stream_id": sid, "dst": wire_dst, "ch": ch, "meta": meta}
+            )
+        )
+        return stream
+
+    def _send_stream_chunk(self, stream_id: int, data: bytes) -> None:
+        with self._lock:
+            ws = self._ws
+        if ws is None:
+            raise AdbcomError("PEER_OFFLINE", "Control WebSocket is not connected")
+        ws.send_binary(struct.pack(">I", stream_id) + data)
+
+    def _close_outbound_stream(
+        self,
+        stream_id: int,
+        ok: bool,
+        err_code: Optional[str] = None,
+        err_msg: Optional[str] = None,
+    ) -> None:
+        with self._lock:
+            self._outbound_streams.pop(stream_id, None)
+            ws = self._ws
+        if ws is not None:
+            ws.send_text(
+                json.dumps(
+                    {
+                        "action": "stream_close",
+                        "stream_id": stream_id,
+                        "ok": ok,
+                        "err_code": err_code,
+                        "err_msg": err_msg,
+                    }
+                )
+            )
+
+    def _on_stream(self, ch: str, handler: Callable[[InboundStream], None]) -> Subscription:
+        with self._lock:
+            self._stream_handlers[ch] = handler
+            ws = self._ws
+        if ws is not None:
+            ws.send_text(json.dumps({"action": "register_stream", "ch": ch}))
+
+        def _cancel() -> None:
+            with self._lock:
+                if self._stream_handlers.get(ch) is handler:
+                    del self._stream_handlers[ch]
+                    cur_ws = self._ws
+                else:
+                    cur_ws = None
+            if cur_ws is not None:
+                cur_ws.send_text(json.dumps({"action": "unregister_stream", "ch": ch}))
+
+        return Subscription(_cancel)
+
+    def _terminate_inbound_stream(self, stream_id: int, err_code: str, err_msg: str) -> None:
+        with self._lock:
+            self._inbound_streams.pop(stream_id, None)
+            ws = self._ws
+        if ws is not None:
+            ws.send_text(
+                json.dumps(
+                    {
+                        "action": "stream_close",
+                        "stream_id": stream_id,
+                        "ok": False,
+                        "err_code": err_code,
+                        "err_msg": err_msg,
+                    }
+                )
+            )
+
     def _http_json(
         self,
         method: str,
@@ -482,6 +750,42 @@ class AdbcomClient:
                     args=(ws, handler, incoming_req),
                     daemon=True,
                 ).start()
+        elif event == "stream_open":
+            sid = int(msg.get("stream_id", 0))
+            src = str(msg.get("src", ""))
+            ch = str(msg.get("ch", ""))
+            meta = dict(msg.get("meta") or {})
+            stream = InboundStream(self, sid, src, ch, meta)
+            with self._lock:
+                self._inbound_streams[sid] = stream
+                handler = self._stream_handlers.get(ch)
+            if handler is None:
+                stream.reject(f"no stream handler registered for channel '{ch}'")
+                return
+
+            def _run_stream() -> None:
+                try:
+                    handler(stream)
+                except Exception:
+                    if not stream.is_finished:
+                        stream.cancel("stream handler raised")
+                finally:
+                    if not stream.is_finished:
+                        stream.cancel("stream handler returned before EOF")
+
+            threading.Thread(target=_run_stream, daemon=True).start()
+        elif event == "stream_close":
+            sid = int(msg.get("stream_id", 0))
+            ok = bool(msg.get("ok", True))
+            err_code = msg.get("err_code")
+            err_msg = msg.get("err_msg")
+            with self._lock:
+                inbound = self._inbound_streams.pop(sid, None)
+                outbound = self._outbound_streams.pop(sid, None) if (inbound is None and not ok) else None
+            if inbound is not None:
+                inbound._push_close(ok, err_code, err_msg)
+            elif outbound is not None:
+                outbound._on_remote_close(err_code or "INTERNAL_ERROR", err_msg or "stream error")
 
     def _run_request_handler(
         self,

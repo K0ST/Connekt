@@ -343,6 +343,7 @@ mod tests {
                 dst: "pc".into(),
                 dsts: Vec::new(),
                 ch: "lan".into(),
+                meta: Default::default(),
                 err_code: None,
                 err_msg: None,
             },

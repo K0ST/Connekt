@@ -4,11 +4,17 @@ use crate::protocol::{
     TransportKind, FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
 };
 use crate::registry::{now_ms, PeerRegistry, RegisterOutcome, UnregisterOutcome};
+use crate::stream::{
+    build_chunk_frame, build_close_frame, DownstreamTarget, InboundStream, OutboundCloseState,
+    OutboundStream, StreamHandler, StreamItem, StreamMeta, StreamRoute, StreamTable,
+    UpstreamOwner, DEFAULT_MAX_ACTIVE_STREAMS, DEFAULT_STREAM_BUFFER_CHUNKS,
+    DEFAULT_STREAM_CHUNK_SIZE,
+};
 use crate::transport::{
     AdbConfig, AdbTransport, InboundConnection, LanWsConfig, LanWsTransport, Transport,
 };
 use bytes::Bytes;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -35,6 +41,12 @@ pub struct HubConfig {
     pub outbound_queue_capacity: usize,
     /// Capacity of the [`HubEvent`] broadcast channel.
     pub event_channel_capacity: usize,
+    /// Maximum payload bytes per `STREAM_CHUNK` frame (default 64 KiB).
+    pub stream_chunk_size: usize,
+    /// Per-stream inbound bounded channel capacity in chunks (default 32).
+    pub stream_buffer_chunks: usize,
+    /// Maximum concurrent active streams allowed on this hub (default 64).
+    pub max_active_streams: usize,
 }
 
 impl Default for HubConfig {
@@ -46,6 +58,9 @@ impl Default for HubConfig {
             forward_request_timeout: Duration::from_secs(30),
             outbound_queue_capacity: 256,
             event_channel_capacity: 512,
+            stream_chunk_size: DEFAULT_STREAM_CHUNK_SIZE,
+            stream_buffer_chunks: DEFAULT_STREAM_BUFFER_CHUNKS,
+            max_active_streams: DEFAULT_MAX_ACTIVE_STREAMS,
         }
     }
 }
@@ -77,6 +92,7 @@ pub enum TrafficKind {
     Data,
     Req,
     Resp,
+    Stream,
 }
 
 /// Zero-allocation routing destination(s) for unidirectional [`AdbcomHub::send`].
@@ -203,7 +219,7 @@ struct ForwardPending {
     channel: String,
 }
 
-struct HubInner {
+pub(crate) struct HubInner {
     config: HubConfig,
     started_at: Instant,
     transport_names: Vec<String>,
@@ -212,9 +228,13 @@ struct HubInner {
     message_handlers: RwLock<HashMap<String, Vec<MessageHandler>>>,
     request_handlers: RwLock<HashMap<String, RequestHandler>>,
     fallback_request_handler: RwLock<Option<RequestHandler>>,
+    stream_handlers: RwLock<HashMap<String, StreamHandler>>,
+    fallback_stream_handler: RwLock<Option<StreamHandler>>,
+    stream_table: RwLock<StreamTable>,
     pc_pending: Mutex<HashMap<u32, PcPending>>,
     forward_pending: Mutex<HashMap<u32, ForwardPending>>,
     next_req_id: AtomicU32,
+    next_stream_id: AtomicU32,
     next_link_id: AtomicU64,
     shutdown: CancellationToken,
 }
@@ -223,6 +243,15 @@ impl HubInner {
     fn alloc_req_id(&self) -> u32 {
         loop {
             let id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
+            if id != 0 {
+                return id;
+            }
+        }
+    }
+
+    pub(crate) fn alloc_stream_id(&self) -> u32 {
+        loop {
+            let id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
             if id != 0 {
                 return id;
             }
@@ -321,6 +350,7 @@ impl HubInner {
             dst: dst_peer_id.to_string(),
             dsts: Vec::new(),
             ch: channel.to_string(),
+            meta: BTreeMap::new(),
             err_code: Some(code),
             err_msg: Some(message.into()),
         };
@@ -373,6 +403,195 @@ impl HubInner {
                 &pending.channel,
                 ErrorCode::PeerOffline,
                 format!("target peer '{offline_peer_id}' went offline"),
+            )
+            .await;
+        }
+    }
+
+    pub(crate) async fn write_pc_stream_chunk(
+        &self,
+        pc_stream_id: u32,
+        payload: Bytes,
+        non_blocking: bool,
+    ) -> Result<bool> {
+        // Clone lightweight mpsc::Sender handles under a brief read lock; never hold lock across await.
+        let peer_targets: Vec<(u32, mpsc::Sender<Frame>)> = {
+            let table = self.stream_table.read().await;
+            let Some(route) = table.routes.get(&(PEER_PC.to_string(), pc_stream_id)) else {
+                return Ok(false);
+            };
+            route
+                .targets
+                .iter()
+                .filter_map(|t| match t {
+                    DownstreamTarget::Peer {
+                        downstream_stream_id,
+                        tx,
+                        ..
+                    } => Some((*downstream_stream_id, tx.clone())),
+                    DownstreamTarget::LocalPc { .. } => None,
+                })
+                .collect()
+        };
+
+        if peer_targets.is_empty() {
+            return Ok(false);
+        }
+
+        let mut sent_any = false;
+        for (downstream_id, tx) in peer_targets {
+            let frame = build_chunk_frame(downstream_id, payload.clone());
+            if non_blocking {
+                match tx.try_send(frame) {
+                    Ok(()) => sent_any = true,
+                    Err(mpsc::error::TrySendError::Full(_)) => return Ok(false),
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            } else if tx.send(frame).await.is_ok() {
+                sent_any = true;
+            }
+        }
+        Ok(sent_any)
+    }
+
+    pub(crate) async fn close_pc_outbound_stream(
+        &self,
+        pc_stream_id: u32,
+        error: Option<(ErrorCode, String)>,
+    ) {
+        let removed = {
+            let mut table = self.stream_table.write().await;
+            table.remove_upstream(PEER_PC, pc_stream_id)
+        };
+        if let Some(route) = removed {
+            self.deliver_stream_close_to_targets(&route.channel, route.targets, error)
+                .await;
+        }
+    }
+
+    pub(crate) async fn cancel_pc_inbound_stream(
+        &self,
+        local_stream_id: u32,
+        code: ErrorCode,
+        reason: String,
+    ) {
+        let exhausted = {
+            let mut table = self.stream_table.write().await;
+            table.remove_downstream(PEER_PC, local_stream_id)
+        };
+        if let Some((src_id, upstream_stream_id, route)) = exhausted {
+            self.notify_upstream_close(&src_id, upstream_stream_id, route, code, reason)
+                .await;
+        }
+    }
+
+    async fn deliver_stream_close_to_targets(
+        &self,
+        channel: &str,
+        targets: Vec<DownstreamTarget>,
+        error: Option<(ErrorCode, String)>,
+    ) {
+        for target in targets {
+            match target {
+                DownstreamTarget::LocalPc { tx, .. } => {
+                    let _ = tx.send(StreamItem::Closed(error.clone())).await;
+                }
+                DownstreamTarget::Peer {
+                    downstream_stream_id,
+                    tx,
+                    ..
+                } => {
+                    let frame = build_close_frame(downstream_stream_id, channel, error.clone());
+                    let _ = tx.send(frame).await;
+                }
+            }
+        }
+    }
+
+    async fn notify_upstream_close(
+        &self,
+        src_id: &str,
+        upstream_stream_id: u32,
+        route: StreamRoute,
+        code: ErrorCode,
+        reason: String,
+    ) {
+        match route.upstream {
+            UpstreamOwner::LocalPc { close_state } => {
+                close_state.terminate_remote(code, reason);
+            }
+            UpstreamOwner::Peer { peer_id } => {
+                let frame = build_close_frame(
+                    upstream_stream_id,
+                    &route.channel,
+                    Some((code, reason)),
+                );
+                let _ = self.send_frame_to_peer(&peer_id, frame).await;
+            }
+        }
+        debug!(
+            src = %src_id,
+            stream_id = upstream_stream_id,
+            channel = %route.channel,
+            "notified upstream of stream termination"
+        );
+    }
+
+    /// Cleans up all streams originated by or targeting a peer that just went offline.
+    async fn fail_streams_for_peer(&self, offline_peer_id: &str) {
+        let (upstream_removed, downstream_exhausted) = {
+            let mut table = self.stream_table.write().await;
+
+            // 1. Streams where offline_peer_id was the sender.
+            let sender_keys: Vec<(String, u32)> = table
+                .routes
+                .keys()
+                .filter(|(src, _)| src == offline_peer_id)
+                .cloned()
+                .collect();
+            let mut up_removed = Vec::with_capacity(sender_keys.len());
+            for (src, sid) in sender_keys {
+                if let Some(route) = table.remove_upstream(&src, sid) {
+                    up_removed.push(route);
+                }
+            }
+
+            // 2. Streams where offline_peer_id was one of the receivers.
+            let receiver_keys: Vec<(String, u32)> = table
+                .downstream_index
+                .keys()
+                .filter(|(dst, _)| dst == offline_peer_id)
+                .cloned()
+                .collect();
+            let mut down_exhausted = Vec::new();
+            for (dst, dsid) in receiver_keys {
+                if let Some(item) = table.remove_downstream(&dst, dsid) {
+                    down_exhausted.push(item);
+                }
+            }
+
+            (up_removed, down_exhausted)
+        };
+
+        let offline_err = (
+            ErrorCode::PeerOffline,
+            format!("peer '{offline_peer_id}' disconnected mid-stream"),
+        );
+        for route in upstream_removed {
+            self.deliver_stream_close_to_targets(
+                &route.channel,
+                route.targets,
+                Some(offline_err.clone()),
+            )
+            .await;
+        }
+        for (src_id, upstream_stream_id, route) in downstream_exhausted {
+            self.notify_upstream_close(
+                &src_id,
+                upstream_stream_id,
+                route,
+                ErrorCode::PeerOffline,
+                format!("target peer '{offline_peer_id}' disconnected"),
             )
             .await;
         }
@@ -436,9 +655,13 @@ impl AdbcomHubBuilder {
             message_handlers: RwLock::new(HashMap::new()),
             request_handlers: RwLock::new(HashMap::new()),
             fallback_request_handler: RwLock::new(None),
+            stream_handlers: RwLock::new(HashMap::new()),
+            fallback_stream_handler: RwLock::new(None),
+            stream_table: RwLock::new(StreamTable::default()),
             pc_pending: Mutex::new(HashMap::new()),
             forward_pending: Mutex::new(HashMap::new()),
             next_req_id: AtomicU32::new(1),
+            next_stream_id: AtomicU32::new(1),
             next_link_id: AtomicU64::new(1),
             shutdown: shutdown.clone(),
         });
@@ -591,6 +814,258 @@ impl AdbcomHub {
         *self.inner.fallback_request_handler.write().await = Some(wrapped);
     }
 
+    /// Registers an async handler for incoming unidirectional streams addressed to `"pc"` on `channel`.
+    pub async fn on_stream<F, Fut>(&self, channel: impl Into<String>, handler: F)
+    where
+        F: Fn(InboundStream) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let wrapped: StreamHandler = Arc::new(move |stream| Box::pin(handler(stream)));
+        self.inner
+            .stream_handlers
+            .write()
+            .await
+            .insert(channel.into(), wrapped);
+    }
+
+    /// Removes the stream handler registered for `channel`, returning `true` if one existed.
+    pub async fn remove_stream_handler(&self, channel: &str) -> bool {
+        self.inner
+            .stream_handlers
+            .write()
+            .await
+            .remove(channel)
+            .is_some()
+    }
+
+    /// Registers a fallback async handler invoked when no channel-specific `on_stream` handler exists.
+    pub async fn set_fallback_stream_handler<F, Fut>(&self, handler: F)
+    where
+        F: Fn(InboundStream) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let wrapped: StreamHandler = Arc::new(move |stream| Box::pin(handler(stream)));
+        *self.inner.fallback_stream_handler.write().await = Some(wrapped);
+    }
+
+    /// Returns the number of currently active stream routes held in the hub table.
+    pub async fn active_stream_count(&self) -> usize {
+        self.inner.stream_table.read().await.active_count()
+    }
+
+    /// Opens a 0-RTT unidirectional outbound stream to a single peer, a subset of peers (multicast),
+    /// or `PEER_BROADCAST` (`"*"`).
+    pub async fn open_stream<'a, T: IntoTargets<'a>>(
+        &self,
+        dst: T,
+        channel: &str,
+        meta: StreamMeta,
+    ) -> Result<OutboundStream> {
+        let targets = dst.into_targets();
+        self.open_stream_targets(targets, channel, meta).await
+    }
+
+    async fn open_stream_targets(
+        &self,
+        targets: Targets<'_>,
+        channel: &str,
+        meta: StreamMeta,
+    ) -> Result<OutboundStream> {
+        if self.inner.stream_table.read().await.active_count() >= self.inner.config.max_active_streams
+        {
+            return Err(AdbcomError::InvalidArgument(format!(
+                "max active streams limit ({}) reached",
+                self.inner.config.max_active_streams
+            )));
+        }
+
+        // Resolve target peer senders under a single registry read lock.
+        let resolved: Vec<(String, TransportKind, mpsc::Sender<Frame>)> = {
+            let reg = self.inner.registry.read().await;
+            match &targets {
+                Targets::One(PEER_BROADCAST) => reg
+                    .all_active_senders(None)
+                    .into_iter()
+                    .filter_map(|(id, tx)| {
+                        reg.active_sender_with_transport(&id)
+                            .map(|(t, _)| (id, t, tx))
+                    })
+                    .collect(),
+                Targets::One(single) => {
+                    if *single == PEER_PC || single.is_empty() {
+                        return Err(AdbcomError::InvalidArgument(format!(
+                            "invalid stream destination: '{single}'"
+                        )));
+                    }
+                    match reg.active_sender_with_transport(single) {
+                        Some((t, tx)) => vec![((*single).to_string(), t, tx)],
+                        None => return Err(AdbcomError::PeerOffline((*single).to_string())),
+                    }
+                }
+                Targets::OneOwned(single) => {
+                    if single == PEER_BROADCAST {
+                        reg.all_active_senders(None)
+                            .into_iter()
+                            .filter_map(|(id, tx)| {
+                                reg.active_sender_with_transport(&id)
+                                    .map(|(t, _)| (id, t, tx))
+                            })
+                            .collect()
+                    } else if single == PEER_PC || single.is_empty() {
+                        return Err(AdbcomError::InvalidArgument(format!(
+                            "invalid stream destination: '{single}'"
+                        )));
+                    } else {
+                        match reg.active_sender_with_transport(single) {
+                            Some((t, tx)) => vec![(single.clone(), t, tx)],
+                            None => return Err(AdbcomError::PeerOffline(single.clone())),
+                        }
+                    }
+                }
+                Targets::ManyRef(slice) => {
+                    if slice.contains(&PEER_BROADCAST) {
+                        reg.all_active_senders(None)
+                            .into_iter()
+                            .filter_map(|(id, tx)| {
+                                reg.active_sender_with_transport(&id)
+                                    .map(|(t, _)| (id, t, tx))
+                            })
+                            .collect()
+                    } else {
+                        reg.senders_for_peers(slice.iter().copied(), None)
+                    }
+                }
+                Targets::ManyBorrowed(vec) => {
+                    if vec.contains(&PEER_BROADCAST) {
+                        reg.all_active_senders(None)
+                            .into_iter()
+                            .filter_map(|(id, tx)| {
+                                reg.active_sender_with_transport(&id)
+                                    .map(|(t, _)| (id, t, tx))
+                            })
+                            .collect()
+                    } else {
+                        reg.senders_for_peers(vec.iter().copied(), None)
+                    }
+                }
+                Targets::ManyStrings(slice) => {
+                    if slice.iter().any(|s| s == PEER_BROADCAST) {
+                        reg.all_active_senders(None)
+                            .into_iter()
+                            .filter_map(|(id, tx)| {
+                                reg.active_sender_with_transport(&id)
+                                    .map(|(t, _)| (id, t, tx))
+                            })
+                            .collect()
+                    } else {
+                        reg.senders_for_peers(slice.iter().map(String::as_str), None)
+                    }
+                }
+                Targets::ManyOwned(vec) => {
+                    if vec.iter().any(|s| s == PEER_BROADCAST) {
+                        reg.all_active_senders(None)
+                            .into_iter()
+                            .filter_map(|(id, tx)| {
+                                reg.active_sender_with_transport(&id)
+                                    .map(|(t, _)| (id, t, tx))
+                            })
+                            .collect()
+                    } else {
+                        reg.senders_for_peers(vec.iter().map(String::as_str), None)
+                    }
+                }
+            }
+        };
+
+        if resolved.is_empty() {
+            return Err(AdbcomError::PeerOffline(
+                "no online target peers for stream".to_string(),
+            ));
+        }
+
+        let pc_stream_id = self.inner.alloc_stream_id();
+        let close_state = Arc::new(OutboundCloseState::new());
+        let mut downstream_targets = Vec::with_capacity(resolved.len());
+        let mut opened_peer_ids = Vec::with_capacity(resolved.len());
+        let single_transport = if resolved.iter().all(|(_, t, _)| *t == resolved[0].1) {
+            Some(resolved[0].1.clone())
+        } else {
+            None
+        };
+
+        for (peer_id, _, tx) in resolved {
+            let downstream_stream_id = self.inner.alloc_stream_id();
+            let header = RouteHeader {
+                src: PEER_PC.to_string(),
+                dst: peer_id.clone(),
+                dsts: Vec::new(),
+                ch: channel.to_string(),
+                meta: meta.clone(),
+                err_code: None,
+                err_msg: None,
+            };
+            let open_frame = Frame::with_json_header(FrameType::StreamOpen, &header, Bytes::new())?
+                .with_stream_id(downstream_stream_id);
+            if tx.send(open_frame).await.is_ok() {
+                opened_peer_ids.push(peer_id.clone());
+                downstream_targets.push(DownstreamTarget::Peer {
+                    peer_id,
+                    downstream_stream_id,
+                    tx,
+                });
+            }
+        }
+
+        if downstream_targets.is_empty() {
+            return Err(AdbcomError::PeerOffline(
+                "failed to open stream on target peers".to_string(),
+            ));
+        }
+
+        self.inner.stream_table.write().await.insert_route(
+            PEER_PC.to_string(),
+            pc_stream_id,
+            StreamRoute {
+                channel: channel.to_string(),
+                upstream: UpstreamOwner::LocalPc {
+                    close_state: close_state.clone(),
+                },
+                targets: downstream_targets,
+            },
+        );
+
+        if opened_peer_ids.len() == 1 {
+            self.inner.emit_traffic(
+                TrafficKind::Stream,
+                PEER_PC,
+                opened_peer_ids[0].clone(),
+                channel,
+                0,
+                true,
+                single_transport,
+            );
+        } else {
+            self.inner.emit_traffic_with_dsts(
+                TrafficKind::Stream,
+                PEER_PC,
+                "",
+                opened_peer_ids,
+                channel,
+                0,
+                true,
+                single_transport,
+            );
+        }
+
+        Ok(OutboundStream::new(
+            self.inner.clone(),
+            pc_stream_id,
+            channel.to_string(),
+            self.inner.config.stream_chunk_size,
+            close_state,
+        ))
+    }
+
     /// Sends a unidirectional `DATA` frame to a single `peer_id`, a subset of peers (multicast),
     /// or broadcasts to `"*"`.
     ///
@@ -626,6 +1101,7 @@ impl AdbcomHub {
             dst: dst.to_string(),
             dsts: Vec::new(),
             ch: channel.to_string(),
+            meta: BTreeMap::new(),
             err_code: None,
             err_msg: None,
         };
@@ -768,6 +1244,7 @@ impl AdbcomHub {
             dst: String::new(),
             dsts: dst_ids,
             ch: channel.to_string(),
+            meta: BTreeMap::new(),
             err_code: None,
             err_msg: None,
         };
@@ -817,6 +1294,7 @@ impl AdbcomHub {
             dst: dst.to_string(),
             dsts: Vec::new(),
             ch: channel.to_string(),
+            meta: BTreeMap::new(),
             err_code: None,
             err_msg: None,
         };
@@ -874,6 +1352,7 @@ impl AdbcomHub {
                     dst: dst_peer_id.to_string(),
                     dsts: Vec::new(),
                     ch: channel.to_string(),
+                    meta: BTreeMap::new(),
                     err_code: None,
                     err_msg: None,
                 };
@@ -961,6 +1440,24 @@ impl ChannelHandle {
         Fut: Future<Output = std::result::Result<Bytes, (ErrorCode, String)>> + Send + 'static,
     {
         self.hub.on_request(self.name.clone(), handler).await;
+    }
+
+    /// Opens a 0-RTT unidirectional outbound stream to a single peer, a subset of peers, or `"*"`.
+    pub async fn open_stream<'a, T: IntoTargets<'a>>(
+        &self,
+        dst: T,
+        meta: StreamMeta,
+    ) -> Result<OutboundStream> {
+        self.hub.open_stream(dst, &self.name, meta).await
+    }
+
+    /// Registers an async handler for incoming streams on this channel.
+    pub async fn on_stream<F, Fut>(&self, handler: F)
+    where
+        F: Fn(InboundStream) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.hub.on_stream(self.name.clone(), handler).await;
     }
 }
 
@@ -1145,6 +1642,7 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
         UnregisterOutcome::Offline { peer_id } => {
             info!(peer_id = %peer_id, "peer offline");
             inner.fail_pending_for_peer(&peer_id).await;
+            inner.fail_streams_for_peer(&peer_id).await;
             let _ = inner.events_tx.send(HubEvent::PeerOffline { peer_id });
             inner.broadcast_peer_list().await;
         }
@@ -1283,6 +1781,7 @@ async fn handle_inbound_frame(
                         dst: String::new(),
                         dsts: resolved.iter().map(|(pid, _, _)| pid.clone()).collect(),
                         ch: route.ch.clone(),
+                        meta: BTreeMap::new(),
                         err_code: None,
                         err_msg: None,
                     };
@@ -1422,6 +1921,7 @@ async fn handle_inbound_frame(
                                         dst: reply_to.clone(),
                                         dsts: Vec::new(),
                                         ch: ch.clone(),
+                                        meta: BTreeMap::new(),
                                         err_code: None,
                                         err_msg: None,
                                     };
@@ -1582,8 +2082,311 @@ async fn handle_inbound_frame(
                 }
             }
         }
+        FrameType::StreamOpen => {
+            handle_stream_open(inner, src_peer_id, transport_kind, link_tx, frame).await;
+        }
+        FrameType::StreamChunk => {
+            handle_stream_chunk(inner, src_peer_id, frame).await;
+        }
+        FrameType::StreamClose => {
+            handle_stream_close(inner, src_peer_id, frame).await;
+        }
         other => {
             debug!(peer_id = %src_peer_id, frame_type = ?other, "ignoring unsupported frame type");
         }
+    }
+}
+
+async fn handle_stream_open(
+    inner: &Arc<HubInner>,
+    src_peer_id: &str,
+    transport_kind: &TransportKind,
+    link_tx: &mpsc::Sender<Frame>,
+    frame: Frame,
+) {
+    let upstream_stream_id = frame.stream_id;
+    let route: RouteHeader = match frame.parse_header() {
+        Ok(h) => h,
+        Err(err) => {
+            warn!(src = %src_peer_id, error = %err, "invalid STREAM_OPEN route header");
+            return;
+        }
+    };
+    if upstream_stream_id == 0 {
+        let close = build_close_frame(
+            0,
+            &route.ch,
+            Some((
+                ErrorCode::InvalidRequest,
+                "STREAM_OPEN must use a non-zero stream_id".to_string(),
+            )),
+        );
+        let _ = link_tx.try_send(close);
+        return;
+    }
+
+    if inner.stream_table.read().await.active_count() >= inner.config.max_active_streams {
+        let close = build_close_frame(
+            upstream_stream_id,
+            &route.ch,
+            Some((
+                ErrorCode::InternalError,
+                format!(
+                    "max active streams limit ({}) reached",
+                    inner.config.max_active_streams
+                ),
+            )),
+        );
+        let _ = link_tx.try_send(close);
+        return;
+    }
+
+    // Parse destination set (`dst` and/or `dsts`).
+    let mut is_broadcast = route.dst == PEER_BROADCAST;
+    let mut deliver_to_pc = route.dst == PEER_PC;
+    let mut peer_targets: Vec<&str> = Vec::new();
+
+    if !route.dsts.is_empty() {
+        for t in &route.dsts {
+            let s = t.trim();
+            if s.is_empty() || s == src_peer_id {
+                continue;
+            }
+            if s == PEER_BROADCAST {
+                is_broadcast = true;
+                deliver_to_pc = true;
+            } else if s == PEER_PC {
+                deliver_to_pc = true;
+            } else {
+                peer_targets.push(s);
+            }
+        }
+    } else if !route.dst.is_empty() && route.dst != PEER_PC && route.dst != PEER_BROADCAST {
+        if route.dst != src_peer_id {
+            peer_targets.push(route.dst.as_str());
+        }
+    }
+    if is_broadcast {
+        deliver_to_pc = true;
+    }
+
+    let mut downstream_targets: Vec<DownstreamTarget> = Vec::new();
+    let mut telemetry_dsts: Vec<String> = Vec::new();
+    let mut pc_no_handler = false;
+
+    // 1. Local PC target (if requested).
+    let mut pending_pc_dispatch: Option<(StreamHandler, InboundStream)> = None;
+    if deliver_to_pc {
+        let handler = {
+            let map = inner.stream_handlers.read().await;
+            map.get(&route.ch).cloned()
+        };
+        let handler = match handler {
+            Some(h) => Some(h),
+            None => inner.fallback_stream_handler.read().await.clone(),
+        };
+
+        if let Some(h) = handler {
+            let local_stream_id = inner.alloc_stream_id();
+            let (tx, rx) = mpsc::channel::<StreamItem>(inner.config.stream_buffer_chunks);
+            let inbound = InboundStream::new(
+                inner.clone(),
+                local_stream_id,
+                src_peer_id.to_string(),
+                route.ch.clone(),
+                route.meta.clone(),
+                rx,
+            );
+            downstream_targets.push(DownstreamTarget::LocalPc {
+                local_stream_id,
+                tx,
+            });
+            telemetry_dsts.push(PEER_PC.to_string());
+            pending_pc_dispatch = Some((h, inbound));
+        } else {
+            pc_no_handler = true;
+        }
+    }
+
+    // 2. Remote peer targets (single, multicast subset, or broadcast).
+    let resolved_peers = if is_broadcast {
+        inner
+            .registry
+            .read()
+            .await
+            .all_active_senders(Some(src_peer_id))
+    } else if !peer_targets.is_empty() {
+        inner
+            .registry
+            .read()
+            .await
+            .senders_for_peers(peer_targets.iter().copied(), Some(src_peer_id))
+            .into_iter()
+            .map(|(pid, _, tx)| (pid, tx))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    for (target_peer_id, tx) in resolved_peers {
+        let downstream_stream_id = inner.alloc_stream_id();
+        let fwd_hdr = RouteHeader {
+            src: src_peer_id.to_string(),
+            dst: target_peer_id.clone(),
+            dsts: Vec::new(),
+            ch: route.ch.clone(),
+            meta: route.meta.clone(),
+            err_code: None,
+            err_msg: None,
+        };
+        if let Ok(open_frame) =
+            Frame::with_json_header(FrameType::StreamOpen, &fwd_hdr, Bytes::new())
+        {
+            if tx
+                .send(open_frame.with_stream_id(downstream_stream_id))
+                .await
+                .is_ok()
+            {
+                telemetry_dsts.push(target_peer_id.clone());
+                downstream_targets.push(DownstreamTarget::Peer {
+                    peer_id: target_peer_id,
+                    downstream_stream_id,
+                    tx,
+                });
+            }
+        }
+    }
+
+    if downstream_targets.is_empty() {
+        let (code, msg) = if pc_no_handler && peer_targets.is_empty() && !is_broadcast {
+            (
+                ErrorCode::NoHandler,
+                format!("no stream handler registered for channel '{}'", route.ch),
+            )
+        } else {
+            (
+                ErrorCode::PeerOffline,
+                "no online target peers for stream".to_string(),
+            )
+        };
+        let close = build_close_frame(upstream_stream_id, &route.ch, Some((code, msg)));
+        let _ = link_tx.try_send(close);
+        return;
+    }
+
+    // Register route BEFORE spawning the PC handler so an immediate `reject()` always finds it.
+    inner.stream_table.write().await.insert_route(
+        src_peer_id.to_string(),
+        upstream_stream_id,
+        StreamRoute {
+            channel: route.ch.clone(),
+            upstream: UpstreamOwner::Peer {
+                peer_id: src_peer_id.to_string(),
+            },
+            targets: downstream_targets,
+        },
+    );
+
+    if let Some((handler, inbound)) = pending_pc_dispatch {
+        tokio::spawn(async move {
+            handler(inbound).await;
+        });
+    }
+
+    if telemetry_dsts.len() == 1 {
+        inner.emit_traffic(
+            TrafficKind::Stream,
+            src_peer_id,
+            telemetry_dsts[0].clone(),
+            route.ch,
+            0,
+            true,
+            Some(transport_kind.clone()),
+        );
+    } else {
+        inner.emit_traffic_with_dsts(
+            TrafficKind::Stream,
+            src_peer_id,
+            "",
+            telemetry_dsts,
+            route.ch,
+            0,
+            true,
+            Some(transport_kind.clone()),
+        );
+    }
+}
+
+async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Frame) {
+    let targets: Vec<DownstreamTarget> = {
+        let table = inner.stream_table.read().await;
+        match table
+            .routes
+            .get(&(src_peer_id.to_string(), frame.stream_id))
+        {
+            Some(route) => route.targets.clone(),
+            None => return, // In-flight chunk for already rejected/closed stream; silently drop.
+        }
+    };
+
+    // Hot path: ZERO JSON serialization, ZERO payload memcpy (Bytes::clone bumps refcount).
+    for target in targets {
+        match target {
+            DownstreamTarget::LocalPc { tx, .. } => {
+                let _ = tx.send(StreamItem::Chunk(frame.payload.clone())).await;
+            }
+            DownstreamTarget::Peer {
+                downstream_stream_id,
+                tx,
+                ..
+            } => {
+                let fwd = build_chunk_frame(downstream_stream_id, frame.payload.clone());
+                let _ = tx.send(fwd).await;
+            }
+        }
+    }
+}
+
+async fn handle_stream_close(inner: &Arc<HubInner>, src_peer_id: &str, frame: Frame) {
+    let error: Option<(ErrorCode, String)> = if frame.is_error() {
+        let parsed = frame.parse_header::<RouteHeader>().ok();
+        let code = parsed
+            .as_ref()
+            .and_then(|h| h.err_code.clone())
+            .unwrap_or(ErrorCode::InternalError);
+        let msg = parsed
+            .and_then(|h| h.err_msg)
+            .unwrap_or_else(|| "stream closed with error".to_string());
+        Some((code, msg))
+    } else {
+        None
+    };
+
+    // Case 1: Sender closed or aborted its upstream stream.
+    let upstream_removed = {
+        let mut table = inner.stream_table.write().await;
+        table.remove_upstream(src_peer_id, frame.stream_id)
+    };
+    if let Some(route) = upstream_removed {
+        inner
+            .deliver_stream_close_to_targets(&route.channel, route.targets, error)
+            .await;
+        return;
+    }
+
+    // Case 2: Receiver rejected or cancelled a downstream stream.
+    // On multicast streams, only this receiver is pruned; upstream is notified only when no receivers remain.
+    let downstream_exhausted = {
+        let mut table = inner.stream_table.write().await;
+        table.remove_downstream(src_peer_id, frame.stream_id)
+    };
+    if let Some((orig_src, upstream_stream_id, route)) = downstream_exhausted {
+        let (code, msg) = error.unwrap_or((
+            ErrorCode::StreamCancelled,
+            "receiver closed stream".to_string(),
+        ));
+        inner
+            .notify_upstream_close(&orig_src, upstream_stream_id, route, code, msg)
+            .await;
     }
 }

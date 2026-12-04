@@ -66,4 +66,16 @@ class AdbcomChannel internal constructor(val name: String) {
 
     fun onMessage(listener: (IncomingMessage) -> Unit): Subscription = Subscription {}
     fun onRequest(handler: suspend (IncomingRequest) -> Payload): Subscription = Subscription {}
+
+    suspend fun openStream(
+        to: String = Target.PC,
+        meta: Map<String, String> = emptyMap(),
+    ): OutboundStream = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
+
+    suspend fun openStream(
+        to: Collection<String>,
+        meta: Map<String, String> = emptyMap(),
+    ): OutboundStream = throw AdbcomException(ErrorCode.PEER_OFFLINE, "adbcom-sdk-no-op")
+
+    fun onStream(handler: suspend (InboundStream) -> Unit): Subscription = Subscription {}
 }

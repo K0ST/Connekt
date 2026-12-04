@@ -111,6 +111,11 @@ impl Frame {
         self
     }
 
+    pub fn with_stream_id(mut self, stream_id: u32) -> Self {
+        self.stream_id = stream_id;
+        self
+    }
+
     pub fn with_flags(mut self, flags: u8) -> Self {
         self.flags = flags;
         self
@@ -331,6 +336,7 @@ mod tests {
             dst: "dev1/appA".into(),
             dsts: Vec::new(),
             ch: "ping".into(),
+            meta: Default::default(),
             err_code: None,
             err_msg: None,
         };

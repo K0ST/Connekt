@@ -276,6 +276,52 @@ class DemoApp : Application() {
             Payload.of(reply)
         }
 
+        // Demo Stream Handler: accepts binary streams on `stream_demo`, or rejects if meta["reject"]=="true".
+        Adbcom.channel("stream_demo").onStream { stream ->
+            if (stream.meta["reject"] == "true") {
+                stream.reject("rejected by demo meta policy")
+                recordLog(
+                    direction = LogDirection.SYSTEM,
+                    channel = "stream_demo",
+                    peer = stream.src,
+                    summary = "Rejected stream #${stream.streamId} (meta=${stream.meta})",
+                )
+                return@onStream
+            }
+            val startNs = System.nanoTime()
+            var totalBytes = 0
+            var chunkCount = 0
+            try {
+                stream.chunks.collect { chunk ->
+                    totalBytes += chunk.size
+                    chunkCount++
+                }
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+                recordLog(
+                    direction = LogDirection.IN_DATA,
+                    channel = "stream_demo",
+                    peer = stream.src,
+                    summary = String.format(
+                        Locale.US,
+                        "Stream #%d EOF: %s (%d chunks, %.1f ms, meta=%s)",
+                        stream.streamId,
+                        formatBytes(totalBytes),
+                        chunkCount,
+                        elapsedMs,
+                        stream.meta,
+                    ),
+                    sizeBytes = totalBytes,
+                )
+            } catch (t: Throwable) {
+                recordLog(
+                    direction = LogDirection.ERROR,
+                    channel = "stream_demo",
+                    peer = stream.src,
+                    summary = "Stream #${stream.streamId} interrupted: ${t.message}",
+                )
+            }
+        }
+
         // Enable toggle_test subscription by default so users can test disabling it via Subscription.cancel().
         setToggleHandlerEnabled(true)
     }

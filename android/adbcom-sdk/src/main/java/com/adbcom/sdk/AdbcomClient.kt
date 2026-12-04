@@ -99,6 +99,23 @@ class AdbcomClient private constructor(
         handler: suspend (IncomingRequest) -> Payload,
     ): Subscription = session.onRequest(channel, handler)
 
+    internal suspend fun openStreamInternal(
+        dst: String,
+        channel: String,
+        meta: Map<String, String>,
+    ): OutboundStream = session.openStream(dst, channel, meta)
+
+    internal suspend fun openStreamManyInternal(
+        dsts: Collection<String>,
+        channel: String,
+        meta: Map<String, String>,
+    ): OutboundStream = session.openStream(dsts, channel, meta)
+
+    internal fun onStreamInternal(
+        channel: String,
+        handler: suspend (InboundStream) -> Unit,
+    ): Subscription = session.onStream(channel, handler)
+
     companion object {
         @Volatile
         private var defaultInstance: AdbcomClient? = null

@@ -182,11 +182,198 @@ export interface AdbcomClientOptions {
 
 type MessageListener = (msg: IncomingMessage) => void;
 type RequestHandler = (req: IncomingRequest) => PayloadInput | Promise<PayloadInput>;
+type StreamHandler = (stream: InboundStream) => void | Promise<void>;
 type PeersListener = (peers: PeerInfo[]) => void;
 
+export type StreamMeta = Record<string, string>;
+
+const DEFAULT_STREAM_CHUNK_SIZE = 64 * 1024;
+
+function toRawBytes(input: PayloadInput): Uint8Array {
+  if (input instanceof Payload) return input.bytes;
+  if (typeof input === "string") return textEncoder.encode(input);
+  return input;
+}
+
+/** Sender handle for a unidirectional 0-RTT outbound stream over binary Control WS frames. */
+export class OutboundStream {
+  readonly streamId: number;
+  readonly channel: string;
+  private readonly client: AdbcomClient;
+  private closed = false;
+  private remoteError: AdbcomError | null = null;
+
+  constructor(client: AdbcomClient, streamId: number, channel: string) {
+    this.client = client;
+    this.streamId = streamId;
+    this.channel = channel;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  /** @internal */
+  _onRemoteClose(code: string, message: string): void {
+    this.closed = true;
+    this.remoteError = new AdbcomError(code, message);
+  }
+
+  /** Reliably writes bytes/text/Payload, auto-slicing into 64 KiB binary WS chunks. */
+  async write(data: PayloadInput): Promise<void> {
+    if (this.closed) {
+      throw this.remoteError ?? new AdbcomError("STREAM_CANCELLED", "Stream is already closed");
+    }
+    const bytes = toRawBytes(data);
+    for (let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE) {
+      if (this.closed) {
+        throw this.remoteError ?? new AdbcomError("STREAM_CANCELLED", "Stream closed mid-write");
+      }
+      const slice = bytes.subarray(offset, Math.min(offset + DEFAULT_STREAM_CHUNK_SIZE, bytes.byteLength));
+      this.client._sendStreamChunk(this.streamId, slice);
+    }
+  }
+
+  /** Non-blocking write mirroring `post()`; returns `false` if WS send buffer is congested. */
+  tryWrite(data: PayloadInput): boolean {
+    if (this.closed) return false;
+    if (!this.client._canSendStreamChunk()) return false;
+    const bytes = toRawBytes(data);
+    for (let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE) {
+      const slice = bytes.subarray(offset, Math.min(offset + DEFAULT_STREAM_CHUNK_SIZE, bytes.byteLength));
+      this.client._sendStreamChunk(this.streamId, slice);
+    }
+    return true;
+  }
+
+  /** Cleanly closes the stream (EOF). */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.client._closeOutboundStream(this.streamId, true);
+  }
+
+  /** Aborts the stream with an error so receivers fail instead of observing a clean EOF. */
+  abort(reason = "aborted"): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.client._closeOutboundStream(this.streamId, false, "HANDLER_ERROR", reason);
+  }
+}
+
+type StreamQueueItem =
+  | { kind: "chunk"; payload: Payload }
+  | { kind: "eof" }
+  | { kind: "error"; err: AdbcomError };
+
+/** Receiver handle for an incoming unidirectional stream (`for await (const chunk of stream)`). */
+export class InboundStream implements AsyncIterable<Payload> {
+  readonly streamId: number;
+  readonly src: string;
+  readonly channel: string;
+  readonly meta: StreamMeta;
+  private readonly client: AdbcomClient;
+  private readonly queue: StreamQueueItem[] = [];
+  private waiter: ((item: StreamQueueItem) => void) | null = null;
+  private finished = false;
+
+  constructor(
+    client: AdbcomClient,
+    streamId: number,
+    src: string,
+    channel: string,
+    meta: StreamMeta,
+  ) {
+    this.client = client;
+    this.streamId = streamId;
+    this.src = src;
+    this.channel = channel;
+    this.meta = meta;
+  }
+
+  get isFinished(): boolean {
+    return this.finished;
+  }
+
+  /** @internal */
+  _pushChunk(bytes: Uint8Array): void {
+    if (this.finished) return;
+    this.enqueue({ kind: "chunk", payload: new Payload(bytes, "base64") });
+  }
+
+  /** @internal */
+  _pushClose(ok: boolean, errCode?: string, errMsg?: string): void {
+    if (this.finished) return;
+    this.finished = true;
+    if (ok) {
+      this.enqueue({ kind: "eof" });
+    } else {
+      this.enqueue({
+        kind: "error",
+        err: new AdbcomError(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error"),
+      });
+    }
+  }
+
+  private enqueue(item: StreamQueueItem): void {
+    if (this.waiter) {
+      const resolve = this.waiter;
+      this.waiter = null;
+      resolve(item);
+    } else {
+      this.queue.push(item);
+    }
+  }
+
+  private nextItem(): Promise<StreamQueueItem> {
+    const queued = this.queue.shift();
+    if (queued) return Promise.resolve(queued);
+    return new Promise((resolve) => {
+      this.waiter = resolve;
+    });
+  }
+
+  /** Rejects this stream (typically right after inspecting `meta`) with `STREAM_REJECTED`. */
+  reject(reason = "rejected"): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.queue.length = 0;
+    this.enqueue({ kind: "eof" });
+    this.client._terminateInboundStream(this.streamId, "STREAM_REJECTED", reason);
+  }
+
+  /** Cancels this stream mid-transfer with `STREAM_CANCELLED`. */
+  cancel(reason = "cancelled"): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.queue.length = 0;
+    this.enqueue({ kind: "eof" });
+    this.client._terminateInboundStream(this.streamId, "STREAM_CANCELLED", reason);
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<Payload> {
+    try {
+      while (true) {
+        const item = await this.nextItem();
+        if (item.kind === "chunk") {
+          yield item.payload;
+        } else if (item.kind === "eof") {
+          return;
+        } else {
+          throw item.err;
+        }
+      }
+    } finally {
+      if (!this.finished) {
+        this.cancel("iterator exited before EOF");
+      }
+    }
+  }
+}
+
 /**
- * Channel-scoped handle exposing the 4 PC-side communication verbs:
- * `send`, `request`, `onMessage`, and `onRequest`.
+ * Channel-scoped handle exposing the PC-side communication verbs:
+ * `send`, `request`, `openStream`, `onMessage`, `onRequest`, and `onStream`.
  */
 export class AdbcomChannel {
   readonly name: string;
@@ -207,6 +394,11 @@ export class AdbcomChannel {
     return this.client._request(to, this.name, data, timeoutMs);
   }
 
+  /** Opens a 0-RTT unidirectional outbound stream to a single peer, a subset of peers, or `Target.ALL`. */
+  openStream(to: TargetInput, meta: StreamMeta = {}): OutboundStream {
+    return this.client._openStream(to, this.name, meta);
+  }
+
   /** Subscribes to incoming `DATA` messages on this channel. Call `cancel()` to unregister. */
   onMessage(listener: MessageListener): Subscription {
     return this.client._onMessage(this.name, listener);
@@ -215,6 +407,11 @@ export class AdbcomChannel {
   /** Registers an async handler for Android-initiated `REQ` frames on this channel. */
   onRequest(handler: RequestHandler): Subscription {
     return this.client._onRequest(this.name, handler);
+  }
+
+  /** Registers an async handler for incoming streams on this channel. Call `cancel()` to unregister. */
+  onStream(handler: StreamHandler): Subscription {
+    return this.client._onStream(this.name, handler);
   }
 }
 
@@ -227,10 +424,14 @@ export class AdbcomClient {
   private ws: WebSocket | null = null;
   private peersCache: PeerInfo[] = [];
   private callSeq = 1;
+  private streamSeq = 1;
 
   private readonly messageListeners = new Map<string, Set<MessageListener>>();
   private readonly anyMessageListeners = new Set<MessageListener>();
   private readonly requestHandlers = new Map<string, RequestHandler>();
+  private readonly streamHandlers = new Map<string, StreamHandler>();
+  private readonly outboundStreams = new Map<number, OutboundStream>();
+  private readonly inboundStreams = new Map<number, InboundStream>();
   private readonly peersListeners = new Set<PeersListener>();
   private readonly pendingCalls = new Map<
     string,
@@ -266,7 +467,14 @@ export class AdbcomClient {
     return new Promise((resolve, reject) => {
       let settled = false;
       const ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
       this.ws = ws;
+
+      ws.addEventListener("open", () => {
+        for (const ch of this.streamHandlers.keys()) {
+          ws.send(JSON.stringify({ action: "register_stream", ch }));
+        }
+      });
 
       ws.addEventListener("error", () => {
         if (!settled) {
@@ -282,9 +490,29 @@ export class AdbcomClient {
           pending.reject(new AdbcomError("INTERNAL_ERROR", "Control WebSocket closed"));
           this.pendingCalls.delete(id);
         }
+        for (const [sid, stream] of this.outboundStreams) {
+          stream._onRemoteClose("PEER_OFFLINE", "Control WebSocket closed");
+          this.outboundStreams.delete(sid);
+        }
+        for (const [sid, stream] of this.inboundStreams) {
+          stream._pushClose(false, "PEER_OFFLINE", "Control WebSocket closed");
+          this.inboundStreams.delete(sid);
+        }
       });
 
       ws.addEventListener("message", (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          const buf = new Uint8Array(event.data);
+          if (buf.byteLength >= 4) {
+            const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+            const streamId = view.getUint32(0, false);
+            const inbound = this.inboundStreams.get(streamId);
+            if (inbound) {
+              inbound._pushChunk(buf.subarray(4));
+            }
+          }
+          return;
+        }
         const msg = JSON.parse(String(event.data));
         if (msg.event === "peer_list") {
           this.peersCache = msg.peers ?? [];
@@ -439,6 +667,84 @@ export class AdbcomClient {
     };
   }
 
+  /** @internal */
+  _openStream(dst: TargetInput, ch: string, meta: StreamMeta): OutboundStream {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new AdbcomError("PEER_OFFLINE", "Control WebSocket is not connected");
+    }
+    const streamId = this.streamSeq++;
+    const stream = new OutboundStream(this, streamId, ch);
+    this.outboundStreams.set(streamId, stream);
+    this.ws.send(JSON.stringify({ action: "stream_open", stream_id: streamId, dst, ch, meta }));
+    return stream;
+  }
+
+  /** @internal */
+  _canSendStreamChunk(): boolean {
+    return !!this.ws && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 4 * 1024 * 1024;
+  }
+
+  /** @internal */
+  _sendStreamChunk(streamId: number, payload: Uint8Array): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new AdbcomError("PEER_OFFLINE", "Control WebSocket is not connected");
+    }
+    const frame = new Uint8Array(4 + payload.byteLength);
+    new DataView(frame.buffer).setUint32(0, streamId, false);
+    frame.set(payload, 4);
+    this.ws.send(frame);
+  }
+
+  /** @internal */
+  _closeOutboundStream(streamId: number, ok: boolean, errCode?: string, errMsg?: string): void {
+    this.outboundStreams.delete(streamId);
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          action: "stream_close",
+          stream_id: streamId,
+          ok,
+          err_code: errCode,
+          err_msg: errMsg,
+        }),
+      );
+    }
+  }
+
+  /** @internal */
+  _onStream(channel: string, handler: StreamHandler): Subscription {
+    this.streamHandlers.set(channel, handler);
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ action: "register_stream", ch: channel }));
+    }
+    return {
+      cancel: () => {
+        if (this.streamHandlers.get(channel) === handler) {
+          this.streamHandlers.delete(channel);
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({ action: "unregister_stream", ch: channel }));
+          }
+        }
+      },
+    };
+  }
+
+  /** @internal */
+  _terminateInboundStream(streamId: number, errCode: string, errMsg: string): void {
+    this.inboundStreams.delete(streamId);
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          action: "stream_close",
+          stream_id: streamId,
+          ok: false,
+          err_code: errCode,
+          err_msg: errMsg,
+        }),
+      );
+    }
+  }
+
   private emitPeers(): void {
     const snapshot = [...this.peersCache];
     for (const listener of this.peersListeners) {
@@ -518,6 +824,45 @@ export class AdbcomClient {
               String(msg.err_msg ?? "request failed"),
             ),
           );
+        }
+        break;
+      }
+      case "stream_open": {
+        const sid = Number(msg.stream_id);
+        const src = String(msg.src ?? "");
+        const ch = String(msg.ch ?? "");
+        const meta = (msg.meta as StreamMeta) ?? {};
+        const stream = new InboundStream(this, sid, src, ch, meta);
+        this.inboundStreams.set(sid, stream);
+        const handler = this.streamHandlers.get(ch);
+        if (!handler) {
+          stream.reject(`no stream handler registered for channel '${ch}'`);
+          break;
+        }
+        void Promise.resolve(handler(stream))
+          .catch(() => {
+            if (!stream.isFinished) stream.cancel("stream handler threw");
+          })
+          .finally(() => {
+            if (!stream.isFinished) stream.cancel("stream handler returned before EOF");
+          });
+        break;
+      }
+      case "stream_close": {
+        const sid = Number(msg.stream_id);
+        const ok = Boolean(msg.ok);
+        const errCode = msg.err_code ? String(msg.err_code) : undefined;
+        const errMsg = msg.err_msg ? String(msg.err_msg) : undefined;
+        const inbound = this.inboundStreams.get(sid);
+        if (inbound) {
+          this.inboundStreams.delete(sid);
+          inbound._pushClose(ok, errCode, errMsg);
+          break;
+        }
+        const outbound = this.outboundStreams.get(sid);
+        if (outbound && !ok) {
+          this.outboundStreams.delete(sid);
+          outbound._onRemoteClose(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error");
         }
         break;
       }

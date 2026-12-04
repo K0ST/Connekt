@@ -20,17 +20,18 @@ def encode_frame(
     payload: bytes = b"",
     req_id: int = 0,
     flags: int = 0,
+    stream_id: int = 0,
 ) -> bytes:
     hdr = json.dumps(header_obj).encode("utf-8") if header_obj is not None else b""
-    fixed = struct.pack(">2sBBBIIHI", b"AC", 1, frame_type, flags, req_id, 0, len(hdr), len(payload))
+    fixed = struct.pack(">2sBBBIIHI", b"AC", 1, frame_type, flags, req_id, stream_id, len(hdr), len(payload))
     return fixed + hdr + payload
 
 
 def decode_frame(data: bytes):
-    _, _, ftype, flags, req_id, _, hdr_len, payload_len = struct.unpack(">2sBBBIIHI", data[:19])
+    _, _, ftype, flags, req_id, stream_id, hdr_len, payload_len = struct.unpack(">2sBBBIIHI", data[:19])
     hdr = json.loads(data[19 : 19 + hdr_len].decode("utf-8")) if hdr_len else {}
     payload = data[19 + hdr_len : 19 + hdr_len + payload_len]
-    return ftype, flags, req_id, hdr, payload
+    return ftype, flags, req_id, stream_id, hdr, payload
 
 
 class PythonClientIntegrationTest(unittest.TestCase):
@@ -53,6 +54,12 @@ class PythonClientIntegrationTest(unittest.TestCase):
             dev_ws = SimpleWebSocket.connect(daemon.ready["device_ws_url"])
             dev_got_resp = threading.Event()
             dev_resp_holder = []
+            dev_stream_done = threading.Event()
+            dev_stream_buf = bytearray()
+            dev_stream_meta = {}
+            dev_stream_sid = [0]
+            dev_reject_done = threading.Event()
+            dev_reject_hdr = {}
 
             def _dev_loop() -> None:
                 while True:
@@ -62,7 +69,7 @@ class PythonClientIntegrationTest(unittest.TestCase):
                     opcode, raw = item
                     if opcode != OPCODE_BINARY:
                         continue
-                    ftype, _, req_id, hdr, payload = decode_frame(raw)
+                    ftype, _, req_id, stream_id, hdr, payload = decode_frame(raw)
                     if ftype == 0x11 and hdr.get("ch") == "echo":
                         dev_ws.send_binary(
                             encode_frame(
@@ -75,6 +82,16 @@ class PythonClientIntegrationTest(unittest.TestCase):
                     elif ftype == 0x12 and req_id == 91:
                         dev_resp_holder.append(payload)
                         dev_got_resp.set()
+                    elif ftype == 0x20 and hdr.get("ch") == "py_stream":
+                        dev_stream_sid[0] = stream_id
+                        dev_stream_meta.update(hdr.get("meta") or {})
+                    elif ftype == 0x21 and stream_id == dev_stream_sid[0]:
+                        dev_stream_buf.extend(payload)
+                    elif ftype == 0x22 and stream_id == dev_stream_sid[0]:
+                        dev_stream_done.set()
+                    elif ftype == 0x22 and stream_id == 61:
+                        dev_reject_hdr.update(hdr)
+                        dev_reject_done.set()
 
             dev_thread = threading.Thread(target=_dev_loop, daemon=True)
             dev_thread.start()
@@ -147,6 +164,46 @@ class PythonClientIntegrationTest(unittest.TestCase):
             with self.assertRaises(AdbcomError) as ctx:
                 client.channel("log").send("missing/app", "hi")
             self.assertEqual(ctx.exception.code, "PEER_OFFLINE")
+
+            # 5. PC -> Device binary streaming (`with open_stream(...) as s:`).
+            with client.channel("py_stream").open_stream(peer_id, meta={"fmt": "raw"}) as s:
+                s.write("py-part1+")
+                s.write(b"py-part2")
+            self.assertTrue(dev_stream_done.wait(timeout=3.0))
+            self.assertEqual(dev_stream_meta, {"fmt": "raw"})
+            self.assertEqual(bytes(dev_stream_buf), b"py-part1+py-part2")
+
+            # 6. Device -> PC streaming with early reject on bad meta & iteration on good meta.
+            py_up_done = threading.Event()
+            py_up_chunks = []
+
+            def _on_py_up(stream) -> None:
+                if stream.meta.get("allow") != "yes":
+                    stream.reject("denied by meta")
+                    return
+                for c in stream:
+                    py_up_chunks.append(c.bytes)
+                py_up_done.set()
+
+            up_sub = client.channel("py_up").on_stream(_on_py_up)
+            # 6a. Bad meta -> STREAM_REJECTED back to device.
+            dev_ws.send_binary(
+                encode_frame(0x20, {"src": peer_id, "dst": "pc", "ch": "py_up", "meta": {"allow": "no"}}, stream_id=61)
+            )
+            self.assertTrue(dev_reject_done.wait(timeout=3.0))
+            self.assertEqual(dev_reject_hdr.get("err_code"), "STREAM_REJECTED")
+            self.assertEqual(dev_reject_hdr.get("err_msg"), "denied by meta")
+
+            # 6b. Good meta -> received cleanly.
+            dev_ws.send_binary(
+                encode_frame(0x20, {"src": peer_id, "dst": "pc", "ch": "py_up", "meta": {"allow": "yes"}}, stream_id=62)
+            )
+            dev_ws.send_binary(encode_frame(0x21, None, b"hello-", stream_id=62))
+            dev_ws.send_binary(encode_frame(0x21, None, b"stream", stream_id=62))
+            dev_ws.send_binary(encode_frame(0x22, None, b"", stream_id=62))
+            self.assertTrue(py_up_done.wait(timeout=3.0))
+            self.assertEqual(b"".join(py_up_chunks), b"hello-stream")
+            up_sub.cancel()
 
             dev_ws.close()
 

@@ -2,7 +2,7 @@ pub mod api;
 pub mod ws_control;
 pub mod ws_device;
 
-use adbcom_core::{AdbcomHub, ErrorCode};
+use adbcom_core::{AdbcomHub, ErrorCode, InboundStream};
 use axum::extract::DefaultBodyLimit;
 use axum::response::Html;
 use axum::routing::{get, post};
@@ -10,11 +10,11 @@ use axum::Router;
 use bytes::Bytes;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 
@@ -48,21 +48,26 @@ pub struct DaemonState {
     pub hub: AdbcomHub,
     pub config: ControlServerConfig,
     pub control_client_count: AtomicUsize,
+    pub next_control_client_id: AtomicU64,
     /// Pending Android-initiated requests waiting for a Control API client `respond` action.
     /// Keyed by `(src_peer_id, req_id)`.
     pub pending_inbound_reqs:
         Mutex<HashMap<(String, u32), oneshot::Sender<Result<Bytes, (ErrorCode, String)>>>>,
+    /// Control API clients that registered `on_stream` handlers keyed by channel name.
+    pub control_stream_handlers: RwLock<HashMap<String, (u64, mpsc::Sender<InboundStream>)>>,
 }
 
 impl DaemonState {
-    /// Creates shared daemon state and installs a fallback request handler on `hub` so
-    /// Android-initiated `REQ` frames can be answered by connected Control API WebSocket clients.
+    /// Creates shared daemon state and installs fallback request/stream handlers on `hub` so
+    /// Android-initiated `REQ` and `STREAM_OPEN` frames can be handled by Control API WS clients.
     pub async fn new(hub: AdbcomHub, config: ControlServerConfig) -> Arc<Self> {
         let state = Arc::new(Self {
             hub: hub.clone(),
             config,
             control_client_count: AtomicUsize::new(0),
+            next_control_client_id: AtomicU64::new(1),
             pending_inbound_reqs: Mutex::new(HashMap::new()),
+            control_stream_handlers: RwLock::new(HashMap::new()),
         });
 
         let weak_state = Arc::downgrade(&state);
@@ -100,6 +105,42 @@ impl DaemonState {
                             format!("control client did not respond within {timeout:?}"),
                         ))
                     }
+                }
+            }
+        })
+        .await;
+
+        let weak_stream_state = Arc::downgrade(&state);
+        hub.set_fallback_stream_handler(move |stream| {
+            let weak_stream_state = weak_stream_state.clone();
+            async move {
+                let Some(state) = weak_stream_state.upgrade() else {
+                    stream
+                        .terminate_with_code(ErrorCode::InternalError, "daemon shut down")
+                        .await;
+                    return;
+                };
+                let target = {
+                    let map = state.control_stream_handlers.read().await;
+                    map.get(stream.channel()).map(|(_, tx)| tx.clone())
+                };
+                let Some(tx) = target else {
+                    let ch = stream.channel().to_string();
+                    stream
+                        .terminate_with_code(
+                            ErrorCode::NoHandler,
+                            format!("no stream handler registered for channel '{ch}'"),
+                        )
+                        .await;
+                    return;
+                };
+                if let Err(mpsc::error::SendError(returned)) = tx.send(stream).await {
+                    returned
+                        .terminate_with_code(
+                            ErrorCode::NoHandler,
+                            "control stream handler disconnected",
+                        )
+                        .await;
                 }
             }
         })

@@ -1,8 +1,15 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
-import { AdbcomClient, AdbcomError, Payload, Target } from "./index.ts";
+import {
+  AdbcomClient,
+  AdbcomError,
+  InboundStream,
+  OutboundStream,
+  Payload,
+  Target,
+} from "./index.ts";
 
-export { AdbcomClient, AdbcomError, Payload, Target };
+export { AdbcomClient, AdbcomError, InboundStream, OutboundStream, Payload, Target };
 
 export interface SpawnDaemonOptions {
   /** Path to the `adbcom-daemon` binary (defaults to `"adbcom-daemon"` on PATH). */

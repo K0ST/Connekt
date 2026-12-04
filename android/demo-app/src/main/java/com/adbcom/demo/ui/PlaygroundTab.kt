@@ -82,6 +82,12 @@ private enum class SdkMethod(
         summary = "Returns Boolean immediately. Accepts 1 target, a list of peers, or Target.ALL.",
         cta = "Run post()",
     ),
+    OPEN_STREAM(
+        label = "openStream()",
+        title = "Zero-copy multiplexed stream",
+        summary = "0-RTT chunked stream with meta & backpressure. Supports 1 target, subset, or Target.ALL.",
+        cta = "Run openStream() (256 KB)",
+    ),
     ON_REQUEST(
         label = "onRequest()",
         title = "Register RPC handler",
@@ -146,7 +152,7 @@ fun PlaygroundTab(
     val effectiveMultiTargets = remember(multiTargets, validTargetIds) {
         multiTargets.filter { it in validTargetIds }.ifEmpty { listOf(Target.PC) }
     }
-    val isMultiMethod = method == SdkMethod.SEND || method == SdkMethod.POST
+    val isMultiMethod = method == SdkMethod.SEND || method == SdkMethod.POST || method == SdkMethod.OPEN_STREAM
     val snippetTargets = if (isMultiMethod) effectiveMultiTargets else listOf(selectedTarget)
 
     fun toggleMultiTarget(id: String) {
@@ -306,6 +312,50 @@ fun PlaygroundTab(
         )
     }
 
+    fun doOpenStream(targets: List<String> = effectiveMultiTargets) {
+        scope.launch {
+            busy = true
+            val isMany = targets.size > 1
+            val logPeer = if (isMany) "${targets.size} targets" else targets.first()
+            val streamCh = if (ch == "echo") "stream_demo" else ch
+            val start = System.nanoTime()
+            try {
+                val meta = mapOf("mime" to "application/octet-stream", "source" to BuildConfig.DEMO_NAME)
+                val data = ByteArray(256 * 1024) { i -> (i and 0xFF).toByte() }
+                val stream = if (isMany) {
+                    Adbcom.channel(streamCh).openStream(to = targets, meta = meta)
+                } else {
+                    Adbcom.channel(streamCh).openStream(to = targets.first(), meta = meta)
+                }
+                stream.use { s ->
+                    s.write(data)
+                }
+                val elapsedMs = (System.nanoTime() - start) / 1_000_000.0
+                result = CallResult(
+                    ok = true,
+                    verb = "openStream()",
+                    badge = "EOF",
+                    rttMs = elapsedMs,
+                    size = data.size,
+                    body = "Streamed 256 KB (4 x 64 KB zero-JSON chunks) on \"$streamCh\" to $logPeer.",
+                )
+                app.recordLog(
+                    LogDirection.OUT_DATA,
+                    streamCh,
+                    logPeer,
+                    String.format(Locale.US, "stream 256 KB -> %s (%.1f ms)", logPeer, elapsedMs),
+                    data.size,
+                    targets = if (isMany) targets else emptyList(),
+                )
+            } catch (t: Throwable) {
+                result = CallResult(false, "openStream()", "Error", null, null, t.message ?: t.javaClass.simpleName)
+                app.recordLog(LogDirection.ERROR, streamCh, logPeer, "openStream failed: ${t.message}")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
@@ -392,8 +442,8 @@ fun PlaygroundTab(
                 Spacer(Modifier.height(14.dp))
 
                 when (method) {
-                    SdkMethod.REQUEST, SdkMethod.REQUEST_ASYNC, SdkMethod.SEND, SdkMethod.POST -> {
-                        val allowsBroadcast = method == SdkMethod.SEND || method == SdkMethod.POST
+                    SdkMethod.REQUEST, SdkMethod.REQUEST_ASYNC, SdkMethod.SEND, SdkMethod.POST, SdkMethod.OPEN_STREAM -> {
+                        val allowsBroadcast = method == SdkMethod.SEND || method == SdkMethod.POST || method == SdkMethod.OPEN_STREAM
                         FieldLabel(
                             text = if (allowsBroadcast) "Recipients" else "Target",
                             trailing = if (allowsBroadcast) {
@@ -499,6 +549,7 @@ fun PlaygroundTab(
                                     SdkMethod.REQUEST_ASYNC -> doRequestAsync()
                                     SdkMethod.SEND -> doSend()
                                     SdkMethod.POST -> doPost()
+                                    SdkMethod.OPEN_STREAM -> doOpenStream()
                                     else -> Unit
                                 }
                             },
@@ -747,6 +798,9 @@ private fun buildAndroidSnippet(
                     "${decl}boolean ok = Adbcom.channel(\"$ch\")\n  .post(\"$text\", $dst);"
             SdkMethod.POST ->
                 "${decl}boolean queued = Adbcom.channel(\"$ch\")\n  .post(\"$text\", $dst);"
+            SdkMethod.OPEN_STREAM ->
+                "// Stream API uses Kotlin coroutines (openStream / write / close):\n" +
+                    "${decl}// Adbcom.channel(\"stream_demo\").openStream($dst, meta)"
             SdkMethod.ON_REQUEST ->
                 "Subscription sub = Adbcom.channel(\"toggle_test\")\n" +
                     "    .onRequest((req, cont) -> Payload.of(\"ok:\" + req.getText()));\n" +
@@ -777,6 +831,13 @@ private fun buildAndroidSnippet(
             "${decl}Adbcom.channel(\"$ch\")\n  .send(\"$text\", to = $dst)"
         SdkMethod.POST ->
             "${decl}val queued = Adbcom.channel(\"$ch\")\n  .post(\"$text\", to = $dst)"
+        SdkMethod.OPEN_STREAM -> {
+            val streamCh = if (ch == "echo") "stream_demo" else ch
+            "${decl}val meta = mapOf(\"mime\" to \"application/octet-stream\")\n" +
+                "Adbcom.channel(\"$streamCh\").openStream($dst, meta).use { s ->\n" +
+                "  s.write(chunkBytes)\n" +
+                "}"
+        }
         SdkMethod.ON_REQUEST ->
             "val sub = Adbcom.channel(\"toggle_test\").onRequest { req ->\n" +
                 "    Payload.of(\"ok:\${req.text}\")\n" +

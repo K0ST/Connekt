@@ -172,6 +172,7 @@ internal data class RouteHeader(
     val dst: String,
     val ch: String,
     val dsts: List<String> = emptyList(),
+    val meta: Map<String, String> = emptyMap(),
     val errCode: ErrorCode? = null,
     val errMsg: String? = null,
 ) {
@@ -181,6 +182,11 @@ internal data class RouteHeader(
             put("dst", dst)
             if (dsts.isNotEmpty()) put("dsts", JSONArray(dsts))
             put("ch", ch)
+            if (meta.isNotEmpty()) {
+                val metaObj = JSONObject()
+                meta.forEach { (k, v) -> metaObj.put(k, v) }
+                put("meta", metaObj)
+            }
             if (errCode != null) put("err_code", errCode.wireName)
             if (errMsg != null) put("err_msg", errMsg)
         }.toString()
@@ -197,11 +203,24 @@ internal data class RouteHeader(
             } else {
                 emptyList()
             }
+            val metaObj = obj.optJSONObject("meta")
+            val parsedMeta = if (metaObj != null && metaObj.length() > 0) {
+                buildMap {
+                    val keys = metaObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        put(k, metaObj.optString(k, ""))
+                    }
+                }
+            } else {
+                emptyMap()
+            }
             return RouteHeader(
                 src = obj.optString("src", ""),
                 dst = obj.optString("dst", ""),
                 ch = obj.optString("ch", ""),
                 dsts = parsedDsts,
+                meta = parsedMeta,
                 errCode = errCodeStr?.let { ErrorCode.fromWire(it) },
                 errMsg = errMsgStr,
             )

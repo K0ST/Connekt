@@ -230,6 +230,7 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
             dst: PEER_PC.into(),
             dsts: Vec::new(),
             ch: "bin".into(),
+            meta: Default::default(),
             err_code: None,
             err_msg: None,
         },
@@ -278,7 +279,8 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
                 dst: PEER_PC.into(),
                 dsts: Vec::new(),
                 ch: "bench_sink".into(),
-                err_code: None,
+                meta: Default::default(),
+            err_code: None,
                 err_msg: None,
             },
             Bytes::from_static(b"4MiB-ok"),
@@ -328,6 +330,7 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
             dst: PEER_PC.into(),
             dsts: Vec::new(),
             ch: "unhandled".into(),
+            meta: Default::default(),
             err_code: None,
             err_msg: None,
         },
@@ -394,7 +397,8 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
                 dst: PEER_PC.into(),
                 dsts: Vec::new(),
                 ch: "ignored_ch".into(),
-                err_code: None,
+                meta: Default::default(),
+            err_code: None,
                 err_msg: None,
             },
             Bytes::from_static(b"skip-me"),
@@ -412,7 +416,8 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
                 dst: PEER_PC.into(),
                 dsts: Vec::new(),
                 ch: "network".into(),
-                err_code: None,
+                meta: Default::default(),
+            err_code: None,
                 err_msg: None,
             },
             Bytes::from_static(b"GET /users 200"),
@@ -460,7 +465,8 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
                 dst: PEER_PC.into(),
                 dsts: Vec::new(),
                 ch: "layout".into(),
-                err_code: None,
+                meta: Default::default(),
+            err_code: None,
                 err_msg: None,
             },
             Bytes::from_static(b"<root/>"),
@@ -492,7 +498,8 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
                 dst: PEER_PC.into(),
                 dsts: Vec::new(),
                 ch: "mock".into(),
-                err_code: None,
+                meta: Default::default(),
+            err_code: None,
                 err_msg: None,
             },
             Bytes::from_static(b"/api/config"),
@@ -675,7 +682,8 @@ async fn ws_control_opt_in_traffic_telemetry_captures_all_routes() {
                 dst: "dev1/com.app.b".into(),
                 dsts: Vec::new(),
                 ch: "relay_ping".into(),
-                err_code: None,
+                meta: Default::default(),
+            err_code: None,
                 err_msg: None,
             },
             Bytes::from_static(b"hello-b"),
@@ -774,7 +782,8 @@ async fn multicast_send_fans_out_only_to_selected_subset_from_pc_and_peer() {
                 dst: String::new(),
                 dsts: vec!["d1/appC".into(), PEER_PC.into(), "d1/appA".into()],
                 ch: "peer_multi".into(),
-                err_code: None,
+                meta: Default::default(),
+            err_code: None,
                 err_msg: None,
             },
             Bytes::from_static(b"from-a-to-c-and-pc"),
@@ -812,4 +821,205 @@ async fn multicast_send_fans_out_only_to_selected_subset_from_pc_and_peer() {
     }
     assert!(saw_pc_msg, "expected PC delivery for peer multicast including pc");
     assert!(saw_traffic_dsts, "expected traffic telemetry with dsts array");
+}
+
+#[tokio::test]
+async fn ws_control_binary_streaming_multicast_and_early_reject() {
+    use adbcom_core::ErrorCode;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let daemon = TestDaemon::start().await;
+    let (ws, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .expect("connect control ws");
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let _ = ws_rx.next().await; // initial peer_list
+
+    let mut peer_a = connect_mock_peer(&daemon.hub, "s1/appA", "com.a").await;
+    let mut peer_b = connect_mock_peer(&daemon.hub, "s1/appB", "com.b").await;
+
+    // 1. Control client opens multicast stream to [s1/appA, s1/appB] and sends binary chunks!
+    ws_tx
+        .send(Message::Text(
+            json!({
+                "action": "stream_open",
+                "stream_id": 10,
+                "dst": ["s1/appA", "s1/appB"],
+                "ch": "ws_files",
+                "meta": { "name": "test.bin" }
+            })
+            .to_string().into(),
+        ))
+        .await
+        .unwrap();
+
+    let mut bin_chunk = Vec::new();
+    bin_chunk.extend_from_slice(&10u32.to_be_bytes());
+    bin_chunk.extend_from_slice(b"binary-chunk-payload");
+    ws_tx.send(Message::Binary(bin_chunk.into())).await.unwrap();
+    ws_tx
+        .send(Message::Text(
+            json!({ "action": "stream_close", "stream_id": 10, "ok": true }).to_string().into(),
+        ))
+        .await
+        .unwrap();
+
+    for peer in [&mut peer_a, &mut peer_b] {
+        let open = recv_non_peer_list(peer).await;
+        assert_eq!(open.frame_type, FrameType::StreamOpen);
+        let hdr: RouteHeader = open.parse_header().unwrap();
+        assert_eq!(hdr.meta.get("name").map(String::as_str), Some("test.bin"));
+        let chunk = recv_non_peer_list(peer).await;
+        assert_eq!(chunk.frame_type, FrameType::StreamChunk);
+        assert!(chunk.header.is_empty());
+        assert_eq!(chunk.payload, Bytes::from_static(b"binary-chunk-payload"));
+        let close = recv_non_peer_list(peer).await;
+        assert_eq!(close.frame_type, FrameType::StreamClose);
+        assert!(!close.is_error());
+    }
+
+    // 2. Control client registers `on_stream` for "ws_upload" and receives binary chunks, then rejects a bad meta stream!
+    ws_tx
+        .send(Message::Text(
+            json!({ "action": "register_stream", "ch": "ws_upload" }).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let mut good_meta = std::collections::BTreeMap::new();
+    good_meta.insert("mime".into(), "image/png".into());
+    write_frame(
+        &mut peer_a,
+        &Frame::with_json_header(
+            FrameType::StreamOpen,
+            &RouteHeader {
+                src: "s1/appA".into(),
+                dst: PEER_PC.into(),
+                ch: "ws_upload".into(),
+                meta: good_meta,
+                ..Default::default()
+            },
+            Bytes::new(),
+        )
+        .unwrap()
+        .with_stream_id(33),
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut peer_a,
+        &Frame {
+            version: 1,
+            frame_type: FrameType::StreamChunk,
+            flags: 0,
+            req_id: 0,
+            stream_id: 33,
+            header: Bytes::new(),
+            payload: Bytes::from_static(b"png-bytes"),
+        },
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut peer_a,
+        &Frame::new(FrameType::StreamClose).with_stream_id(33),
+    )
+    .await
+    .unwrap();
+
+    let mut opened_sid = 0u32;
+    let mut got_bin = Vec::new();
+    let mut got_eof = false;
+    for _ in 0..16 {
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        match msg {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["event"] == "stream_open" {
+                    assert_eq!(v["ch"], "ws_upload");
+                    assert_eq!(v["meta"]["mime"], "image/png");
+                    opened_sid = v["stream_id"].as_u64().unwrap() as u32;
+                } else if v["event"] == "stream_close"
+                    && v["stream_id"].as_u64() == Some(opened_sid as u64)
+                {
+                    assert_eq!(v["ok"], true);
+                    got_eof = true;
+                    break;
+                }
+            }
+            Message::Binary(b) => {
+                let sid = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                assert_eq!(sid, opened_sid);
+                got_bin.extend_from_slice(&b[4..]);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(got_bin, b"png-bytes");
+    assert!(got_eof);
+
+    // 2b. Bad meta stream -> Control client sends StreamClose(STREAM_REJECTED) -> Peer A receives STREAM_REJECTED!
+    let mut bad_meta = std::collections::BTreeMap::new();
+    bad_meta.insert("mime".into(), "video/mp4".into());
+    write_frame(
+        &mut peer_a,
+        &Frame::with_json_header(
+            FrameType::StreamOpen,
+            &RouteHeader {
+                src: "s1/appA".into(),
+                dst: PEER_PC.into(),
+                ch: "ws_upload".into(),
+                meta: bad_meta,
+                ..Default::default()
+            },
+            Bytes::new(),
+        )
+        .unwrap()
+        .with_stream_id(34),
+    )
+    .await
+    .unwrap();
+
+    let mut bad_sid = 0u32;
+    for _ in 0..10 {
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(t) = msg {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["event"] == "stream_open" && v["meta"]["mime"] == "video/mp4" {
+                bad_sid = v["stream_id"].as_u64().unwrap() as u32;
+                break;
+            }
+        }
+    }
+    assert_ne!(bad_sid, 0);
+    ws_tx
+        .send(Message::Text(
+            json!({
+                "action": "stream_close",
+                "stream_id": bad_sid,
+                "ok": false,
+                "err_code": "STREAM_REJECTED",
+                "err_msg": "no videos"
+            })
+            .to_string().into(),
+        ))
+        .await
+        .unwrap();
+
+    let rej = recv_non_peer_list(&mut peer_a).await;
+    assert_eq!(rej.frame_type, FrameType::StreamClose);
+    assert_eq!(rej.stream_id, 34);
+    assert!(rej.is_error());
+    let rhdr: RouteHeader = rej.parse_header().unwrap();
+    assert_eq!(rhdr.err_code, Some(ErrorCode::StreamRejected));
+    assert_eq!(rhdr.err_msg.as_deref(), Some("no videos"));
 }

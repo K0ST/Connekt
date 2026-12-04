@@ -1,5 +1,6 @@
 use crate::error::ErrorCode;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
 
 /// Reserved routing address for the PC Hub itself.
 pub const PEER_PC: &str = "pc";
@@ -119,17 +120,23 @@ pub struct PeerListHeader {
     pub peers: Vec<PeerInfo>,
 }
 
-/// JSON header for `DATA`, `REQ`, and `RESP` frames.
+/// JSON header for `DATA`, `REQ`, `RESP`, `STREAM_OPEN`, and error `STREAM_CLOSE` frames.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteHeader {
+    #[serde(default)]
     pub src: String,
     #[serde(default)]
     pub dst: String,
-    /// Optional multicast destination list for unidirectional `DATA` frames.
+    /// Optional multicast destination list for unidirectional `DATA` and `STREAM_OPEN` frames.
     /// Omitted on the wire when empty so unicast/broadcast frames have zero overhead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dsts: Vec<String>,
+    #[serde(default)]
     pub ch: String,
+    /// Optional lightweight key-value metadata carried once on `STREAM_OPEN`.
+    /// Omitted on the wire when empty so non-stream frames have zero overhead.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meta: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err_code: Option<ErrorCode>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -9,7 +9,9 @@ enum class ErrorCode(val wireName: String) {
     NO_HANDLER("NO_HANDLER"),
     HANDLER_ERROR("HANDLER_ERROR"),
     INVALID_REQUEST("INVALID_REQUEST"),
-    INTERNAL_ERROR("INTERNAL_ERROR");
+    INTERNAL_ERROR("INTERNAL_ERROR"),
+    STREAM_REJECTED("STREAM_REJECTED"),
+    STREAM_CANCELLED("STREAM_CANCELLED");
 
     companion object {
         fun fromWire(value: String?): ErrorCode {

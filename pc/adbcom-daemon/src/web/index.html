@@ -609,6 +609,7 @@
             <div id="methodSeg" class="method-seg" role="tablist" aria-label="SDK methods">
               <button class="on" data-method="request">request()</button>
               <button data-method="send">send()</button>
+              <button data-method="stream">openStream()</button>
               <button data-method="onMessage">onMessage()</button>
               <button data-method="onRequest">onRequest()</button>
               <button data-method="peers">peers()</button>
@@ -1431,6 +1432,12 @@
         desc: 'Push a one-way message to one peer, a multi-selected group, or Broadcast (*).',
         cta: 'Run send()',
       },
+      stream: {
+        summary: 'Zero-copy 0-RTT chunked stream with meta & early reject. Supports 1 target, subset, or (*).',
+        title: 'Try openStream()',
+        desc: 'Streams 256 KB (4 x 64 KB binary WS frames, zero JSON headers) to selected recipient(s).',
+        cta: 'Run openStream() (256 KB)',
+      },
       onMessage: {
         summary: 'Subscribe to real-time DATA streams pushed by Android apps.',
         title: 'Try onMessage()',
@@ -1510,7 +1517,7 @@
       const m = state.studio.method;
       const isBroadcast = state.target === '*';
       const p = peerById(state.target);
-      const showCh = m === 'request' || m === 'send';
+      const showCh = m === 'request' || m === 'send' || m === 'stream';
       const showPayload = m === 'request' || m === 'send';
       const showTimeout = m === 'request';
       $('fieldChannel').hidden = !showCh;
@@ -1519,7 +1526,7 @@
       $('sendDataBtn').hidden = true;
 
       const extra = $('studioExtra');
-      if (m === 'send') {
+      if (m === 'send' || m === 'stream') {
         const picked = effectiveSendTargets();
         const allOn = picked.includes('*');
         const labelHint = allOn ? 'Broadcast (*)' : `${picked.length} selected (multi-select)`;
@@ -1567,7 +1574,7 @@
       btn.innerHTML = m === 'request' ? `${meta.cta} <span class="kbd">&#8984;&#8629;</span>` : meta.cta;
       const needsPeer = m === 'request' || m === 'onMessage';
       $('broadcastHint').hidden = !(needsPeer && isBroadcast);
-      const sendDisabled = m === 'send' && effectiveSendTargets().length === 0;
+      const sendDisabled = (m === 'send' || m === 'stream') && effectiveSendTargets().length === 0;
       btn.disabled = (needsPeer && (isBroadcast || !p)) || sendDisabled;
     }
 
@@ -1645,6 +1652,39 @@
         }
         return `curl -s -X POST http://127.0.0.1:9527/api/v1/send \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ dst: sendDstWire, ch, payload: rawPayload })}'`;
       }
+      if (m === 'stream') {
+        const picked = effectiveSendTargets();
+        const sendAll = picked.includes('*') || picked.length === 0;
+        const sendMulti = !sendAll && picked.length > 1;
+        const streamCh = ch === 'echo' ? 'stream_demo' : ch;
+        const metaTs = '{ mime: "application/octet-stream" }';
+        if (lang === 'ts') {
+          if (sendAll) return `const s = client.channel(${JSON.stringify(streamCh)}).openStream(Target.ALL, ${metaTs});\nawait s.write(chunkBytes);\ns.close();`;
+          if (sendMulti) {
+            const lines = picked.map((id) => `  ${JSON.stringify(id)},${peerLabelComment(id, '//')}`).join('\n');
+            return `const targets = [\n${lines}\n];\n\nconst s = client.channel(${JSON.stringify(streamCh)}).openStream(targets, ${metaTs});\nawait s.write(chunkBytes);\ns.close();`;
+          }
+          return `const peerId = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nconst s = client.channel(${JSON.stringify(streamCh)}).openStream(peerId, ${metaTs});\nawait s.write(chunkBytes);\ns.close();`;
+        }
+        if (lang === 'py') {
+          if (sendAll) return `with client.channel(${JSON.stringify(streamCh)}).open_stream(Target.ALL, {"mime": "application/octet-stream"}) as s:\n    s.write(chunk_bytes)`;
+          if (sendMulti) {
+            const lines = picked.map((id) => `    ${JSON.stringify(id)},${peerLabelComment(id, ' #')}`).join('\n');
+            return `targets = [\n${lines}\n]\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(targets, {"mime": "application/octet-stream"}) as s:\n    s.write(chunk_bytes)`;
+          }
+          return `peer_id = ${JSON.stringify(picked[0])}${peerLabelComment(picked[0], ' #')}\n\nwith client.channel(${JSON.stringify(streamCh)}).open_stream(peer_id, {"mime": "application/octet-stream"}) as s:\n    s.write(chunk_bytes)`;
+        }
+        if (lang === 'rust') {
+          if (sendAll) return `let s = hub.channel(${JSON.stringify(streamCh)}).open_stream(PEER_BROADCAST, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
+          if (sendMulti) {
+            const lines = picked.map((id) => `    ${JSON.stringify(id)},${peerLabelComment(id, '//')}`).join('\n');
+            return `let targets = [\n${lines}\n];\n\nlet s = hub.channel(${JSON.stringify(streamCh)}).open_stream(targets, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
+          }
+          return `let peer_id = ${JSON.stringify(picked[0])};${peerLabelComment(picked[0], '//')}\n\nlet s = hub.channel(${JSON.stringify(streamCh)}).open_stream(peer_id, meta).await?;\ns.write(chunk_bytes).await?;\ns.close().await?;`;
+        }
+        const wireDst = sendAll ? '*' : (sendMulti ? picked : picked[0]);
+        return `# Over WS /api/v1/control:\n# 1) Text: ${JSON.stringify({ action: 'stream_open', stream_id: 1, dst: wireDst, ch: streamCh, meta: { mime: 'application/octet-stream' } })}\n# 2) Binary frames: [4-byte BE stream_id][raw chunk bytes]\n# 3) Text: {"action":"stream_close","stream_id":1,"ok":true}`;
+      }
       if (m === 'onMessage') {
         if (lang === 'ts') return state.studio.subCh
           ? `const sub = client.channel(${JSON.stringify(subCh)}).onMessage((msg) => {\n  console.log(msg.src, msg.text);\n});\n// sub.cancel();`
@@ -1703,6 +1743,7 @@
       const m = state.studio.method;
       if (m === 'request') return sendRequest();
       if (m === 'send') return sendData();
+      if (m === 'stream') return sendDemoStream();
       if (m === 'onMessage') {
         if (state.target === '*') return;
         try {
@@ -1728,6 +1769,50 @@
           renderResponse(false, `<span class="tag err">Error</span>`, esc(err.message));
         }
       }
+    }
+
+    let webStreamSeq = 100;
+    async function sendDemoStream() {
+      if (!state.ws || state.ws.readyState !== 1) {
+        toast('Control WebSocket is not connected');
+        return;
+      }
+      const picked = effectiveSendTargets();
+      if (!picked.length) return;
+      const allOn = picked.includes('*');
+      const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
+      const rawCh = ($('ch').value || 'stream_demo').trim() || 'stream_demo';
+      const streamCh = rawCh === 'echo' ? 'stream_demo' : rawCh;
+      const sid = webStreamSeq++;
+      const t0 = performance.now();
+
+      state.ws.send(JSON.stringify({
+        action: 'stream_open',
+        stream_id: sid,
+        dst: wireDst,
+        ch: streamCh,
+        meta: { mime: 'application/octet-stream', source: 'web-debugger' },
+      }));
+
+      // Send 4 x 64 KB binary frames (zero Base64, zero JSON headers on chunks).
+      const chunkBytes = 64 * 1024;
+      for (let i = 0; i < 4; i++) {
+        const frame = new Uint8Array(4 + chunkBytes);
+        new DataView(frame.buffer).setUint32(0, sid, false);
+        frame.fill((i * 41 + 17) & 0xff, 4);
+        state.ws.send(frame);
+      }
+      state.ws.send(JSON.stringify({ action: 'stream_close', stream_id: sid, ok: true }));
+
+      const ms = (performance.now() - t0).toFixed(1);
+      const label = allOn ? 'all online peers' : (picked.length > 1 ? `${picked.length} selected peers` : shortSrc(picked[0]));
+      renderResponse(
+        true,
+        `<span class="tag ok">EOF</span><span class="strong">${ms} ms</span><span>256 KB</span>`,
+        esc(`Streamed 256 KB (4 x 64 KB binary frames) on "${streamCh}" to ${label}.`),
+      );
+      addActivity('STREAM', streamCh, `256 KB -> ${label} (${ms} ms)`);
+      toast(`Streamed 256 KB to ${label}`);
     }
 
     function applyPreset(name) {

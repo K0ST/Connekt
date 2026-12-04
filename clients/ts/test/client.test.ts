@@ -14,6 +14,7 @@ function encodeFrame(
   payload: Uint8Array = new Uint8Array(0),
   reqId = 0,
   flags = 0,
+  streamId = 0,
 ): Uint8Array {
   const hdrBytes = headerObj ? new TextEncoder().encode(JSON.stringify(headerObj)) : new Uint8Array(0);
   const out = new Uint8Array(19 + hdrBytes.length + payload.length);
@@ -24,7 +25,7 @@ function encodeFrame(
   out[3] = frameType;
   out[4] = flags;
   view.setUint32(5, reqId, false);
-  view.setUint32(9, 0, false);
+  view.setUint32(9, streamId, false);
   view.setUint16(13, hdrBytes.length, false);
   view.setUint32(15, payload.length, false);
   out.set(hdrBytes, 19);
@@ -36,6 +37,7 @@ function decodeFrame(buf: Uint8Array): {
   type: number;
   flags: number;
   reqId: number;
+  streamId: number;
   header: Record<string, unknown>;
   payload: Uint8Array;
 } {
@@ -46,7 +48,14 @@ function decodeFrame(buf: Uint8Array): {
     ? JSON.parse(new TextDecoder().decode(buf.subarray(19, 19 + headerLen)))
     : {};
   const payload = buf.subarray(19 + headerLen, 19 + headerLen + payloadLen);
-  return { type: buf[3], flags: buf[4], reqId: view.getUint32(5, false), header, payload };
+  return {
+    type: buf[3],
+    flags: buf[4],
+    reqId: view.getUint32(5, false),
+    streamId: view.getUint32(9, false),
+    header,
+    payload,
+  };
 }
 
 test("TypeScript Sidecar client spawns adbcom-daemon on ephemeral port and runs full bidirectional flow", async () => {
@@ -189,6 +198,99 @@ test("TypeScript Sidecar client spawns adbcom-daemon on ephemeral port and runs 
     );
     assert.equal(await devGotResp, "mocked:/api/user");
     reqSub.cancel();
+
+    // 4. PC -> Device binary streaming (`openStream` + `write` + `close`).
+    const devStreamReceived = new Promise<{ meta: Record<string, unknown>; text: string }>((resolve) => {
+      let sid = 0;
+      let meta: Record<string, unknown> = {};
+      const chunks: Uint8Array[] = [];
+      const handler = (ev: MessageEvent) => {
+        const frame = decodeFrame(new Uint8Array(ev.data as ArrayBuffer));
+        if (frame.type === 0x20 && frame.header.ch === "ts_stream") {
+          sid = frame.streamId;
+          meta = (frame.header.meta as Record<string, unknown>) ?? {};
+        } else if (frame.type === 0x21 && frame.streamId === sid) {
+          chunks.push(new Uint8Array(frame.payload));
+        } else if (frame.type === 0x22 && frame.streamId === sid) {
+          devWs.removeEventListener("message", handler);
+          const total = chunks.reduce((a, b) => a + b.byteLength, 0);
+          const merged = new Uint8Array(total);
+          let off = 0;
+          for (const c of chunks) {
+            merged.set(c, off);
+            off += c.byteLength;
+          }
+          resolve({ meta, text: new TextDecoder().decode(merged) });
+        }
+      };
+      devWs.addEventListener("message", handler);
+    });
+    const outStream = client.channel("ts_stream").openStream(peerId, { name: "hello.txt" });
+    await outStream.write("chunk-1:");
+    await outStream.write("chunk-2");
+    outStream.close();
+    const gotDown = await devStreamReceived;
+    assert.deepEqual(gotDown.meta, { name: "hello.txt" });
+    assert.equal(gotDown.text, "chunk-1:chunk-2");
+
+    // 5. Device -> PC streaming (`onStream` + `for await` + early `reject` on bad meta).
+    let acceptedText = "";
+    const acceptedDone = new Promise<void>((resolve) => {
+      const sub = client.channel("ts_up").onStream(async (stream) => {
+        if (stream.meta.mime !== "text/plain") {
+          stream.reject("only text/plain");
+          return;
+        }
+        for await (const chunk of stream) {
+          acceptedText += chunk.text;
+        }
+        sub.cancel();
+        resolve();
+      });
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 5a. Send bad meta -> expect STREAM_REJECTED back at device.
+    const devGotReject = new Promise<Record<string, unknown>>((resolve) => {
+      const handler = (ev: MessageEvent) => {
+        const frame = decodeFrame(new Uint8Array(ev.data as ArrayBuffer));
+        if (frame.type === 0x22 && frame.streamId === 51) {
+          devWs.removeEventListener("message", handler);
+          resolve(frame.header);
+        }
+      };
+      devWs.addEventListener("message", handler);
+    });
+    devWs.send(
+      encodeFrame(
+        0x20,
+        { src: peerId, dst: "pc", ch: "ts_up", meta: { mime: "video/mp4" } },
+        new Uint8Array(0),
+        0,
+        0,
+        51,
+      ),
+    );
+    const rejHdr = await devGotReject;
+    assert.equal(rejHdr.err_code, "STREAM_REJECTED");
+    assert.equal(rejHdr.err_msg, "only text/plain");
+
+    // 5b. Send good meta -> chunks consumed cleanly via `for await`.
+    devWs.send(
+      encodeFrame(
+        0x20,
+        { src: peerId, dst: "pc", ch: "ts_up", meta: { mime: "text/plain" } },
+        new Uint8Array(0),
+        0,
+        0,
+        52,
+      ),
+    );
+    devWs.send(encodeFrame(0x21, null, new TextEncoder().encode("partA+"), 0, 0, 52));
+    devWs.send(encodeFrame(0x21, null, new TextEncoder().encode("partB"), 0, 0, 52));
+    devWs.send(encodeFrame(0x22, null, new Uint8Array(0), 0, 0, 52));
+    await acceptedDone;
+    assert.equal(acceptedText, "partA+partB");
 
     devWs.close();
     await Promise.all(devReplies);

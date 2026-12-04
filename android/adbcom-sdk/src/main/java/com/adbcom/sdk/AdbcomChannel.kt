@@ -138,5 +138,41 @@ class AdbcomChannel internal constructor(
         return client.onRequestInternal(name, handler)
     }
 
+    /**
+     * Opens a 0-RTT unidirectional outbound stream to a single target (`Target.PC`, `peerId`, or `Target.ALL`).
+     * Use `stream.use { ... }` to automatically send EOF when finished.
+     */
+    suspend fun openStream(
+        to: String = Target.PC,
+        meta: Map<String, String> = emptyMap(),
+    ): OutboundStream {
+        val client = clientProvider()
+            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK is not initialized")
+        return client.openStreamInternal(to, name, meta)
+    }
+
+    /**
+     * Opens a 0-RTT unidirectional multicast outbound stream to a subset of peers (fanned out
+     * zero-copy by PC Hub).
+     */
+    suspend fun openStream(
+        to: Collection<String>,
+        meta: Map<String, String> = emptyMap(),
+    ): OutboundStream {
+        val client = clientProvider()
+            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK is not initialized")
+        return client.openStreamManyInternal(to, name, meta)
+    }
+
+    /**
+     * Registers a suspend handler for incoming unidirectional streams on this channel.
+     * Inspect `stream.meta` first and call `stream.reject(...)` to decline unwanted streams,
+     * or collect `stream.chunks` to consume payloads. Call `cancel()` to unregister.
+     */
+    fun onStream(handler: suspend (InboundStream) -> Unit): Subscription {
+        val client = clientProvider() ?: return Subscription {}
+        return client.onStreamInternal(name, handler)
+    }
+
     private fun defaultTimeoutMs(): Long = clientProvider()?.defaultRequestTimeoutMs ?: 5_000L
 }
