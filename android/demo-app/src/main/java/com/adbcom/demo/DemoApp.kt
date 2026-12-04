@@ -353,18 +353,6 @@ class DemoApp : Application() {
 
     private val arenaSeq = AtomicLong(1L)
 
-    fun sendArenaAim(x: Float, y: Float, active: Boolean) {
-        val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
-        val body = JSONObject()
-            .put("k", "aim")
-            .put("x", String.format(Locale.US, "%.4f", x).toDouble())
-            .put("y", String.format(Locale.US, "%.4f", y).toDouble())
-            .put("on", if (active) 1 else 0)
-            .put("ts", ts)
-            .toString()
-        Adbcom.channel("game_in").post(body, to = Target.PC)
-    }
-
     fun sendArenaVel(vx: Float, vy: Float) {
         val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
         val body = JSONObject()
@@ -376,12 +364,21 @@ class DemoApp : Application() {
         Adbcom.channel("game_in").post(body, to = Target.PC)
     }
 
-    fun sendArenaDash(dx: Float = 0f, dy: Float = 0f) {
+    fun sendArenaCharge(value: Float) {
         val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
         val body = JSONObject()
-            .put("k", "dash")
-            .put("dx", String.format(Locale.US, "%.3f", dx).toDouble())
-            .put("dy", String.format(Locale.US, "%.3f", dy).toDouble())
+            .put("k", "chg")
+            .put("v", String.format(Locale.US, "%.2f", value.coerceIn(0f, 1f)).toDouble())
+            .put("ts", ts)
+            .toString()
+        Adbcom.channel("game_in").post(body, to = Target.PC)
+    }
+
+    fun sendArenaFire(power: Float) {
+        val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
+        val body = JSONObject()
+            .put("k", "fire")
+            .put("p", String.format(Locale.US, "%.2f", power.coerceIn(0f, 1f)).toDouble())
             .put("ts", ts)
             .toString()
         Adbcom.channel("game_in").post(body, to = Target.PC)

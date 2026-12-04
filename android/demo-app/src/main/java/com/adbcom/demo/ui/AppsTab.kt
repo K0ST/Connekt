@@ -217,11 +217,11 @@ private fun AppsGallery(onOpenScene: (MiniAppScene) -> Unit) {
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Ember Arena", style = AdbComType.heading, color = c.text1)
-                            Text("60fps Clash  |  Touch / Tilt + Haptics", style = AdbComType.monoXs, color = c.text2)
+                            Text("60fps Shooter  |  Joystick & Cannon", style = AdbComType.monoXs, color = c.text2)
                         }
                         Tag("LIVE", Tone.Success)
                     }
-                    Text("Real-time multi-device arena: pilot pucks on PC & phones, dash-slam rivals, grab Ember orbs.", style = AdbComType.bodySm, color = c.text2)
+                    Text("Real-time multi-device arena: steer with joystick, tap for pulse bullets, hold to charge plasma cannon.", style = AdbComType.bodySm, color = c.text2)
                     PrimaryButton(
                         text = "Play Now",
                         modifier = Modifier.fillMaxWidth(),

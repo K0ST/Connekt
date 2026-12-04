@@ -10,11 +10,24 @@ data class ArenaPlayer(
     val y: Float,
     val vx: Float,
     val vy: Float,
+    val angle: Float,
+    val charge: Float,
+    val hitFlash: Float,
     val score: Int,
-    val dashCd: Float,
     val combo: Int,
     val colorIdx: Int,
     val echoTs: Long,
+)
+
+data class ArenaBullet(
+    val id: Int,
+    val ownerId: String,
+    val x: Float,
+    val y: Float,
+    val vx: Float,
+    val vy: Float,
+    val power: Float,
+    val colorIdx: Int,
 )
 
 data class ArenaOrb(
@@ -41,6 +54,7 @@ data class ArenaSnapshot(
     val countdown: Int = 0,
     val winner: String = "",
     val players: List<ArenaPlayer> = emptyList(),
+    val bullets: List<ArenaBullet> = emptyList(),
     val orbs: List<ArenaOrb> = emptyList(),
     val events: List<ArenaEvent> = emptyList(),
     val rttMs: Double = 0.0,
@@ -55,7 +69,7 @@ data class ArenaSnapshot(
                 for (i in 0 until playersArr.length()) {
                     val row = playersArr.optJSONArray(i) ?: continue
                     val pid = row.optString(0, "")
-                    val echoTs = row.optLong(10, 0L)
+                    val echoTs = row.optLong(12, 0L)
                     if (pid == myPeerId && echoTs > 0L) {
                         val modNow = nowElapsedMs % 1_000_000L
                         var diff = modNow - echoTs
@@ -72,11 +86,31 @@ data class ArenaSnapshot(
                             y = row.optDouble(3, 0.5).toFloat(),
                             vx = row.optDouble(4, 0.0).toFloat(),
                             vy = row.optDouble(5, 0.0).toFloat(),
-                            score = row.optInt(6, 0),
-                            dashCd = row.optDouble(7, 0.0).toFloat(),
-                            combo = row.optInt(8, 0),
-                            colorIdx = row.optInt(9, i),
+                            angle = row.optDouble(6, 0.0).toFloat(),
+                            charge = row.optDouble(7, 0.0).toFloat(),
+                            hitFlash = row.optDouble(8, 0.0).toFloat(),
+                            score = row.optInt(9, 0),
+                            combo = row.optInt(10, 0),
+                            colorIdx = row.optInt(11, i),
                             echoTs = echoTs,
+                        ),
+                    )
+                }
+
+                val bulletsArr = obj.optJSONArray("b") ?: JSONArray()
+                val bullets = ArrayList<ArenaBullet>(bulletsArr.length())
+                for (i in 0 until bulletsArr.length()) {
+                    val row = bulletsArr.optJSONArray(i) ?: continue
+                    bullets.add(
+                        ArenaBullet(
+                            id = row.optInt(0, i),
+                            ownerId = row.optString(1, ""),
+                            x = row.optDouble(2, 0.5).toFloat(),
+                            y = row.optDouble(3, 0.5).toFloat(),
+                            vx = row.optDouble(4, 0.0).toFloat(),
+                            vy = row.optDouble(5, 0.0).toFloat(),
+                            power = row.optDouble(6, 0.0).toFloat(),
+                            colorIdx = row.optInt(7, 0),
                         ),
                     )
                 }
@@ -119,6 +153,7 @@ data class ArenaSnapshot(
                     countdown = obj.optInt("cd", 0),
                     winner = obj.optString("w", ""),
                     players = players,
+                    bullets = bullets,
                     orbs = orbs,
                     events = events,
                     rttMs = measuredRtt,
