@@ -88,70 +88,94 @@
       --thumb-shadow: 0 1px 2px rgba(14, 14, 16, .12), 0 0 0 1px rgba(14, 14, 16, .06);
     }
 
+    html[data-theme="dark"] { --page: #09090B; --page-dot: rgba(255, 255, 255, .045); --shell-shadow: 0 24px 60px -24px rgba(0, 0, 0, .6); }
+    html[data-theme="light"] { --page: #EFEFF2; --page-dot: rgba(14, 14, 16, .06); --shell-shadow: 0 24px 60px -28px rgba(14, 14, 16, .18); }
+
     * { box-sizing: border-box; }
-    html, body { height: 100%; margin: 0; }
+    html, body { margin: 0; }
     body {
-      background: var(--bg); color: var(--text-1);
+      min-height: 100vh;
+      background-color: var(--page);
+      background-image: radial-gradient(var(--page-dot) 1px, transparent 1px);
+      background-size: 22px 22px;
+      color: var(--text-1);
       font: 400 14px/20px var(--font-sans);
-      display: grid; grid-template-columns: 224px minmax(0, 1fr);
-      height: 100%; overflow: hidden;
+      padding: 28px 24px 40px;
       -webkit-font-smoothing: antialiased;
     }
     .i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
     [hidden] { display: none !important; }
+    code { font-family: var(--font-mono); font-size: .92em; }
 
-    /* ---------- Left Vertical Sidebar ---------- */
-    .sidebar {
-      background: var(--surface); border-right: 1px solid var(--border);
-      display: flex; flex-direction: column; min-height: 0; padding: 18px 12px 14px;
+    /* ---------- App Shell (contained window, not full-bleed) ---------- */
+    .shell {
+      max-width: 1180px; margin: 0 auto;
+      background: var(--bg); border: 1px solid var(--border);
+      border-radius: 16px; box-shadow: var(--shell-shadow);
     }
-    .side-brand {
-      display: flex; align-items: center; padding: 4px 10px 18px;
-      border-bottom: 1px solid var(--border-subtle); margin-bottom: 14px;
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px;
+      height: 60px; padding: 0 16px 0 20px;
+      background: var(--surface); border-bottom: 1px solid var(--border);
+      border-radius: 16px 16px 0 0;
     }
-    .brand-logo { height: 22px; width: auto; color: var(--text-1); display: block; }
-    .side-nav { display: grid; gap: 4px; }
-    .side-nav button {
-      width: 100%; height: 38px; padding: 0 12px; border: 0; border-radius: var(--r-ctl);
+    .brand { display: flex; align-items: center; }
+    .brand-logo { height: 20px; width: auto; color: var(--text-1); display: block; }
+    .top-nav {
+      display: inline-flex; gap: 2px; padding: 3px;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+    }
+    .top-nav button {
+      height: 32px; padding: 0 14px; border: 0; border-radius: 7px;
       background: transparent; color: var(--text-2);
-      font: 500 13.5px/1 var(--font-sans); cursor: pointer;
-      display: flex; align-items: center; gap: 10px; text-align: left;
+      font: 500 13px/1 var(--font-sans); cursor: pointer;
+      display: inline-flex; align-items: center; gap: 7px;
       transition: background 120ms var(--ease), color 120ms var(--ease);
     }
-    .side-nav button:hover { background: var(--surface-2); color: var(--text-1); }
-    .side-nav button.on {
-      background: var(--accent-subtle); color: var(--accent-text); font-weight: 600;
+    .top-nav button .i { width: 15px; height: 15px; }
+    .top-nav button:hover { color: var(--text-1); }
+    .top-nav button.on { background: var(--surface); color: var(--accent-text); font-weight: 600; box-shadow: var(--thumb-shadow); }
+    html[data-theme="dark"] .top-nav button.on { background: var(--surface-3); }
+    .top-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 12px; height: 32px; padding: 0 12px;
+      border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+      font: 500 11.5px/1 var(--font-mono); color: var(--text-3); font-variant-numeric: tabular-nums;
+      white-space: nowrap;
     }
-    .side-spacer { flex: 1; }
-    .side-foot {
-      border-top: 1px solid var(--border-subtle); padding-top: 12px;
-      display: grid; gap: 10px;
-    }
-    .conn {
-      display: flex; align-items: center; gap: 8px; padding: 0 8px;
-      font: 500 12px/1 var(--font-mono); color: var(--text-2);
-      font-variant-numeric: tabular-nums;
-    }
+    .status-sep { width: 1px; height: 14px; background: var(--border); }
+    .conn { display: inline-flex; align-items: center; gap: 7px; color: var(--text-2); }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex-shrink: 0; }
     .conn.ok .dot { background: var(--success); }
-    .side-links {
-      display: grid; gap: 5px; padding: 0 8px;
-      font: 400 11.5px/16px var(--font-mono); color: var(--text-3);
-    }
-    .side-link-row { display: flex; align-items: center; justify-content: space-between; }
     .state-on { color: var(--success); }
     .theme-btn {
-      width: 100%; height: 34px; padding: 0 12px; border-radius: var(--r-ctl);
+      width: 32px; height: 32px; padding: 0; border-radius: 8px;
       border: 1px solid var(--border); background: var(--surface-2); color: var(--text-1);
-      display: flex; align-items: center; justify-content: center; gap: 7px;
-      font: 500 12.5px/1 var(--font-sans); cursor: pointer;
+      display: inline-grid; place-items: center; cursor: pointer;
       transition: border-color 120ms var(--ease), background 120ms var(--ease);
     }
+    .theme-btn span { display: none; }
     .theme-btn:hover { border-color: var(--border-strong); background: var(--surface-3); }
 
-    /* ---------- Main Viewport ---------- */
-    .viewport { min-width: 0; height: 100%; overflow-y: auto; padding: 24px 28px 40px; }
-    .view { max-width: 1180px; margin: 0 auto; }
+    .viewport { padding: 24px; }
+    .view { display: grid; gap: 16px; }
+
+    /* ---------- Page header (identical on every view) ---------- */
+    .page-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      min-height: 48px;
+    }
+    .page-head-l { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .page-title { font: 600 20px/26px var(--font-display); letter-spacing: -.015em; color: var(--text-1); }
+    .page-desc { font: 400 13px/18px var(--font-sans); color: var(--text-2); margin-top: 2px; }
+    .page-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+    /* ---------- 12-col grids, equal-height rows ---------- */
+    .grid-2 { display: grid; gap: 16px; align-items: stretch; }
+    .g-7-5 { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+    .g-5-7 { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+    .grid-2 > .card { display: flex; flex-direction: column; min-height: 0; }
 
     /* ---------- Common Primitives ---------- */
     .card {
@@ -160,21 +184,25 @@
       padding: 20px;
     }
     .card-head {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      margin-bottom: 14px;
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      margin-bottom: 16px; min-height: 40px;
     }
-    .card-title { font: 600 15px/20px var(--font-sans); color: var(--text-1); }
-    .card-desc { font: 400 13px/18px var(--font-sans); color: var(--text-2); margin-top: 2px; }
+    .card-title { font: 600 14.5px/20px var(--font-sans); color: var(--text-1); }
+    .card-desc { font: 400 12.5px/18px var(--font-sans); color: var(--text-2); margin-top: 2px; }
     .overline {
       font: 600 11px/14px var(--font-sans); letter-spacing: .06em;
       text-transform: uppercase; color: var(--text-3);
     }
+    .stack { display: grid; gap: 14px; }
+    .grow { flex: 1; min-height: 0; }
+    .push { margin-top: auto; }
     .field { display: grid; gap: 7px; }
     .field-label {
       display: flex; align-items: center; justify-content: space-between;
       font: 500 12px/16px var(--font-sans); color: var(--text-2);
     }
     .muted { color: var(--text-3); font-family: var(--font-mono); font-size: 11.5px; }
+    .well { background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px; }
 
     .seg {
       display: inline-flex; padding: 2px; gap: 2px; width: 100%;
@@ -184,15 +212,12 @@
     .seg button {
       flex: 1; height: 30px; border: 0; border-radius: 6px;
       background: transparent; color: var(--text-2);
-      font: 500 12.5px/1 var(--font-sans); cursor: pointer;
+      font: 500 12.5px/1 var(--font-sans); cursor: pointer; white-space: nowrap;
       transition: background 140ms var(--ease), color 140ms var(--ease);
     }
     .seg.mono button { font-family: var(--font-mono); font-size: 12px; }
     .seg button:hover { color: var(--text-1); }
-    .seg button.on {
-      background: var(--surface); color: var(--text-1); font-weight: 600;
-      box-shadow: var(--thumb-shadow);
-    }
+    .seg button.on { background: var(--surface); color: var(--text-1); font-weight: 600; box-shadow: var(--thumb-shadow); }
     html[data-theme="dark"] .seg button.on { background: var(--surface-3); }
 
     .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -205,16 +230,13 @@
     }
     .chip.mono { font-family: var(--font-mono); font-size: 11.5px; }
     .chip:hover { color: var(--text-1); border-color: var(--border-strong); }
-    .chip.on {
-      background: var(--accent-subtle); color: var(--accent-text);
-      border-color: rgba(255, 90, 31, .45); font-weight: 600;
-    }
+    .chip.on { background: var(--accent-subtle); color: var(--accent-text); border-color: rgba(255, 90, 31, .45); font-weight: 600; }
 
     .tag {
-      display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
+      display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
       border-radius: var(--r-tag); font: 500 10.5px/1 var(--font-mono);
       text-transform: uppercase; letter-spacing: .02em;
-      background: var(--surface-2); color: var(--text-2);
+      background: var(--surface-2); color: var(--text-2); white-space: nowrap;
     }
     .tag.ok { background: var(--success-bg); color: var(--success); }
     .tag.warn { background: var(--warning-bg); color: var(--warning); }
@@ -229,7 +251,7 @@
       transition: border-color 120ms var(--ease);
     }
     input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
-    textarea { resize: vertical; min-height: 64px; }
+    textarea { resize: none; min-height: 64px; }
 
     .btn {
       height: 36px; padding: 0 14px; border-radius: var(--r-ctl);
@@ -240,46 +262,39 @@
     }
     .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-3); }
     .btn:disabled { opacity: .4; cursor: not-allowed; }
-    .btn-primary {
-      background: var(--accent); border-color: var(--accent);
-      color: var(--on-accent); font-weight: 600;
-    }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
     .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-    .btn-danger {
-      background: var(--danger-bg); border-color: rgba(239, 68, 68, .4); color: var(--danger); font-weight: 600;
-    }
+    .btn-danger { background: var(--danger-bg); border-color: rgba(239, 68, 68, .4); color: var(--danger); font-weight: 600; }
     .btn-danger:hover:not(:disabled) { border-color: var(--danger); }
     .btn-ghost { background: transparent; border-color: transparent; color: var(--text-2); }
     .btn-ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text-1); }
     .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+    .btn-block { width: 100%; }
 
     /* ---------- View 1: Hub ---------- */
-    .hub-grid {
-      display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(350px, 1fr); gap: 16px;
-      align-items: start;
-    }
-    .topo-stage {
-      background: var(--bg); border: 1px solid var(--border-subtle);
-      border-radius: 10px; overflow: hidden;
-    }
-    .topo-svg { width: 100%; height: 440px; display: block; }
+    .hub-row { height: 580px; }
+    .topo-stage { flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; }
+    .topo-svg { width: 100%; height: 100%; display: block; }
     .topo-node { cursor: pointer; }
     .topo-node:hover .node-box { stroke: var(--border-strong); }
 
     .target-banner {
-      display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+      display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 56px;
       background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
-      margin-bottom: 14px;
+      margin-bottom: 14px; flex-shrink: 0;
     }
     .target-name { font: 600 14px/18px var(--font-sans); color: var(--text-1); }
     .target-sub { font: 400 11.5px/15px var(--font-mono); color: var(--text-3); margin-top: 2px; }
 
+    .feed-box { display: flex; flex-direction: column; min-height: 0; margin-top: 16px; }
     .feed-list {
-      display: grid; gap: 6px; max-height: 220px; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 0;
       padding: 10px; background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px;
     }
+    .feed-box .feed-list { flex: 1; }
+    .feed-empty { margin: auto; text-align: center; padding: 18px 8px; font-size: 12.5px; color: var(--text-3); }
     .feed-row {
-      display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px;
+      display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; flex-shrink: 0;
       background: var(--surface); border-radius: 7px; font-size: 12px;
     }
     .feed-body { flex: 1; min-width: 0; }
@@ -287,15 +302,15 @@
     .feed-meta { font: 400 11px/14px var(--font-mono); color: var(--text-3); margin-top: 2px; }
 
     /* ---------- View 2: Apps ---------- */
-    .apps-home { max-width: 920px; margin: 0 auto; display: grid; gap: 20px; }
-    .page-title { font: 600 22px/28px var(--font-display); letter-spacing: -.015em; }
-    .apps-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .apps-home { display: grid; gap: 16px; }
+    .apps-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
     .app-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
-      padding: 20px; display: flex; flex-direction: column; gap: 12px;
+      padding: 20px; display: flex; flex-direction: column; gap: 12px; min-height: 236px;
       box-shadow: var(--card-shadow); transition: border-color 140ms var(--ease);
     }
     .app-card.live:hover { border-color: var(--border-strong); }
+    .app-card-top { display: flex; align-items: center; justify-content: space-between; }
     .app-icon { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; }
     .app-icon.ember { background: var(--accent-subtle); color: var(--accent-text); }
     .app-icon.blue { background: var(--info-bg); color: var(--info); }
@@ -303,32 +318,34 @@
     .app-card-title { font: 600 15px/20px var(--font-sans); color: var(--text-1); }
     .app-card-desc { font: 400 13px/18px var(--font-sans); color: var(--text-2); flex: 1; }
     .app-card-proto { font: 500 11.5px/15px var(--font-mono); color: var(--text-3); }
+    .app-card .btn, .app-card .app-soon { margin-top: 4px; }
+    .app-soon {
+      height: 36px; display: grid; place-items: center; border-radius: var(--r-ctl);
+      border: 1px dashed var(--border); color: var(--text-3); font: 500 12.5px/1 var(--font-sans);
+    }
 
-    .fd-wrap { max-width: 780px; margin: 0 auto; display: grid; gap: 16px; }
-    .fd-head { display: flex; align-items: center; gap: 12px; }
-    .fd-title { font: 600 18px/24px var(--font-display); }
-    .fd-online { margin-left: auto; font: 500 12px/1 var(--font-mono); color: var(--text-3); }
+    .fd-wrap { display: grid; gap: 16px; }
+    .fd-row { height: 520px; }
+    .fd-online { font: 500 12px/1 var(--font-mono); color: var(--text-3); }
     .fd-drop {
+      flex: 1; min-height: 160px;
       border: 1.5px dashed var(--border-strong); border-radius: var(--r-card);
-      background: var(--surface); padding: 26px 20px; text-align: center;
-      display: grid; place-items: center; gap: 8px; cursor: pointer;
+      background: var(--bg); padding: 26px 20px; text-align: center;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; cursor: pointer;
       transition: border-color 140ms var(--ease), background 140ms var(--ease);
     }
     .fd-drop:hover, .fd-drop.drag { border-color: var(--accent); background: var(--accent-subtle); }
     .fd-drop-title { font: 600 14px/20px var(--font-sans); color: var(--text-1); }
-    .fd-drop-sub { font: 400 12.5px/18px var(--font-sans); color: var(--text-2); }
-    .fd-active {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
-      padding: 12px 14px; display: grid; gap: 8px;
-    }
+    .fd-drop-sub { font: 400 12.5px/18px var(--font-sans); color: var(--text-2); max-width: 380px; }
+    .fd-active { padding: 12px 14px; display: grid; gap: 8px; background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px; }
     .fd-active-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; }
     .fd-active-rate { font-family: var(--font-mono); font-size: 12px; color: var(--accent-text); font-variant-numeric: tabular-nums; }
     .fd-bar { height: 5px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
     .fd-bar i { display: block; height: 100%; width: 0%; background: var(--accent); transition: width 80ms linear; }
-    .fd-list { display: grid; gap: 8px; }
+    .fd-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; flex: 1; }
     .fd-item {
-      display: flex; align-items: center; gap: 12px; padding: 10px 12px;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      display: flex; align-items: center; gap: 12px; padding: 10px 12px; flex-shrink: 0;
+      background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px;
     }
     .fd-badge {
       width: 38px; height: 38px; border-radius: 8px; flex-shrink: 0;
@@ -342,83 +359,63 @@
     .fd-meta { font: 400 11.5px/16px var(--font-mono); color: var(--text-3); }
 
     .vs-player-box {
-      position: relative; border-radius: var(--r-card); overflow: hidden;
+      position: relative; border-radius: 10px; overflow: hidden; flex: 1; min-height: 0;
       background: #000; border: 1px solid var(--border);
-      aspect-ratio: 16 / 9; display: grid; place-items: center;
+      display: grid; place-items: center;
     }
     .vs-player-box video, .vs-player-box canvas { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
-    .vs-empty { display: grid; place-items: center; gap: 8px; color: var(--text-3); font-size: 13px; text-align: center; padding: 24px; }
-    .vs-tip { font: 400 11.5px/17px var(--font-mono); color: var(--text-3); text-align: center; }
+    .vs-empty { display: grid; place-items: center; gap: 8px; color: #82828E; font-size: 13px; text-align: center; padding: 24px; max-width: 360px; }
+    .vs-tip { font: 400 11.5px/17px var(--font-mono); color: var(--text-3); }
     .vs-tip code { color: var(--text-2); background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
 
-    /* ---------- View 3: Bench (Mutually Exclusive + Live Receiver) ---------- */
-    .bench-wrap { max-width: 820px; margin: 0 auto; display: grid; gap: 16px; }
-    .bench-hero {
-      display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 16px;
-      padding: 18px; background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px;
-    }
-    .display-num {
-      font: 600 36px/40px var(--font-display); letter-spacing: -.02em;
-      font-variant-numeric: tabular-nums; color: var(--text-1);
-    }
+    /* ---------- View 3: Bench ---------- */
+    .bench-wrap { display: grid; gap: 16px; }
+    .bench-row { height: 440px; }
+    .bench-hero { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+    .display-num { font: 600 40px/44px var(--font-display); letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--text-1); }
     .display-unit { font: 500 14px/1 var(--font-sans); color: var(--text-3); margin-left: 6px; }
-    .stats-row { display: flex; gap: 24px; flex-wrap: wrap; }
+    .stats-row { display: flex; gap: 28px; flex-wrap: wrap; }
     .stat-k { font: 500 11px/14px var(--font-sans); color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
     .stat-v { font: 600 15px/20px var(--font-mono); color: var(--text-1); font-variant-numeric: tabular-nums; margin-top: 2px; }
-    .spark-svg { width: 100%; height: 110px; display: block; }
+    .spark-wrap { flex: 1; min-height: 120px; margin-top: 18px; padding: 14px 14px 10px; }
+    .spark-svg { width: 100%; height: 100%; display: block; }
     .rx-banner {
-      display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+      display: flex; align-items: center; gap: 8px; padding: 0 14px; height: 40px;
       border-radius: 10px; background: var(--accent-subtle); color: var(--accent-text);
       font: 600 12px/16px var(--font-mono); text-transform: uppercase; letter-spacing: .04em;
+      margin-bottom: 18px; flex-shrink: 0;
     }
+    .rx-card { display: flex; flex-direction: column; height: 440px; }
 
-    .flow-banner {
-      display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px;
-      padding: 16px; background: var(--bg); border: 1px solid var(--border-subtle); border-radius: 10px;
-    }
-    .flow-box {
-      padding: 12px 14px; background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; text-align: center;
-    }
+    .flow-banner { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 14px; }
+    .flow-box { padding: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; text-align: center; min-width: 0; }
     .flow-box.rx { border-color: rgba(255, 90, 31, .4); }
     .flow-role { font: 600 10.5px/12px var(--font-mono); text-transform: uppercase; color: var(--text-3); }
-    .flow-name { font: 600 14px/20px var(--font-sans); color: var(--text-1); margin-top: 4px; }
+    .flow-name { font: 600 14px/20px var(--font-sans); color: var(--text-1); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .flow-mid { display: grid; place-items: center; gap: 4px; color: var(--accent-text); }
-    .range-row { display: flex; align-items: center; gap: 12px; }
+    .range-row { display: flex; align-items: center; gap: 12px; height: 30px; }
     .range-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+    .ev-stats { display: flex; align-items: center; gap: 28px; padding: 12px 14px; margin-bottom: 12px; flex-shrink: 0; }
 
-    /* ---------- View 4: API Reference (Expanded + Syntax Highlighted) ---------- */
-    .api-wrap { max-width: 900px; margin: 0 auto; display: grid; gap: 16px; }
-    .api-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 14px; }
-    .api-sec {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--r-card); padding: 20px; box-shadow: var(--card-shadow);
-      display: grid; gap: 14px;
-    }
-    .api-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .api-methods { display: grid; gap: 10px; }
+    /* ---------- View 4: API Reference ---------- */
+    .api-sec { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); box-shadow: var(--card-shadow); padding: 20px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 20px; align-items: start; }
+    .api-sec-head { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--border-subtle); }
+    .api-methods { display: grid; gap: 12px; }
     .api-method { display: grid; gap: 4px; }
     .api-sig {
-      display: inline-block; width: fit-content; max-width: 100%; overflow-x: auto;
+      display: inline-block; width: fit-content; max-width: 100%; overflow-x: auto; white-space: nowrap;
       padding: 3px 8px; border-radius: 6px;
       background: var(--accent-subtle); color: var(--accent-text);
-      font: 500 12.5px/18px var(--font-mono);
+      font: 500 12px/18px var(--font-mono);
     }
-    .api-desc { font: 400 13px/18px var(--font-sans); color: var(--text-2); }
-    .code-card {
-      border-radius: 10px; overflow: hidden;
-      border: 1px solid var(--border); background: var(--code-bg);
-    }
+    .api-desc { font: 400 12.5px/18px var(--font-sans); color: var(--text-2); }
+    .code-card { border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--code-bg); min-width: 0; }
     .code-bar {
       display: flex; align-items: center; justify-content: space-between;
-      padding: 7px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border-subtle);
+      padding: 6px 8px 6px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border-subtle);
       font: 500 11px/14px var(--font-mono); color: var(--text-3); text-transform: uppercase;
     }
-    .code-pre {
-      margin: 0; padding: 14px 16px; overflow-x: auto;
-      font: 400 12.5px/20px var(--font-mono); color: var(--text-1);
-      tab-size: 2;
-    }
+    .code-pre { margin: 0; padding: 14px 16px; overflow-x: auto; font: 400 12.5px/20px var(--font-mono); color: var(--text-1); tab-size: 2; }
     .tok-kw { color: var(--syn-kw); font-weight: 500; }
     .tok-str { color: var(--syn-str); }
     .tok-type { color: var(--syn-type); font-weight: 500; }
@@ -426,21 +423,21 @@
     .tok-cm { color: var(--syn-cm); }
 
     /* ---------- View 5: Logs ---------- */
-    .logs-wrap { max-width: 1060px; margin: 0 auto; display: grid; gap: 14px; }
-    .table-wrap { overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: 10px; }
+    .logs-card { padding: 0; overflow: hidden; }
+    .table-wrap { overflow: auto; height: 520px; }
     table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     th {
-      text-align: left; padding: 10px 12px; background: var(--surface-2);
+      position: sticky; top: 0; z-index: 1;
+      text-align: left; padding: 11px 16px; background: var(--surface-2);
       border-bottom: 1px solid var(--border);
       font: 600 11px/14px var(--font-sans); text-transform: uppercase; letter-spacing: .05em; color: var(--text-3);
     }
     td {
-      padding: 9px 12px; border-bottom: 1px solid var(--border-subtle);
+      padding: 9px 16px; border-bottom: 1px solid var(--border-subtle);
       font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-1);
       vertical-align: middle;
     }
-    tr:last-child td { border-bottom: 0; }
-    .empty-row td { text-align: center; padding: 28px; font-family: var(--font-sans); color: var(--text-3); }
+    .empty-row td { text-align: center; padding: 48px; font-family: var(--font-sans); color: var(--text-3); border-bottom: 0; }
 
     .toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(16px);
@@ -450,29 +447,34 @@
     }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-    @media (max-width: 960px) {
-      body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-      .sidebar { flex-direction: row; align-items: center; border-right: 0; border-bottom: 1px solid var(--border); padding: 10px 14px; gap: 10px; }
-      .side-brand { padding: 0; border-bottom: 0; margin-bottom: 0; }
-      .side-nav { display: flex; gap: 4px; }
-      .side-nav button { width: auto; height: 32px; padding: 0 10px; }
-      .side-foot { border-top: 0; padding-top: 0; display: flex; align-items: center; gap: 8px; }
-      .side-links { display: none; }
-      .theme-btn { width: auto; }
-      .hub-grid, .apps-grid { grid-template-columns: 1fr; }
+    @media (max-width: 1080px) {
+      .top-nav button .i { display: none; }
+      .status-pill .lnk { display: none; }
     }
+    @media (max-width: 900px) {
+      body { padding: 12px; }
+      .topbar { grid-template-columns: auto 1fr auto; height: auto; padding: 10px 12px; }
+      .top-nav { overflow-x: auto; justify-self: center; }
+      .g-7-5, .g-5-7, .apps-grid, .api-sec { grid-template-columns: 1fr; }
+      .hub-row, .fd-row, .bench-row { height: auto; }
+      .topo-stage { min-height: 360px; }
+      .page-head { flex-direction: column; align-items: stretch; }
+    }
+    .feed-list > .card-desc:only-child, .fd-list > .card-desc:only-child { margin: auto; text-align: center; padding: 18px 8px; color: var(--text-3); }
+
   </style>
 </head>
 <body>
   <!-- ICONS:BEGIN --><svg xmlns="http://www.w3.org/2000/svg" style="display:none"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0 -1.93 1.46l-2.35 8.36a.25 .25 0 0 1 -.48 0L9.24 2.18a.25 .25 0 0 0 -.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol><symbol id="i-arrow-down-left" viewBox="0 0 24 24"><path d="M17 7 7 17"/><path d="M17 17H7V7"/></symbol><symbol id="i-arrow-left-right" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4 -4 -4 -4"/><path d="M20 17H4"/></symbol><symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7 -7 7"/></symbol><symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol><symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0 -2 2v5a2 2 0 0 1 -2 2 2 2 0 0 1 2 2v5c0 1.1 .9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2 -2v-5c0 -1.1 .9 -2 2 -2a2 2 0 0 1 -2 -2V5a2 2 0 0 0 -2 -2h-1"/></symbol><symbol id="i-cable" viewBox="0 0 24 24"><path d="M17 21v-2a1 1 0 0 1 -1 -1v-1a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v1a1 1 0 0 1 -1 1"/><path d="M19 15V6.5a1 1 0 0 0 -7 0v11a1 1 0 0 1 -7 0V9"/><path d="M21 21v-2h-4"/><path d="M3 5h4V3"/><path d="M7 5a1 1 0 0 1 1 1v1a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V6a1 1 0 0 1 1 -1V3"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5 -5"/></symbol><symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6 -6 -6 -6"/></symbol><symbol id="i-circle-alert" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="M12 8L12 12"/><path d="M12 16L12.01 16"/></symbol><symbol id="i-circle-check" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="m9 12 2 2 4 -4"/></symbol><symbol id="i-code-xml" viewBox="0 0 24 24"><path d="m18 16 4 -4 -4 -4"/><path d="m6 8 -4 4 4 4"/><path d="m14.5 4 -5 16"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8H20A2 2 0 0 1 22 10V20A2 2 0 0 1 20 22H10A2 2 0 0 1 8 20V10A2 2 0 0 1 10 8Z"/><path d="M4 16c-1.1 0 -2 -.9 -2 -2V4c0 -1.1 .9 -2 2 -2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4 -4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol><symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12L16 12L14 15L10 15L8 12L2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2 -2v-6l-3.45 -6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0 -1.79 1.11z"/></symbol><symbol id="i-layout-grid" viewBox="0 0 24 24"><path d="M4 3H9A1 1 0 0 1 10 4V9A1 1 0 0 1 9 10H4A1 1 0 0 1 3 9V4A1 1 0 0 1 4 3Z"/><path d="M15 3H20A1 1 0 0 1 21 4V9A1 1 0 0 1 20 10H15A1 1 0 0 1 14 9V4A1 1 0 0 1 15 3Z"/><path d="M15 14H20A1 1 0 0 1 21 15V20A1 1 0 0 1 20 21H15A1 1 0 0 1 14 20V15A1 1 0 0 1 15 14Z"/><path d="M4 14H9A1 1 0 0 1 10 15V20A1 1 0 0 1 9 21H4A1 1 0 0 1 3 20V15A1 1 0 0 1 4 14Z"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54 .54l3 -3a5 5 0 0 0 -7.07 -7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0 -7.54 -.54l-3 3a5 5 0 0 0 7.07 7.07l1.71 -1.71"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><path d="M4 3H20A2 2 0 0 1 22 5V15A2 2 0 0 1 20 17H4A2 2 0 0 1 2 15V5A2 2 0 0 1 4 3Z"/><path d="M8 21L16 21"/><path d="M12 17L12 21"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1 -9 -9Z"/></symbol><symbol id="i-network" viewBox="0 0 24 24"><path d="M17 16H21A1 1 0 0 1 22 17V21A1 1 0 0 1 21 22H17A1 1 0 0 1 16 21V17A1 1 0 0 1 17 16Z"/><path d="M3 16H7A1 1 0 0 1 8 17V21A1 1 0 0 1 7 22H3A1 1 0 0 1 2 21V17A1 1 0 0 1 3 16Z"/><path d="M10 2H14A1 1 0 0 1 15 3V7A1 1 0 0 1 14 8H10A1 1 0 0 1 9 7V3A1 1 0 0 1 10 2Z"/><path d="M5 16v-3a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><path d="M15 4H17A1 1 0 0 1 18 5V19A1 1 0 0 1 17 20H15A1 1 0 0 1 14 19V5A1 1 0 0 1 15 4Z"/><path d="M7 4H9A1 1 0 0 1 10 5V19A1 1 0 0 1 9 20H7A1 1 0 0 1 6 19V5A1 1 0 0 1 7 4Z"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M6 3L20 12L6 21L6 3Z"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1 -4 4h-4a4 4 0 0 1 -4 -4V8Z"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3 -2.3 -2.3 -6.1 0 -8.5"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol><symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9 -9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1 -9 9 9.75 9.75 0 0 1 -6.74 -2.74L3 16"/><path d="M8 16H3v5"/></symbol><symbol id="i-scroll-text" viewBox="0 0 24 24"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0 -2 -2H4"/><path d="M8 21h12a2 2 0 0 0 2 -2v-1a1 1 0 0 0 -1 -1H11a1 1 0 0 0 -1 1v1a2 2 0 1 1 -4 0V5a2 2 0 1 0 -4 0v2a1 1 0 0 0 1 1h3"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0"/><path d="m21 21 -4.3 -4.3"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5 .5 0 0 0 .937 -.024l6.5 -19a.496 .496 0 0 0 -.635 -.635l-19 6.5a.5 .5 0 0 0 -.024 .937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147 -10.94 10.939"/></symbol><symbol id="i-smartphone" viewBox="0 0 24 24"><path d="M7 2H17A2 2 0 0 1 19 4V20A2 2 0 0 1 17 22H7A2 2 0 0 1 5 20V4A2 2 0 0 1 7 2Z"/><path d="M12 18h.01"/></symbol><symbol id="i-square" viewBox="0 0 24 24"><path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66 -1.41 1.41"/><path d="m19.07 4.93 -1.41 1.41"/></symbol><symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17L10 11L4 5"/><path d="M12 19L20 19"/></symbol><symbol id="i-trash-2" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1 -1 2 -2 2H7c-1 0 -2 -1 -2 -2V6"/><path d="M8 6V4c0 -1 1 -2 2 -2h4c1 0 2 1 2 2v2"/><path d="M10 11L10 17"/><path d="M14 11L14 17"/></symbol><symbol id="i-unlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72 -1.71h-.02a5.004 5.004 0 0 0 -.12 -7.07 5.006 5.006 0 0 0 -6.95 0l-1.72 1.71"/><path d="m5.17 11.75 -1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71 -1.71"/><path d="M8 2L8 5"/><path d="M2 8L5 8"/><path d="M16 19L16 22"/><path d="M19 16L22 16"/></symbol><symbol id="i-usb" viewBox="0 0 24 24"><path d="M9 7a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M3 20a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M4.7 19.3 19 5"/><path d="m21 3 -3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5 -3.5"/><path d="m18 12 1 -1 1 1 -1 1Z"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1 -.78 -1.63l9.9 -10.2a.5 .5 0 0 1 .86 .46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5 .5 0 0 1 -.86 -.46l1.92 -6.02A1 1 0 0 0 11 14z"/></symbol></svg><!-- ICONS:END -->
 
-  <!-- Left Vertical Navigation Panel -->
-  <aside class="sidebar">
-    <div class="side-brand">
+  <div class="shell">
+  <!-- Top Bar: brand / horizontal tabs / status + theme -->
+  <header class="topbar">
+    <div class="brand">
       <!-- LOGO:BEGIN --><svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="12.329 12.329 181.851 39.342" role="img" aria-label="AdbCom"><defs><clipPath id="wl-vb"><path d="M0 0H64L32 32Z M0 64H64L32 32Z"/></clipPath><clipPath id="wl-hb"><path d="M0 0V64L32 32Z M64 0V64L32 32Z"/></clipPath><mask id="wl-ma" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><g clip-path="url(#wl-vb)"><rect x="12" y="22" width="40" height="20" rx="10" transform="rotate(-45 32 32)" fill="none" stroke="#000" stroke-width="10"/></g></mask><mask id="wl-mb" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><g clip-path="url(#wl-hb)"><rect x="12" y="22" width="40" height="20" rx="10" transform="rotate(45 32 32)" fill="none" stroke="#000" stroke-width="10"/></g></mask></defs><g fill="none" stroke="currentColor" stroke-width="5.2"><g mask="url(#wl-ma)"><rect x="12" y="22" width="40" height="20" rx="10" transform="rotate(45 32 32)"/></g><g mask="url(#wl-mb)"><rect x="12" y="22" width="40" height="20" rx="10" transform="rotate(-45 32 32)"/></g></g><path fill="currentColor" d="M64.328 43.5 70.637 20.5H77.504L83.812 43.5H79.738L78.358 38.243H69.782L68.402 43.5ZM70.702 34.629H77.438L74.35 22.964H73.791ZM93.177 43.96Q91.205 43.96 89.497 42.991Q87.788 42.021 86.77 40.149Q85.751 38.276 85.751 35.647V35.121Q85.751 32.493 86.77 30.62Q87.788 28.747 89.48 27.778Q91.172 26.809 93.177 26.809Q94.688 26.809 95.74 27.17Q96.791 27.531 97.432 28.09Q98.072 28.649 98.434 29.306H98.992V20.5H102.738V43.5H99.058V41.364H98.5Q97.908 42.35 96.692 43.155Q95.477 43.96 93.177 43.96ZM94.294 40.674Q96.331 40.674 97.678 39.344Q99.025 38.013 99.025 35.549V35.22Q99.025 32.723 97.695 31.409Q96.364 30.094 94.294 30.094Q92.257 30.094 90.893 31.409Q89.53 32.723 89.53 35.22V35.549Q89.53 38.013 90.893 39.344Q92.257 40.674 94.294 40.674ZM116.801 43.96Q114.501 43.96 113.269 43.155Q112.037 42.35 111.478 41.364H110.92V43.5H107.207V20.5H110.985V29.306H111.544Q111.905 28.649 112.546 28.09Q113.187 27.531 114.222 27.17Q115.257 26.809 116.801 26.809Q118.805 26.809 120.481 27.778Q122.157 28.747 123.175 30.62Q124.194 32.493 124.194 35.121V35.647Q124.194 38.276 123.175 40.149Q122.157 42.021 120.465 42.991Q118.772 43.96 116.801 43.96ZM115.684 40.674Q117.721 40.674 119.068 39.344Q120.415 38.013 120.415 35.549V35.22Q120.415 32.723 119.085 31.409Q117.754 30.094 115.684 30.094Q113.647 30.094 112.283 31.409Q110.92 32.723 110.92 35.22V35.549Q110.92 38.013 112.283 39.344Q113.647 40.674 115.684 40.674ZM136.384 43.96Q132.178 43.96 129.681 41.578Q127.184 39.196 127.184 34.727V29.273Q127.184 24.804 129.681 22.422Q132.178 20.04 136.384 20.04Q140.59 20.04 142.873 22.34Q145.157 24.64 145.157 28.649V28.846H141.28V28.55Q141.28 26.381 140.08 24.985Q138.881 23.589 136.384 23.589Q133.952 23.589 132.556 25.084Q131.16 26.579 131.16 29.207V34.793Q131.16 37.389 132.556 38.9Q133.952 40.411 136.384 40.411Q138.881 40.411 140.08 39.015Q141.28 37.619 141.28 35.45V34.891H145.157V35.351Q145.157 39.36 142.873 41.66Q140.59 43.96 136.384 43.96ZM156.361 43.96Q153.93 43.96 152.007 42.958Q150.085 41.956 148.985 40.099Q147.884 38.243 147.884 35.647V35.121Q147.884 32.526 148.985 30.653Q150.085 28.78 152.007 27.794Q153.93 26.809 156.361 26.809Q158.792 26.809 160.698 27.794Q162.604 28.78 163.705 30.653Q164.805 32.526 164.805 35.121V35.647Q164.805 38.243 163.705 40.099Q162.604 41.956 160.698 42.958Q158.792 43.96 156.361 43.96ZM156.361 40.609Q158.431 40.609 159.745 39.278Q161.06 37.947 161.06 35.549V35.22Q161.06 32.821 159.745 31.491Q158.431 30.16 156.361 30.16Q154.291 30.16 152.977 31.491Q151.662 32.821 151.662 35.22V35.549Q151.662 37.947 152.977 39.278Q154.291 40.609 156.361 40.609ZM168.485 43.5V27.269H172.198V29.076H172.757Q173.184 28.254 174.186 27.614Q175.188 26.973 176.864 26.973Q178.638 26.973 179.722 27.696Q180.807 28.419 181.365 29.536H181.891Q182.45 28.419 183.501 27.696Q184.552 26.973 186.491 26.973Q188.002 26.973 189.235 27.63Q190.467 28.287 191.206 29.569Q191.945 30.85 191.945 32.756V43.5H188.167V33.019Q188.167 31.606 187.411 30.866Q186.655 30.127 185.308 30.127Q183.83 30.127 182.959 31.096Q182.088 32.066 182.088 33.873V43.5H178.342V33.019Q178.342 31.606 177.587 30.866Q176.831 30.127 175.484 30.127Q173.972 30.127 173.118 31.096Q172.264 32.066 172.264 33.873V43.5Z"/></svg><!-- LOGO:END -->
     </div>
 
-    <nav id="sideNav" class="side-nav" role="tablist" aria-label="Primary navigation">
+    <nav id="sideNav" class="top-nav" role="tablist" aria-label="Primary navigation">
       <button class="on" data-tab="hub"><svg class="i"><use href="#i-network"/></svg>Hub</button>
       <button data-tab="apps"><svg class="i"><use href="#i-layout-grid"/></svg>Apps</button>
       <button data-tab="bench"><svg class="i"><use href="#i-gauge"/></svg>Bench</button>
@@ -480,31 +482,40 @@
       <button data-tab="logs"><svg class="i"><use href="#i-scroll-text"/></svg>Logs</button>
     </nav>
 
-    <div class="side-spacer"></div>
-
-    <div class="side-foot">
-      <div id="wsStatus" class="conn"><span class="dot"></span><span id="wsStatusText">Connecting</span></div>
-      <div class="side-links">
-        <div class="side-link-row"><span>ADB</span><span id="footAdb">--</span></div>
-        <div class="side-link-row"><span>LAN</span><span id="footLan">--</span></div>
+    <div class="top-right">
+      <div class="status-pill">
+        <div id="wsStatus" class="conn"><span class="dot"></span><span id="wsStatusText">Connecting</span></div>
+        <span class="status-sep lnk"></span>
+        <span class="lnk">ADB <span id="footAdb">--</span></span>
+        <span class="lnk">LAN <span id="footLan">--</span></span>
       </div>
       <button id="themeBtn" class="theme-btn" title="Toggle theme across all devices"></button>
     </div>
-  </aside>
+  </header>
 
   <main class="viewport">
     <!-- ==================== 1. HUB ==================== -->
     <section id="view-hub" class="view">
-      <div class="hub-grid">
+      <div class="page-head">
+        <div>
+          <div class="page-title">Hub</div>
+          <div class="page-desc">Click any node in the topology to send messages, call RPC, or subscribe.</div>
+        </div>
+        <div class="page-actions">
+          <button id="topoAllBtn" class="chip mono" data-peer="*"><svg class="i"><use href="#i-radio"/></svg>All (*) &middot; <span id="topoPeerCount">0</span></button>
+        </div>
+      </div>
+
+      <div class="grid-2 g-7-5 hub-row">
         <div class="card">
           <div class="card-head">
             <div>
               <div class="card-title">Live topology</div>
-              <div class="card-desc">Click any peer node (or All *) to send messages, call RPC, or subscribe.</div>
+              <div class="card-desc">PC Hub and every connected phone, updated in real time.</div>
             </div>
-            <button id="topoAllBtn" class="chip mono" data-peer="*"><svg class="i"><use href="#i-radio"/></svg>All (*) &middot; <span id="topoPeerCount">0</span></button>
+            <span class="tag ok">LIVE</span>
           </div>
-          <div class="topo-stage">
+          <div class="topo-stage well">
             <svg id="topoSvg" class="topo-svg" viewBox="0 0 680 440" preserveAspectRatio="xMidYMid meet"></svg>
           </div>
         </div>
@@ -519,13 +530,13 @@
             <span id="hubSubBadge" class="tag info" hidden>SUB</span>
           </div>
 
-          <div id="hubActionSeg" class="seg" style="margin-bottom:14px">
+          <div id="hubActionSeg" class="seg" style="margin-bottom:14px; flex-shrink:0">
             <button class="on" data-action="request">Request (RPC)</button>
             <button data-action="send">Send</button>
             <button data-action="subscribe">Subscribe</button>
           </div>
 
-          <div id="hubPanelRequest" class="field" style="gap:12px">
+          <div id="hubPanelRequest" class="stack" style="flex-shrink:0">
             <div class="field">
               <div class="field-label"><span>Channel</span></div>
               <div id="hubReqChips" class="chips">
@@ -539,11 +550,11 @@
               <div class="field-label"><span>Payload</span></div>
               <textarea id="hubReqPayload" rows="2">hello from PC Hub!</textarea>
             </div>
-            <button id="hubReqBtn" class="btn btn-primary"><svg class="i"><use href="#i-arrow-left-right"/></svg><span id="hubReqBtnLbl">Send Request</span></button>
+            <button id="hubReqBtn" class="btn btn-primary btn-block"><svg class="i"><use href="#i-arrow-left-right"/></svg><span id="hubReqBtnLbl">Send Request</span></button>
             <div id="hubReqHint" class="card-desc" hidden>RPC requires a single phone target. Click a peer node in the topology.</div>
           </div>
 
-          <div id="hubPanelSend" class="field" style="gap:12px" hidden>
+          <div id="hubPanelSend" class="stack" style="flex-shrink:0" hidden>
             <div class="field">
               <div class="field-label"><span>Channel</span></div>
               <div id="hubSendChips" class="chips">
@@ -557,10 +568,10 @@
               <div class="field-label"><span>Message</span></div>
               <textarea id="hubSendPayload" rows="2">hello from PC Hub!</textarea>
             </div>
-            <button id="hubSendBtn" class="btn btn-primary"><svg class="i"><use href="#i-send"/></svg><span id="hubSendBtnLbl">Send Message</span></button>
+            <button id="hubSendBtn" class="btn btn-primary btn-block"><svg class="i"><use href="#i-send"/></svg><span id="hubSendBtnLbl">Send Message</span></button>
           </div>
 
-          <div id="hubPanelSubscribe" class="field" style="gap:12px" hidden>
+          <div id="hubPanelSubscribe" class="stack" style="flex-shrink:0" hidden>
             <div class="field">
               <div class="field-label"><span>Channel to listen</span></div>
               <div id="hubSubChips" class="chips">
@@ -569,11 +580,11 @@
                 <button class="chip mono" data-subch="*">* (all)</button>
               </div>
             </div>
-            <button id="hubSubToggleBtn" class="btn btn-primary"><svg class="i"><use href="#i-radio"/></svg><span id="hubSubBtnLbl">Subscribe (chat)</span></button>
+            <button id="hubSubToggleBtn" class="btn btn-primary btn-block"><svg class="i"><use href="#i-radio"/></svg><span id="hubSubBtnLbl">Subscribe (chat)</span></button>
             <div class="card-desc">Incoming messages from connected phones on the subscribed channel appear live below.</div>
           </div>
 
-          <div style="margin-top:16px">
+          <div class="feed-box grow">
             <div class="field-label" style="margin-bottom:8px">
               <span class="overline">Live replies &amp; messages</span>
               <button id="hubClearFeedBtn" class="btn btn-ghost btn-sm">Clear</button>
@@ -589,149 +600,209 @@
     <!-- ==================== 2. APPS ==================== -->
     <section id="view-apps" class="view" hidden>
       <div id="appsHome" class="apps-home">
-        <div>
-          <div class="page-title">Apps</div>
-          <div class="card-desc">Open a demo below &mdash; all connected phones jump to the same screen automatically.</div>
+        <div class="page-head">
+          <div>
+            <div class="page-title">Apps</div>
+            <div class="page-desc">Open a demo below &mdash; all connected phones jump to the same screen automatically.</div>
+          </div>
         </div>
         <div class="apps-grid">
           <div class="app-card live">
-            <div class="app-icon ember"><svg class="i" style="width:20px;height:20px"><use href="#i-send"/></svg></div>
+            <div class="app-card-top">
+              <div class="app-icon ember"><svg class="i" style="width:20px;height:20px"><use href="#i-send"/></svg></div>
+              <span class="tag ok">LIVE</span>
+            </div>
             <div class="app-card-title">File Drop</div>
             <div class="app-card-desc">Send any file across PC and phones, saved straight to local storage.</div>
             <div class="app-card-proto">openStream &middot; Multicast</div>
-            <button id="openFileDropBtn" class="btn btn-primary" style="margin-top:4px">Open</button>
+            <button id="openFileDropBtn" class="btn">Open</button>
           </div>
           <div class="app-card live">
-            <div class="app-icon blue"><svg class="i" style="width:20px;height:20px"><use href="#i-play"/></svg></div>
+            <div class="app-card-top">
+              <div class="app-icon blue"><svg class="i" style="width:20px;height:20px"><use href="#i-play"/></svg></div>
+              <span class="tag ok">LIVE</span>
+            </div>
             <div class="app-card-title">Video Stream</div>
             <div class="app-card-desc">True live frame streaming with real-time timeline scrubbing across devices.</div>
             <div class="app-card-proto">openStream &middot; Live Frames</div>
-            <button id="openVideoStreamBtn" class="btn btn-primary" style="margin-top:4px">Open</button>
+            <button id="openVideoStreamBtn" class="btn">Open</button>
           </div>
           <div class="app-card">
-            <div style="display:flex; align-items:center; justify-content:space-between">
+            <div class="app-card-top">
               <div class="app-icon green"><svg class="i" style="width:20px;height:20px"><use href="#i-zap"/></svg></div>
               <span class="tag">SOON</span>
             </div>
             <div class="app-card-title">Mini-Game</div>
             <div class="app-card-desc">Phone controller &amp; P2P duel showing sub-10ms latency.</div>
             <div class="app-card-proto">send &middot; Bi-dir RPC</div>
+            <div class="app-soon">Coming soon</div>
           </div>
         </div>
       </div>
 
       <div id="appsFileDrop" class="fd-wrap" hidden>
-        <div class="fd-head">
-          <button id="fdBackBtn" class="btn btn-sm">&larr; Apps</button>
-          <div class="fd-title">File Drop</div>
-          <span id="fdOnlineCount" class="fd-online">0 online</span>
-        </div>
-        <div class="field">
-          <div class="field-label"><span>Send to</span></div>
-          <div id="fdTargetChips" class="chips"></div>
-        </div>
-        <div id="fdDropzone" class="fd-drop">
-          <div class="app-icon ember"><svg class="i" style="width:20px;height:20px"><use href="#i-send"/></svg></div>
-          <div class="fd-drop-title">Drop any file here, or click to send</div>
-          <div class="fd-drop-sub">Streams immediately to selected devices &middot; APK, photo, video, zip</div>
-        </div>
-        <input id="fdFileInput" type="file" multiple hidden />
-        <div id="fdActiveWrap" class="fd-active" hidden>
-          <div class="fd-active-row">
-            <span id="fdActiveTitle">Sending...</span>
-            <span id="fdActiveRate" class="fd-active-rate">0%</span>
+        <div class="page-head">
+          <div class="page-head-l">
+            <button id="fdBackBtn" class="btn btn-sm">&larr; Apps</button>
+            <div>
+              <div class="page-title">File Drop</div>
+              <div class="page-desc">Stream any file to the selected devices; received files land in local storage.</div>
+            </div>
           </div>
-          <div class="fd-bar"><i id="fdActiveFill"></i></div>
+          <div class="page-actions"><span id="fdOnlineCount" class="fd-online">0 online</span></div>
         </div>
-        <div class="field">
-          <div class="field-label"><span>Recent</span></div>
-          <div id="fdRecentList" class="fd-list"></div>
+        <div class="grid-2 g-7-5 fd-row">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Send files</div>
+                <div class="card-desc">Pick targets, then drop files to stream them instantly.</div>
+              </div>
+            </div>
+            <div class="field" style="margin-bottom:14px">
+              <div class="field-label"><span>Send to</span></div>
+              <div id="fdTargetChips" class="chips"></div>
+            </div>
+            <div id="fdDropzone" class="fd-drop">
+              <div class="app-icon ember"><svg class="i" style="width:20px;height:20px"><use href="#i-send"/></svg></div>
+              <div class="fd-drop-title">Drop any file here, or click to send</div>
+              <div class="fd-drop-sub">Streams immediately to selected devices &middot; APK, photo, video, zip</div>
+            </div>
+            <input id="fdFileInput" type="file" multiple hidden />
+            <div id="fdActiveWrap" class="fd-active" style="margin-top:14px" hidden>
+              <div class="fd-active-row">
+                <span id="fdActiveTitle">Sending...</span>
+                <span id="fdActiveRate" class="fd-active-rate">0%</span>
+              </div>
+              <div class="fd-bar"><i id="fdActiveFill"></i></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Recent</div>
+                <div class="card-desc">Sent and received files in this session.</div>
+              </div>
+            </div>
+            <div id="fdRecentList" class="fd-list"></div>
+          </div>
         </div>
       </div>
 
       <div id="appsVideoStream" class="fd-wrap" hidden>
-        <div class="fd-head">
-          <button id="vsBackBtn" class="btn btn-sm">&larr; Apps</button>
-          <div class="fd-title">Video Stream</div>
-          <span id="vsOnlineCount" class="fd-online">0 online</span>
-        </div>
-        <div class="field">
-          <div class="field-label"><span>Stream to</span></div>
-          <div id="vsTargetChips" class="chips"></div>
-        </div>
-        <div id="vsDropzone" class="fd-drop">
-          <div class="app-icon blue"><svg class="i" style="width:20px;height:20px"><use href="#i-play"/></svg></div>
-          <div class="fd-drop-title">Drop a video here, or click to stream live</div>
-          <div class="fd-drop-sub">Plays here and mirrors live frames to phones &mdash; pause or scrub the timeline and phones follow in real time</div>
-        </div>
-        <input id="vsFileInput" type="file" accept="video/*" hidden />
-        <div id="vsActiveWrap" class="fd-active" hidden>
-          <div class="fd-active-row">
-            <span id="vsActiveTitle">LIVE</span>
-            <div style="display:flex; align-items:center; gap:10px">
-              <span id="vsActiveRate" class="fd-active-rate">0 fps</span>
-              <button id="vsStopBtn" class="btn btn-danger btn-sm">Stop</button>
+        <div class="page-head">
+          <div class="page-head-l">
+            <button id="vsBackBtn" class="btn btn-sm">&larr; Apps</button>
+            <div>
+              <div class="page-title">Video Stream</div>
+              <div class="page-desc">Plays here and mirrors live frames to phones &mdash; pause or scrub and phones follow.</div>
             </div>
           </div>
-          <div class="fd-bar"><i id="vsActiveFill"></i></div>
+          <div class="page-actions"><span id="vsOnlineCount" class="fd-online">0 online</span></div>
         </div>
-        <div class="vs-player-box">
-          <video id="vsVideoEl" controls playsinline hidden></video>
-          <canvas id="vsCanvasEl" hidden></canvas>
-          <div id="vsEmpty" class="vs-empty">
-            <svg class="i" style="width:24px;height:24px"><use href="#i-play"/></svg>
-            <div>Pick a video above to stream live to phones, or stream live from any phone to play here.</div>
+        <div class="grid-2 g-7-5 fd-row">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Player</div>
+                <div class="card-desc">Local playback; every frame is mirrored to the selected phones.</div>
+              </div>
+            </div>
+            <div class="vs-player-box">
+              <video id="vsVideoEl" controls playsinline hidden></video>
+              <canvas id="vsCanvasEl" hidden></canvas>
+              <div id="vsEmpty" class="vs-empty">
+                <svg class="i" style="width:24px;height:24px"><use href="#i-play"/></svg>
+                <div>Pick a video on the right to stream live to phones, or stream live from any phone to play here.</div>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Source</div>
+                <div class="card-desc">Choose targets and a local video to start streaming.</div>
+              </div>
+            </div>
+            <div class="field" style="margin-bottom:14px">
+              <div class="field-label"><span>Stream to</span></div>
+              <div id="vsTargetChips" class="chips"></div>
+            </div>
+            <div id="vsDropzone" class="fd-drop">
+              <div class="app-icon blue"><svg class="i" style="width:20px;height:20px"><use href="#i-play"/></svg></div>
+              <div class="fd-drop-title">Drop a video here, or click to stream live</div>
+              <div class="fd-drop-sub">Any local video file &middot; MP4, WebM, MOV</div>
+            </div>
+            <input id="vsFileInput" type="file" accept="video/*" hidden />
+            <div id="vsActiveWrap" class="fd-active" style="margin-top:14px" hidden>
+              <div class="fd-active-row">
+                <span id="vsActiveTitle">LIVE</span>
+                <div style="display:flex; align-items:center; gap:10px">
+                  <span id="vsActiveRate" class="fd-active-rate">0 fps</span>
+                  <button id="vsStopBtn" class="btn btn-danger btn-sm">Stop</button>
+                </div>
+              </div>
+              <div class="fd-bar"><i id="vsActiveFill"></i></div>
+            </div>
+            <div class="vs-tip" style="margin-top:14px">Need a 10-min test video? Run <code>./tools/download-sample-video.sh</code> (saved in gitignored <code>tools/samples/</code>).</div>
           </div>
         </div>
-        <div class="vs-tip">Need a 10-min test video? Run <code>./tools/download-sample-video.sh</code> (saved in gitignored <code>tools/samples/</code>).</div>
       </div>
     </section>
 
     <!-- ==================== 3. BENCH (Mutually Exclusive + Live Receiver) ==================== -->
     <section id="view-bench" class="view" hidden>
-      <div class="bench-wrap">
-        <div id="benchModeSeg" class="seg" style="max-width:440px; margin:0 auto">
-          <button class="on" data-bmode="throughput">Throughput Test</button>
-          <button data-bmode="events">Live Events</button>
+      <div class="page-head">
+        <div>
+          <div class="page-title">Bench</div>
+          <div class="page-desc">Measure real link performance. The receiving device shows live stats automatically.</div>
+        </div>
+        <div class="page-actions">
+          <div id="benchModeSeg" class="seg" style="width:300px">
+            <button class="on" data-bmode="throughput">Throughput Test</button>
+            <button data-bmode="events">Live Events</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode A: Throughput Test -->
+      <div id="benchThroughputCard" class="bench-wrap">
+        <!-- Live Inbound Throughput Receiver View -->
+        <div id="benchInboundView" class="card rx-card" hidden>
+          <div class="rx-banner">
+            <span class="dot" style="background:var(--accent)"></span>
+            <span id="benchRxBannerText">RECEIVING FROM PHONE</span>
+            <span class="tag ok" style="margin-left:auto">CRC32 OK</span>
+          </div>
+          <div class="bench-hero">
+            <div><span id="benchRxSpeed" class="display-num">0.0</span><span class="display-unit">MB/s</span></div>
+            <div class="stats-row">
+              <div><div class="stat-k">Average</div><div id="benchRxAvg" class="stat-v">0.0 MB/s</div></div>
+              <div><div class="stat-k">Received</div><div id="benchRxTotal" class="stat-v">0 B</div></div>
+              <div><div class="stat-k">Packets</div><div id="benchRxPackets" class="stat-v">0</div></div>
+            </div>
+          </div>
+          <div class="spark-wrap well">
+            <svg id="benchRxSparkSvg" class="spark-svg" viewBox="0 0 760 110" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="card-desc" style="margin-top:14px">Live inbound throughput benchmark in progress. Restores automatically when sender stops.</div>
         </div>
 
-        <!-- Mode A: Throughput Test (auto-switches to Live Receiver when a phone benchmarks PC) -->
-        <div id="benchThroughputCard" class="card" style="display:grid; gap:16px">
-          <!-- Live Inbound Throughput Receiver View -->
-          <div id="benchInboundView" style="display:grid; gap:16px" hidden>
-            <div class="rx-banner">
-              <span class="dot" style="background:var(--accent)"></span>
-              <span id="benchRxBannerText">RECEIVING FROM PHONE</span>
-              <span class="tag ok" style="margin-left:auto">CRC32 OK</span>
-            </div>
-            <div class="bench-hero">
-              <div><span id="benchRxSpeed" class="display-num">0.0</span><span class="display-unit">MB/s</span></div>
-              <div class="stats-row">
-                <div><div class="stat-k">Average</div><div id="benchRxAvg" class="stat-v">0.0 MB/s</div></div>
-                <div><div class="stat-k">Received</div><div id="benchRxTotal" class="stat-v">0 B</div></div>
-                <div><div class="stat-k">Packets</div><div id="benchRxPackets" class="stat-v">0</div></div>
-              </div>
-              <svg id="benchRxSparkSvg" class="spark-svg" viewBox="0 0 760 110" preserveAspectRatio="none"></svg>
-            </div>
-            <div class="card-desc">Live inbound throughput benchmark in progress. Restores automatically when sender stops.</div>
-          </div>
-
-          <!-- Normal / Outbound Throughput Sender View -->
-          <div id="benchOutboundView" style="display:grid; gap:16px">
-            <div class="card-head" style="margin-bottom:0">
+        <!-- Normal / Outbound Throughput Sender View -->
+        <div id="benchOutboundView" class="grid-2 g-5-7 bench-row">
+          <div class="card">
+            <div class="card-head">
               <div>
                 <div class="card-title">Throughput test</div>
-                <div class="card-desc">CRC32-verified binary transfer speed. Use Continuous mode for infinite live speed tracking.</div>
+                <div class="card-desc">CRC32-verified binary transfer to a phone.</div>
               </div>
               <span id="benchCrcTag" class="tag">IDLE</span>
             </div>
-
-            <div class="field">
-              <div class="field-label"><span>Target device</span></div>
-              <div id="benchTargetChips" class="chips"></div>
-            </div>
-
-            <div style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap:12px">
+            <div class="stack">
+              <div class="field">
+                <div class="field-label"><span>Target device</span></div>
+                <div id="benchTargetChips" class="chips"></div>
+              </div>
               <div class="field">
                 <div class="field-label"><span>Packet size</span></div>
                 <div id="benchSizeSeg" class="seg mono">
@@ -755,7 +826,16 @@
                 </div>
               </div>
             </div>
+            <div class="push"><button id="benchActionBtn" class="btn btn-primary" style="width:100%"><svg class="i"><use href="#i-zap"/></svg><span>Start Continuous Test (1 MB)</span></button></div>
+          </div>
 
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Live speed</div>
+                <div class="card-desc">Current speed and history of the running test.</div>
+              </div>
+            </div>
             <div class="bench-hero">
               <div><span id="benchCurSpeed" class="display-num">0.0</span><span class="display-unit">MB/s</span></div>
               <div class="stats-row">
@@ -763,24 +843,26 @@
                 <div><div class="stat-k">Total sent</div><div id="benchTotalBytes" class="stat-v">0 B</div></div>
                 <div><div class="stat-k">Last RTT</div><div id="benchLastRtt" class="stat-v">--</div></div>
               </div>
+            </div>
+            <div class="spark-wrap well">
               <svg id="benchSparkSvg" class="spark-svg" viewBox="0 0 760 110" preserveAspectRatio="none"></svg>
             </div>
-
-            <button id="benchActionBtn" class="btn btn-primary"><svg class="i"><use href="#i-zap"/></svg><span>Start Continuous Test (1 MB)</span></button>
           </div>
         </div>
+      </div>
 
-        <!-- Mode B: Live Events (auto-switches to Live Receiver when a phone streams to PC) -->
-        <div id="benchEventsCard" class="card" style="display:grid; gap:16px" hidden>
-          <div class="card-head" style="margin-bottom:0">
+      <!-- Mode B: Live Events -->
+      <div id="benchEventsCard" class="grid-2 g-5-7 bench-row" hidden>
+        <div class="card">
+          <div class="card-head">
             <div>
               <div id="evCardTitle" class="card-title">Live events</div>
-              <div id="evCardDesc" class="card-desc">Visual sender-to-receiver event stream on channel <code>live_events</code>. Mutually exclusive with Throughput.</div>
+              <div id="evCardDesc" class="card-desc">Visual sender-to-receiver event stream on channel <code>live_events</code>.</div>
             </div>
             <span id="evStatusTag" class="tag">IDLE</span>
           </div>
 
-          <div class="flow-banner">
+          <div class="flow-banner well">
             <div class="flow-box">
               <div id="evSenderRole" class="flow-role">Sender (This PC)</div>
               <div id="evSenderName" class="flow-name">PC Hub</div>
@@ -795,7 +877,7 @@
             </div>
           </div>
 
-          <div id="evSenderControls" style="display:grid; gap:14px">
+          <div id="evSenderControls" class="stack grow" style="margin-top:16px; display:flex; flex-direction:column">
             <div class="field">
               <div class="field-label"><span>Send to</span></div>
               <div id="evTargetChips" class="chips"></div>
@@ -804,72 +886,78 @@
               <div class="field-label"><span>Rate</span><span id="evRateLabel" class="muted">20 msg/s</span></div>
               <div class="range-row"><input id="evRateRange" type="range" min="1" max="60" value="20" /></div>
             </div>
-            <button id="evActionBtn" class="btn btn-primary"><svg class="i"><use href="#i-play"/></svg><span>Start Live Event Stream</span></button>
+            <div class="push"><button id="evActionBtn" class="btn btn-primary" style="width:100%"><svg class="i"><use href="#i-play"/></svg><span>Start Live Event Stream</span></button></div>
           </div>
+        </div>
 
-          <div class="stats-row" style="padding:12px 14px; background:var(--bg); border:1px solid var(--border-subtle); border-radius:10px">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Event feed</div>
+              <div class="card-desc">Every event sent or received on <code>live_events</code>.</div>
+            </div>
+            <button id="evClearBtn" class="btn btn-ghost btn-sm">Clear</button>
+          </div>
+          <div class="ev-stats well">
             <div><div class="stat-k">Sent</div><div id="evSentCount" class="stat-v">0</div></div>
             <div><div class="stat-k">Received</div><div id="evRxCount" class="stat-v">0</div></div>
             <div><div class="stat-k">Rx Rate</div><div id="evRxRate" class="stat-v">0 /s</div></div>
-            <div style="margin-left:auto"><button id="evClearBtn" class="btn btn-ghost btn-sm">Clear</button></div>
           </div>
-
-          <div id="evFeed" class="feed-list">
-            <div class="card-desc" style="text-align:center; padding:18px 8px">Start streaming above, or start Live Events on any phone to watch live events here.</div>
+          <div id="evFeed" class="feed-list grow">
+            <div class="card-desc" style="text-align:center; padding:18px 8px">Start streaming on the left, or start Live Events on any phone to watch live events here.</div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ==================== 4. API REFERENCE (Expanded + Highlighted) ==================== -->
+    <!-- ==================== 4. API REFERENCE ==================== -->
     <section id="view-api" class="view" hidden>
-      <div class="api-wrap">
-        <div class="api-head">
-          <div>
-            <div class="page-title">SDK API Reference</div>
-            <div class="card-desc">Consistent channel-based API across Android, TypeScript, Python, and Rust.</div>
-          </div>
-          <div id="apiLangSeg" class="seg mono" style="width:340px">
+      <div class="page-head">
+        <div>
+          <div class="page-title">SDK API Reference</div>
+          <div class="page-desc">Consistent channel-based API across Android, TypeScript, Python, and Rust.</div>
+        </div>
+        <div class="page-actions">
+          <div id="apiLangSeg" class="seg mono" style="width:360px">
             <button class="on" data-lang="kotlin">Kotlin</button>
             <button data-lang="ts">TypeScript</button>
             <button data-lang="python">Python</button>
             <button data-lang="rust">Rust</button>
           </div>
         </div>
-        <div id="apiList" style="display:grid; gap:14px"></div>
       </div>
+      <div id="apiList" class="stack" style="gap:16px"></div>
     </section>
 
     <!-- ==================== 5. LOGS ==================== -->
     <section id="view-logs" class="view" hidden>
-      <div class="logs-wrap">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <div class="card-title">Communication logs</div>
-              <div class="card-desc">All frames routed through PC Hub in real time.</div>
-            </div>
-            <div style="display:flex; align-items:center; gap:8px">
-              <div id="logFilterChips" class="chips">
-                <button class="chip on" data-lf="ALL">All</button>
-                <button class="chip" data-lf="DATA">DATA</button>
-                <button class="chip" data-lf="REQ">REQ</button>
-                <button class="chip" data-lf="STREAM">STREAM</button>
-                <button class="chip" data-lf="ERR">ERR</button>
-              </div>
-              <button id="clearLogsBtn" class="btn btn-ghost btn-sm">Clear</button>
-            </div>
+      <div class="page-head">
+        <div>
+          <div class="page-title">Communication logs</div>
+          <div class="page-desc">All frames routed through PC Hub in real time.</div>
+        </div>
+        <div class="page-actions">
+          <div id="logFilterChips" class="chips">
+            <button class="chip on" data-lf="ALL">All</button>
+            <button class="chip" data-lf="DATA">DATA</button>
+            <button class="chip" data-lf="REQ">REQ</button>
+            <button class="chip" data-lf="STREAM">STREAM</button>
+            <button class="chip" data-lf="ERR">ERR</button>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th style="width:100px">Time</th><th style="width:90px">Kind</th><th style="width:130px">Channel</th><th style="width:150px">Peer</th><th>Summary</th></tr></thead>
-              <tbody id="logsBody"><tr class="empty-row"><td colspan="5">No traffic yet</td></tr></tbody>
-            </table>
-          </div>
+          <button id="clearLogsBtn" class="btn btn-sm">Clear</button>
+        </div>
+      </div>
+      <div class="card logs-card">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th style="width:110px">Time</th><th style="width:90px">Kind</th><th style="width:140px">Channel</th><th style="width:160px">Peer</th><th>Summary</th></tr></thead>
+            <tbody id="logsBody"><tr class="empty-row"><td colspan="5">No traffic yet</td></tr></tbody>
+          </table>
         </div>
       </div>
     </section>
   </main>
+  </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
@@ -1347,7 +1435,7 @@
       }
       $('fdTargetChips').innerHTML = html;
       if (!state.apps.fdRecent.length) {
-        $('fdRecentList').innerHTML = `<div class="card-desc">No files transferred yet. Drop any file above or send from a phone.</div>`;
+        $('fdRecentList').innerHTML = `<div class="card-desc">No files transferred yet. Drop any file on the left or send from a phone.</div>`;
         return;
       }
       $('fdRecentList').innerHTML = state.apps.fdRecent.map((it) => {
@@ -1768,7 +1856,7 @@
       $('evRxRate').textContent = `${b.evRxHz.toFixed(0)} /s`;
 
       if (!b.evFeed.length) {
-        $('evFeed').innerHTML = `<div class="card-desc" style="text-align:center; padding:18px 8px">Start streaming above, or start Live Events on any phone to watch live events here.</div>`;
+        $('evFeed').innerHTML = `<div class="card-desc" style="text-align:center; padding:18px 8px">Start streaming on the left, or start Live Events on any phone to watch live events here.</div>`;
       } else {
         $('evFeed').innerHTML = b.evFeed.slice(0, 18).map((ev) => {
           const cls = ev.dir === 'in' ? 'ok' : 'info';
