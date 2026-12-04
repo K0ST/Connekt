@@ -46,6 +46,15 @@ data class InspectorEntry(
     val sizeBytes: Int = 0,
 )
 
+data class TrafficPulse(
+    val id: Long,
+    val direction: LogDirection,
+    val peer: String,
+    val channel: String,
+    val sizeBytes: Int,
+    val createdAtMs: Long,
+)
+
 enum class BenchmarkMode(val label: String, val channel: String) {
     UPLOAD("Upload (bench_sink)", "bench_sink"),
     ROUND_TRIP("Round-Trip (bench_echo)", "bench_echo"),
@@ -72,6 +81,9 @@ class DemoApp : Application() {
 
     private val _logs = MutableStateFlow<List<InspectorEntry>>(emptyList())
     val logs: StateFlow<List<InspectorEntry>> = _logs.asStateFlow()
+
+    private val _trafficPulses = MutableStateFlow<List<TrafficPulse>>(emptyList())
+    val trafficPulses: StateFlow<List<TrafficPulse>> = _trafficPulses.asStateFlow()
 
     private val _toggleHandlerEnabled = MutableStateFlow(false)
     val toggleHandlerEnabled: StateFlow<Boolean> = _toggleHandlerEnabled.asStateFlow()
@@ -345,6 +357,9 @@ class DemoApp : Application() {
                 val postedNet = Adbcom.channel("network").post(networkJson)
                 if (postedNet) {
                     _streamSentCount.update { it + 1 }
+                    if (seq % 3L == 1L) {
+                        emitPulse(LogDirection.OUT_DATA, Target.PC, "network", networkJson.length)
+                    }
                 } else {
                     _streamDroppedCount.update { it + 1 }
                 }
@@ -521,6 +536,26 @@ class DemoApp : Application() {
             sizeBytes = sizeBytes,
         )
         _logs.update { current -> (listOf(entry) + current).take(300) }
+        if (direction == LogDirection.IN_DATA || direction == LogDirection.OUT_DATA ||
+            direction == LogDirection.IN_REQ || direction == LogDirection.OUT_REQ
+        ) {
+            emitPulse(direction, peer, channel, sizeBytes)
+        }
+    }
+
+    fun emitPulse(direction: LogDirection, peer: String, channel: String, sizeBytes: Int = 0) {
+        val now = System.currentTimeMillis()
+        val pulse = TrafficPulse(
+            id = entryIdSeq.getAndIncrement(),
+            direction = direction,
+            peer = peer,
+            channel = channel,
+            sizeBytes = sizeBytes,
+            createdAtMs = now,
+        )
+        _trafficPulses.update { current ->
+            (current.filter { now - it.createdAtMs < 2_500L } + pulse).takeLast(12)
+        }
     }
 
     fun clearLogs() {

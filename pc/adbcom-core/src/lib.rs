@@ -7,7 +7,7 @@ pub mod transport;
 pub use error::{AdbcomError, ErrorCode, Result};
 pub use hub::{
     AdbcomHub, AdbcomHubBuilder, ChannelHandle, HubConfig, HubEvent, IncomingMessage,
-    IncomingRequest,
+    IncomingRequest, TrafficEvent, TrafficKind,
 };
 pub use protocol::{
     Frame, FrameType, HelloAckHeader, HelloHeader, PeerInfo, PeerListHeader, RouteHeader,

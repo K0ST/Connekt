@@ -630,3 +630,75 @@ async fn daemon_unified_port_accepts_lan_device_ws_and_serves_control_api() {
         }
     }
 }
+
+#[tokio::test]
+async fn ws_control_opt_in_traffic_telemetry_captures_all_routes() {
+    let daemon = TestDaemon::start().await;
+    let (ws_stream, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+
+    // Consume initial peer_list.
+    let _ = ws_rx.next().await.unwrap().unwrap();
+
+    // Opt in to live traffic telemetry.
+    ws_tx
+        .send(WsMsg::Text(
+            json!({
+                "action": "subscribe",
+                "include_traffic": true
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let mut peer_a = connect_mock_peer(&daemon.hub, "dev1/com.app.a", "com.app.a").await;
+    let mut peer_b = connect_mock_peer(&daemon.hub, "dev1/com.app.b", "com.app.b").await;
+
+    // Peer A -> Peer B DATA relay should emit a traffic event with src=A, dst=B.
+    write_frame(
+        &mut peer_a,
+        &Frame::with_json_header(
+            FrameType::Data,
+            &RouteHeader {
+                src: "dev1/com.app.a".into(),
+                dst: "dev1/com.app.b".into(),
+                ch: "relay_ping".into(),
+                err_code: None,
+                err_msg: None,
+            },
+            Bytes::from_static(b"hello-b"),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let got_on_b = recv_non_peer_list(&mut peer_b).await;
+    assert_eq!(got_on_b.payload, Bytes::from_static(b"hello-b"));
+
+    // Read events until we observe the Peer A -> Peer B traffic event.
+    let mut saw_relay = false;
+    for _ in 0..8 {
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let val: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        if val["event"] == "traffic" && val["ch"] == "relay_ping" {
+            assert_eq!(val["kind"], "data");
+            assert_eq!(val["src"], "dev1/com.app.a");
+            assert_eq!(val["dst"], "dev1/com.app.b");
+            assert_eq!(val["bytes"], 7);
+            assert_eq!(val["ok"], true);
+            assert_eq!(val["transport"], "adb");
+            saw_relay = true;
+            break;
+        }
+    }
+    assert!(saw_relay, "expected opt-in traffic event for peer-to-peer relay");
+}

@@ -185,11 +185,19 @@ impl PeerRegistry {
 
     /// Returns the outbound sender for the highest-priority active transport of `peer_id`.
     pub fn active_sender(&self, peer_id: &str) -> Option<mpsc::Sender<Frame>> {
+        self.active_sender_with_transport(peer_id).map(|(_, tx)| tx)
+    }
+
+    /// Returns both the active transport kind and outbound sender for `peer_id`.
+    pub fn active_sender_with_transport(
+        &self,
+        peer_id: &str,
+    ) -> Option<(TransportKind, mpsc::Sender<Frame>)> {
         let entry = self.peers.get(peer_id)?;
         entry
             .links
             .get(&entry.info.active_transport)
-            .map(|h| h.tx.clone())
+            .map(|h| (h.transport.clone(), h.tx.clone()))
     }
 
     /// Returns outbound senders for all online peers, optionally excluding one `peer_id`.

@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Destination(val label: String, val icon: Int) {
-    CONNECT("Connect", Icons.Cable),
+    CONNECT("Hub", Icons.Network),
     API("API", Icons.Braces),
     BENCH("Bench", Icons.Gauge),
     LOGS("Logs", Icons.Logs),
@@ -114,6 +114,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     val state by Adbcom.state.collectAsState()
     val peers by Adbcom.peers.collectAsState()
     val logs by app.logs.collectAsState()
+    val pulses by app.trafficPulses.collectAsState()
     val toggleEnabled by app.toggleHandlerEnabled.collectAsState()
     val streamRunning by app.streamRunning.collectAsState()
     val streamRateHz by app.streamRateHz.collectAsState()
@@ -201,6 +202,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         app = app,
                         state = state,
                         peers = peers,
+                        pulses = pulses,
                         onNotify = notify,
                         onSelectPeerForPlayground = { id ->
                             apiTarget = id
@@ -210,6 +212,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                     Destination.API -> PlaygroundTab(
                         app = app,
                         peers = peers,
+                        logs = logs,
                         selectedTarget = apiTarget,
                         onTargetSelected = { apiTarget = it },
                         toggleHandlerEnabled = toggleEnabled,

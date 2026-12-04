@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,9 +29,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.adbcom.demo.BuildConfig
 import com.adbcom.demo.DemoApp
+import com.adbcom.demo.InspectorEntry
 import com.adbcom.demo.LogDirection
 import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.Target
@@ -41,13 +49,66 @@ import org.json.JSONObject
 import java.util.Locale
 
 private val CHANNEL_PRESETS = listOf("echo", "device_info", "log", "network", "toggle_test")
+private val SUB_CHANNELS = listOf("", "network", "log", "notice")
 
-private data class CallResult(val ok: Boolean, val verb: String, val rttMs: Double?, val size: Int?, val body: String)
+private enum class SdkMethod(
+    val label: String,
+    val title: String,
+    val summary: String,
+    val cta: String,
+) {
+    REQUEST(
+        label = "request()",
+        title = "Coroutine RPC request",
+        summary = "Suspends until the target replies or times out. Returns a Payload.",
+        cta = "Run request()",
+    ),
+    REQUEST_ASYNC(
+        label = "requestAsync()",
+        title = "Callback RPC request",
+        summary = "Non-coroutine callback API for Java or legacy Android callers.",
+        cta = "Run requestAsync()",
+    ),
+    SEND(
+        label = "send()",
+        title = "Reliable one-way send",
+        summary = "Suspends until written to transport. Supports single peer or Target.ALL.",
+        cta = "Run send()",
+    ),
+    POST(
+        label = "post()",
+        title = "Non-blocking fire-and-forget",
+        summary = "Returns Boolean immediately; drops instead of blocking when offline.",
+        cta = "Run post()",
+    ),
+    ON_REQUEST(
+        label = "onRequest()",
+        title = "Register RPC handler",
+        summary = "Toggle the toggle_test handler live and test OK vs NO_HANDLER.",
+        cta = "Test toggle_test on peer",
+    ),
+    ON_MESSAGE(
+        label = "onMessage()",
+        title = "Subscribe to incoming data",
+        summary = "Listen to DATA frames pushed by PC or peers on a channel.",
+        cta = "Send self-demo broadcast",
+    ),
+}
+
+private data class CallResult(
+    val ok: Boolean,
+    val verb: String,
+    val badge: String,
+    val rttMs: Double?,
+    val size: Int?,
+    val body: String,
+)
 
 @Composable
 fun PlaygroundTab(
     app: DemoApp,
     peers: List<PeerInfo>,
+    logs: List<InspectorEntry>,
     selectedTarget: String,
     onTargetSelected: (String) -> Unit,
     toggleHandlerEnabled: Boolean,
@@ -55,27 +116,50 @@ fun PlaygroundTab(
 ) {
     val c = AdbComTheme.colors
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+
+    var methodIdx by rememberSaveable { mutableIntStateOf(0) }
+    var codeLangIdx by rememberSaveable { mutableIntStateOf(0) } // 0 = Kotlin, 1 = Java
     var channel by rememberSaveable { mutableStateOf("echo") }
     var payload by rememberSaveable { mutableStateOf("hello from ${BuildConfig.DEMO_NAME}") }
+    var subFilter by rememberSaveable { mutableStateOf("") }
     var busy by rememberSaveable { mutableStateOf(false) }
     var result by remember { mutableStateOf<CallResult?>(null) }
 
+    val method = SdkMethod.entries[methodIdx]
     val otherPeers = peers.filter { it.peerId != Adbcom.peerId }
     val isBroadcast = selectedTarget == Target.ALL
     val ch = channel.trim().ifEmpty { "echo" }
 
-    fun doRequest() {
+    val snippet = remember(method, codeLangIdx, selectedTarget, ch, payload, subFilter, toggleHandlerEnabled) {
+        buildAndroidSnippet(
+            method = method,
+            java = codeLangIdx == 1,
+            target = selectedTarget,
+            channel = ch,
+            payload = payload,
+            subFilter = subFilter,
+        )
+    }
+
+    fun doRequest(target: String = selectedTarget, targetCh: String = ch, body: String = payload) {
         scope.launch {
             busy = true
             val start = System.nanoTime()
             try {
-                val reply = Adbcom.channel(ch).request(text = payload, to = selectedTarget, timeoutMs = 5_000L)
+                val reply = Adbcom.channel(targetCh).request(text = body, to = target, timeoutMs = 5_000L)
                 val rtt = (System.nanoTime() - start) / 1_000_000.0
-                result = CallResult(true, "request()", rtt, reply.size, prettyOrRaw(reply.text))
-                app.recordLog(LogDirection.OUT_REQ, ch, selectedTarget, String.format(Locale.US, "request %.1f ms -> %s", rtt, reply.text.take(140)), reply.size)
+                result = CallResult(true, "request()", "OK", rtt, reply.size, prettyOrRaw(reply.text))
+                app.recordLog(
+                    LogDirection.OUT_REQ,
+                    targetCh,
+                    target,
+                    String.format(Locale.US, "request %.1f ms -> %s", rtt, reply.text.take(140)),
+                    reply.size,
+                )
             } catch (t: Throwable) {
-                result = CallResult(false, "request()", null, null, t.message ?: t.javaClass.simpleName)
-                app.recordLog(LogDirection.ERROR, ch, selectedTarget, "request failed: ${t.message}")
+                result = CallResult(false, "request()", "Error", null, null, t.message ?: t.javaClass.simpleName)
+                app.recordLog(LogDirection.ERROR, targetCh, target, "request failed: ${t.message}")
             } finally {
                 busy = false
             }
@@ -92,14 +176,20 @@ fun PlaygroundTab(
             onSuccess = { reply ->
                 val rtt = (System.nanoTime() - start) / 1_000_000.0
                 scope.launch(Dispatchers.Main.immediate) {
-                    result = CallResult(true, "requestAsync()", rtt, reply.size, prettyOrRaw(reply.text))
+                    result = CallResult(true, "requestAsync()", "OK", rtt, reply.size, prettyOrRaw(reply.text))
                     busy = false
                 }
-                app.recordLog(LogDirection.OUT_REQ, ch, selectedTarget, String.format(Locale.US, "requestAsync %.1f ms -> %s", rtt, reply.text.take(140)), reply.size)
+                app.recordLog(
+                    LogDirection.OUT_REQ,
+                    ch,
+                    selectedTarget,
+                    String.format(Locale.US, "requestAsync %.1f ms -> %s", rtt, reply.text.take(140)),
+                    reply.size,
+                )
             },
             onError = { err ->
                 scope.launch(Dispatchers.Main.immediate) {
-                    result = CallResult(false, "requestAsync()", null, null, err.message ?: err.javaClass.simpleName)
+                    result = CallResult(false, "requestAsync()", "Error", null, null, err.message ?: err.javaClass.simpleName)
                     busy = false
                 }
                 app.recordLog(LogDirection.ERROR, ch, selectedTarget, "requestAsync failed: ${err.message}")
@@ -107,16 +197,29 @@ fun PlaygroundTab(
         )
     }
 
-    fun doSend() {
+    fun doSend(target: String = selectedTarget, targetCh: String = ch, body: String = payload) {
         scope.launch {
             busy = true
             try {
-                Adbcom.channel(ch).send(payload, to = selectedTarget)
-                result = CallResult(true, "send()", null, payload.toByteArray().size, "Delivered one DATA frame on \"$ch\".")
-                app.recordLog(LogDirection.OUT_DATA, ch, selectedTarget, "send: ${payload.take(120)}", payload.toByteArray().size)
+                Adbcom.channel(targetCh).send(body, to = target)
+                result = CallResult(
+                    ok = true,
+                    verb = "send()",
+                    badge = "Sent",
+                    rttMs = null,
+                    size = body.toByteArray().size,
+                    body = "Delivered one DATA frame on \"$targetCh\" to $target.",
+                )
+                app.recordLog(
+                    LogDirection.OUT_DATA,
+                    targetCh,
+                    target,
+                    "send: ${body.take(120)}",
+                    body.toByteArray().size,
+                )
             } catch (t: Throwable) {
-                result = CallResult(false, "send()", null, null, t.message ?: t.javaClass.simpleName)
-                app.recordLog(LogDirection.ERROR, ch, selectedTarget, "send failed: ${t.message}")
+                result = CallResult(false, "send()", "Error", null, null, t.message ?: t.javaClass.simpleName)
+                app.recordLog(LogDirection.ERROR, targetCh, target, "send failed: ${t.message}")
             } finally {
                 busy = false
             }
@@ -126,10 +229,24 @@ fun PlaygroundTab(
     fun doPost() {
         val ok = Adbcom.channel(ch).post(payload, to = selectedTarget)
         result = CallResult(
-            ok, "post()", null, payload.toByteArray().size,
-            if (ok) "Queued without waiting (returned true)." else "Dropped: offline or queue full (returned false).",
+            ok = ok,
+            verb = "post()",
+            badge = if (ok) "True" else "False",
+            rttMs = null,
+            size = payload.toByteArray().size,
+            body = if (ok) {
+                "Returned true: queued immediately without suspending."
+            } else {
+                "Returned false: dropped because link is offline or queue is full."
+            },
         )
-        app.recordLog(if (ok) LogDirection.OUT_DATA else LogDirection.ERROR, ch, selectedTarget, "post=$ok: ${payload.take(120)}", payload.toByteArray().size)
+        app.recordLog(
+            if (ok) LogDirection.OUT_DATA else LogDirection.ERROR,
+            ch,
+            selectedTarget,
+            "post=$ok: ${payload.take(120)}",
+            payload.toByteArray().size,
+        )
     }
 
     LazyColumn(
@@ -137,109 +254,317 @@ fun PlaygroundTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 1. SDK method selector strip.
         item {
-            AppCard {
-                CardHeader(title = "Compose a call", subtitle = "Adbcom.channel(name) against the PC, another app, or every peer.")
-                Spacer(Modifier.height(16.dp))
-
-                FieldLabel("Target")
-                Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Chip(label = "PC", icon = Icons.Terminal, selected = selectedTarget == Target.PC, onClick = { onTargetSelected(Target.PC) })
-                    Chip(label = "All peers", icon = Icons.Radio, selected = isBroadcast, onClick = { onTargetSelected(Target.ALL) })
-                    otherPeers.forEach { p ->
+                    SdkMethod.entries.forEachIndexed { idx, m ->
                         Chip(
-                            label = p.appName.ifBlank { p.peerId },
-                            icon = Icons.Smartphone,
-                            selected = selectedTarget == p.peerId,
-                            onClick = { onTargetSelected(p.peerId) },
+                            label = m.label,
+                            selected = idx == methodIdx,
+                            mono = true,
+                            onClick = { methodIdx = idx },
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Text(text = method.summary, style = AdbComType.bodySm, color = c.text2)
+            }
+        }
 
-                FieldLabel("Channel")
-                Spacer(Modifier.height(8.dp))
-                InputField(value = channel, onValueChange = { channel = it }, placeholder = "channel")
-                Spacer(Modifier.height(8.dp))
+        // 2. Live synced SDK code snippet card (Kotlin / Java).
+        item {
+            AppCard {
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CHANNEL_PRESETS.forEach { preset ->
+                    LcIcon(Icons.Code, tint = c.text2, size = 16.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("SDK code", style = AdbComType.heading, color = c.text1)
+                    Spacer(Modifier.weight(1f))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Chip(
-                            label = preset,
-                            selected = channel == preset,
-                            mono = true,
+                            label = "Kotlin",
+                            selected = codeLangIdx == 0,
                             small = true,
+                            onClick = { codeLangIdx = 0 },
+                        )
+                        Chip(
+                            label = "Java",
+                            selected = codeLangIdx == 1,
+                            small = true,
+                            onClick = { codeLangIdx = 1 },
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    IconAction(
+                        icon = Icons.Copy,
+                        contentDescription = "Copy code",
+                        onClick = {
+                            clipboard.setText(AnnotatedString(snippet))
+                            onNotify("Code copied")
+                        },
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.surface2)
+                        .border(1.dp, c.borderSubtle, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = highlightMobileCode(snippet, c),
+                        style = AdbComType.monoSm.copy(lineHeight = AdbComType.mono.lineHeight),
+                    )
+                }
+            }
+        }
+
+        // 3. Interactive execution card tailored to the active SDK method.
+        item {
+            AppCard {
+                CardHeader(title = method.title, subtitle = "Edits below update the code snippet above in real time.")
+                Spacer(Modifier.height(14.dp))
+
+                when (method) {
+                    SdkMethod.REQUEST, SdkMethod.REQUEST_ASYNC, SdkMethod.SEND, SdkMethod.POST -> {
+                        val allowsBroadcast = method == SdkMethod.SEND || method == SdkMethod.POST
+                        FieldLabel("Target")
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Chip(
+                                label = "PC",
+                                icon = Icons.Monitor,
+                                selected = selectedTarget == Target.PC,
+                                onClick = { onTargetSelected(Target.PC) },
+                            )
+                            Chip(
+                                label = "All peers",
+                                icon = Icons.Radio,
+                                selected = isBroadcast,
+                                onClick = { onTargetSelected(Target.ALL) },
+                            )
+                            otherPeers.forEach { p ->
+                                Chip(
+                                    label = p.appName.ifBlank { p.peerId },
+                                    icon = Icons.Smartphone,
+                                    selected = selectedTarget == p.peerId,
+                                    onClick = { onTargetSelected(p.peerId) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+
+                        FieldLabel("Channel")
+                        Spacer(Modifier.height(8.dp))
+                        InputField(value = channel, onValueChange = { channel = it }, placeholder = "channel")
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CHANNEL_PRESETS.forEach { preset ->
+                                Chip(
+                                    label = preset,
+                                    selected = channel == preset,
+                                    mono = true,
+                                    small = true,
+                                    onClick = {
+                                        channel = preset
+                                        payload = when (preset) {
+                                            "device_info" -> ""
+                                            "network" -> JSONObject().apply {
+                                                put("method", "GET")
+                                                put("url", "/api/v1/demo")
+                                                put("status", 200)
+                                                put("duration_ms", 42)
+                                            }.toString()
+                                            else -> payload.ifBlank { "hello from ${BuildConfig.DEMO_NAME}" }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+
+                        FieldLabel("Payload", trailing = { Text("UTF-8", style = AdbComType.monoXs, color = c.text3) })
+                        Spacer(Modifier.height(8.dp))
+                        InputField(
+                            value = payload,
+                            onValueChange = { payload = it },
+                            placeholder = "Payload",
+                            singleLine = false,
+                            minLines = 2,
+                        )
+                        Spacer(Modifier.height(14.dp))
+
+                        val blocked = isBroadcast && !allowsBroadcast
+                        PrimaryButton(
+                            text = method.cta,
+                            mono = true,
+                            icon = if (allowsBroadcast) Icons.Send else Icons.ArrowLeftRight,
+                            enabled = !busy && !blocked,
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
-                                channel = preset
-                                payload = when (preset) {
-                                    "device_info" -> ""
-                                    "network" -> JSONObject().apply {
-                                        put("method", "GET"); put("url", "/api/v1/demo"); put("status", 200); put("duration_ms", 42)
-                                    }.toString()
-                                    else -> payload.ifBlank { "hello from ${BuildConfig.DEMO_NAME}" }
+                                when (method) {
+                                    SdkMethod.REQUEST -> doRequest()
+                                    SdkMethod.REQUEST_ASYNC -> doRequestAsync()
+                                    SdkMethod.SEND -> doSend()
+                                    SdkMethod.POST -> doPost()
+                                    else -> Unit
                                 }
                             },
                         )
+                        if (blocked) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                LcIcon(Icons.Alert, tint = c.warning, size = 14.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Broadcast delivers one-way data only: switch to send() or post().",
+                                    style = AdbComType.caption,
+                                    color = c.warning,
+                                )
+                            }
+                        }
                     }
-                }
-                Spacer(Modifier.height(16.dp))
 
-                FieldLabel("Payload", trailing = { Text("UTF-8", style = AdbComType.monoXs, color = c.text3) })
-                Spacer(Modifier.height(8.dp))
-                InputField(value = payload, onValueChange = { payload = it }, placeholder = "Payload", singleLine = false, minLines = 3)
-                Spacer(Modifier.height(16.dp))
+                    SdkMethod.ON_REQUEST -> {
+                        SwitchRow(
+                            title = "toggle_test",
+                            monoTitle = true,
+                            description = if (toggleHandlerEnabled) {
+                                "Handler active via onRequest(). Turn off to call Subscription.cancel()."
+                            } else {
+                                "Subscription cancelled. Incoming calls on toggle_test return NO_HANDLER."
+                            },
+                            checked = toggleHandlerEnabled,
+                            onCheckedChange = { enabled ->
+                                app.setToggleHandlerEnabled(enabled)
+                                onNotify(if (enabled) "Handler registered" else "Subscription cancelled")
+                            },
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        val peerTarget = otherPeers.firstOrNull()
+                        PrimaryButton(
+                            text = if (peerTarget != null) "Call toggle_test on ${peerTarget.appName}" else "Call toggle_test on PC",
+                            icon = Icons.ArrowLeftRight,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                doRequest(
+                                    target = peerTarget?.peerId ?: Target.PC,
+                                    targetCh = "toggle_test",
+                                    body = "ping-from-${BuildConfig.DEMO_LABEL}",
+                                )
+                            },
+                        )
+                    }
 
-                PrimaryButton(
-                    text = "request()",
-                    mono = true,
-                    icon = Icons.Send,
-                    enabled = !busy && !isBroadcast,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { doRequest() },
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton(text = "requestAsync()", mono = true, enabled = !busy && !isBroadcast, modifier = Modifier.weight(1.4f), onClick = { doRequestAsync() })
-                    SecondaryButton(text = "send()", mono = true, enabled = !busy, modifier = Modifier.weight(1f), onClick = { doSend() })
-                    SecondaryButton(text = "post()", mono = true, modifier = Modifier.weight(1f), onClick = { doPost() })
-                }
-                if (isBroadcast) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        LcIcon(Icons.Alert, tint = c.warning, size = 14.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Broadcast delivers one-way data only: use send() or post().", style = AdbComType.caption, color = c.warning)
+                    SdkMethod.ON_MESSAGE -> {
+                        FieldLabel("Channel filter")
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SUB_CHANNELS.forEach { f ->
+                                Chip(
+                                    label = if (f.isEmpty()) "* (all)" else f,
+                                    selected = subFilter == f,
+                                    mono = true,
+                                    small = true,
+                                    onClick = { subFilter = f },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        val incoming = logs.filter {
+                            it.direction == LogDirection.IN_DATA && (subFilter.isEmpty() || it.channel == subFilter)
+                        }.take(5)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.surface2)
+                                .border(1.dp, c.borderSubtle, RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                        ) {
+                            if (incoming.isEmpty()) {
+                                Text(
+                                    text = "No incoming DATA frames yet. Send a message from PC Debugger or another app.",
+                                    style = AdbComType.bodySm,
+                                    color = c.text3,
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    incoming.forEach { e ->
+                                        Text(
+                                            text = "[${e.timestamp.substring(0, 8)}] ${e.channel}: ${e.summary}",
+                                            style = AdbComType.monoXs,
+                                            color = c.text1,
+                                            maxLines = 2,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        PrimaryButton(
+                            text = "Broadcast sample notice",
+                            icon = Icons.Radio,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                doSend(
+                                    target = Target.ALL,
+                                    targetCh = subFilter.ifEmpty { "notice" },
+                                    body = "hello peers from ${BuildConfig.DEMO_NAME}",
+                                )
+                            },
+                        )
                     }
                 }
             }
         }
 
+        // 4. Live execution result card.
         item {
             AppCard {
                 val r = result
                 CardHeader(
-                    title = "Result",
+                    title = "Live result",
                     trailing = {
                         if (r != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 if (r.rttMs != null) {
-                                    Text(String.format(Locale.US, "%.1f ms", r.rttMs), style = AdbComType.monoSm, color = c.text1)
+                                    Text(
+                                        text = String.format(Locale.US, "%.1f ms", r.rttMs),
+                                        style = AdbComType.monoSm,
+                                        color = c.text1,
+                                    )
                                 }
                                 if (r.size != null) {
                                     Text(DemoApp.formatBytes(r.size), style = AdbComType.monoSm, color = c.text3)
                                 }
-                                Tag(if (r.ok) "OK" else "Error", if (r.ok) Tone.Success else Tone.Danger)
+                                Tag(r.badge, if (r.ok) Tone.Success else Tone.Danger)
                             }
                         }
                     },
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -249,35 +574,132 @@ fun PlaygroundTab(
                         .padding(12.dp),
                 ) {
                     if (r == null) {
-                        Text("Run a call to see its response here.", style = AdbComType.bodySm, color = c.text3)
+                        Text("Run the snippet above to inspect its live result.", style = AdbComType.bodySm, color = c.text3)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(r.verb, style = AdbComType.monoXs, color = c.text3)
-                            Text(r.body, style = AdbComType.monoSm.copy(lineHeight = AdbComType.mono.lineHeight), color = if (r.ok) c.text1 else c.danger)
+                            Text(
+                                text = r.body,
+                                style = AdbComType.monoSm.copy(lineHeight = AdbComType.mono.lineHeight),
+                                color = if (r.ok) c.text1 else c.danger,
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        item {
-            AppCard {
-                SwitchRow(
-                    title = "toggle_test",
-                    monoTitle = true,
-                    description = if (toggleHandlerEnabled) {
-                        "Handler registered with onRequest(). Turn off to call Subscription.cancel()."
-                    } else {
-                        "Subscription cancelled. Calls to this channel now return NO_HANDLER."
-                    },
-                    checked = toggleHandlerEnabled,
-                    onCheckedChange = { enabled ->
-                        app.setToggleHandlerEnabled(enabled)
-                        onNotify(if (enabled) "Handler registered" else "Subscription cancelled")
-                    },
-                )
-            }
+private fun escapeQuotes(s: String): String =
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+
+private fun targetExpr(target: String): String = when (target) {
+    Target.PC -> "Target.PC"
+    Target.ALL -> "Target.ALL"
+    else -> "\"${escapeQuotes(target)}\""
+}
+
+private fun buildAndroidSnippet(
+    method: SdkMethod,
+    java: Boolean,
+    target: String,
+    channel: String,
+    payload: String,
+    subFilter: String,
+): String {
+    val ch = escapeQuotes(channel)
+    val text = escapeQuotes(payload.take(48))
+    val dst = targetExpr(target)
+    val subCh = escapeQuotes(subFilter.ifEmpty { "network" })
+
+    if (java) {
+        return when (method) {
+            SdkMethod.REQUEST, SdkMethod.REQUEST_ASYNC ->
+                "Adbcom.channel(\"$ch\").requestAsync(\n" +
+                    "    \"$text\", $dst, 5000L,\n" +
+                    "    reply -> Log.d(\"AdbCom\", reply.getText()),\n" +
+                    "    err -> Log.e(\"AdbCom\", err.getMessage())\n" +
+                    ");"
+            SdkMethod.SEND ->
+                "// Suspending API is Kotlin-first; use post() from Java:\n" +
+                    "boolean ok = Adbcom.channel(\"$ch\").post(\"$text\", $dst);"
+            SdkMethod.POST ->
+                "boolean queued = Adbcom.channel(\"$ch\")\n" +
+                    "    .post(\"$text\", $dst);"
+            SdkMethod.ON_REQUEST ->
+                "Subscription sub = Adbcom.channel(\"toggle_test\")\n" +
+                    "    .onRequest((req, cont) -> Payload.of(\"ok:\" + req.getText()));\n" +
+                    "// sub.cancel();"
+            SdkMethod.ON_MESSAGE ->
+                if (subFilter.isEmpty()) {
+                    "Subscription sub = Adbcom.onAnyMessage(msg -> {\n" +
+                        "    Log.d(\"AdbCom\", msg.getChannel() + \": \" + msg.getText());\n" +
+                        "});"
+                } else {
+                    "Subscription sub = Adbcom.channel(\"$subCh\").onMessage(msg -> {\n" +
+                        "    Log.d(\"AdbCom\", msg.getSrc() + \": \" + msg.getText());\n" +
+                        "});"
+                }
         }
+    }
+
+    return when (method) {
+        SdkMethod.REQUEST ->
+            "val reply = Adbcom.channel(\"$ch\").request(\n" +
+                "    text = \"$text\",\n" +
+                "    to = $dst,\n" +
+                "    timeoutMs = 5_000L,\n" +
+                ")\n" +
+                "println(reply.text)"
+        SdkMethod.REQUEST_ASYNC ->
+            "Adbcom.channel(\"$ch\").requestAsync(\n" +
+                "    text = \"$text\", to = $dst,\n" +
+                "    onSuccess = { reply -> println(reply.text) },\n" +
+                "    onError = { err -> println(err.message) },\n" +
+                ")"
+        SdkMethod.SEND ->
+            "Adbcom.channel(\"$ch\").send(\n" +
+                "    text = \"$text\",\n" +
+                "    to = $dst,\n" +
+                ")"
+        SdkMethod.POST ->
+            "val queued: Boolean = Adbcom.channel(\"$ch\")\n" +
+                "    .post(text = \"$text\", to = $dst)"
+        SdkMethod.ON_REQUEST ->
+            "val sub = Adbcom.channel(\"toggle_test\").onRequest { req ->\n" +
+                "    Payload.of(\"ok:\${req.text}\")\n" +
+                "}\n" +
+                "// sub.cancel() to unregister"
+        SdkMethod.ON_MESSAGE ->
+            if (subFilter.isEmpty()) {
+                "val sub = Adbcom.onAnyMessage { msg ->\n" +
+                    "    println(\"\${msg.channel}: \${msg.text}\")\n" +
+                    "}"
+            } else {
+                "val sub = Adbcom.channel(\"$subCh\").onMessage { msg ->\n" +
+                    "    println(\"\${msg.src}: \${msg.text}\")\n" +
+                    "}"
+            }
+    }
+}
+
+private val CODE_TOKEN_REGEX = Regex(
+    "(//[^\\n]*)|(\"(?:\\\\.|[^\"\\\\])*\")|\\b(val|var|fun|suspend|boolean|return|true|false|null)\\b|\\b(\\d+(?:_\\d+)*L?)\\b",
+)
+
+private fun highlightMobileCode(code: String, c: AdbComColors): AnnotatedString = buildAnnotatedString {
+    append(code)
+    addStyle(SpanStyle(color = c.text1), 0, code.length)
+    CODE_TOKEN_REGEX.findAll(code).forEach { m ->
+        val style = when {
+            m.groups[1] != null -> SpanStyle(color = c.text3, fontStyle = FontStyle.Italic)
+            m.groups[2] != null -> SpanStyle(color = c.success)
+            m.groups[3] != null -> SpanStyle(color = c.accentText, fontWeight = FontWeight.Medium)
+            m.groups[4] != null -> SpanStyle(color = c.warning)
+            else -> null
+        }
+        if (style != null) addStyle(style, m.range.first, m.range.last + 1)
     }
 }
 

@@ -511,6 +511,10 @@ object Icons {
     val Link = R.drawable.ic_lc_link
     val Unlink = R.drawable.ic_lc_unlink
     val Activity = R.drawable.ic_lc_activity
+    val Monitor = R.drawable.ic_lc_monitor
+    val Network = R.drawable.ic_lc_network
+    val Code = R.drawable.ic_lc_code_xml
+    val ArrowLeftRight = R.drawable.ic_lc_arrow_left_right
 }
 
 fun transportLabel(wire: String): String = when (wire) {

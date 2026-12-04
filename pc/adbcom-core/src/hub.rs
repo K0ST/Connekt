@@ -1,7 +1,7 @@
 use crate::error::{AdbcomError, ErrorCode, Result};
 use crate::protocol::{
     Frame, FrameType, HelloAckHeader, HelloHeader, PeerInfo, PeerListHeader, RouteHeader,
-    FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
+    TransportKind, FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
 };
 use crate::registry::{now_ms, PeerRegistry, RegisterOutcome, UnregisterOutcome};
 use crate::transport::{
@@ -70,6 +70,28 @@ pub struct IncomingRequest {
     pub ts_ms: u64,
 }
 
+/// Frame category for lightweight hub traffic telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficKind {
+    Data,
+    Req,
+    Resp,
+}
+
+/// Payload-free routing telemetry event emitted whenever a frame flows through [`AdbcomHub`].
+#[derive(Debug, Clone)]
+pub struct TrafficEvent {
+    pub kind: TrafficKind,
+    pub src: String,
+    pub dst: String,
+    pub channel: String,
+    pub bytes: usize,
+    pub ok: bool,
+    pub transport: Option<TransportKind>,
+    pub ts_ms: u64,
+}
+
 /// Real-time events emitted by [`AdbcomHub`] (consumed by Rust callers and the Control API).
 #[derive(Debug, Clone)]
 pub enum HubEvent {
@@ -78,6 +100,7 @@ pub enum HubEvent {
     PeerOffline { peer_id: String },
     Message(IncomingMessage),
     Request(IncomingRequest),
+    Traffic(TrafficEvent),
 }
 
 pub type MessageHandler = Arc<dyn Fn(IncomingMessage) + Send + Sync + 'static>;
@@ -150,17 +173,40 @@ impl HubInner {
         }
     }
 
-    async fn send_frame_to_peer(&self, peer_id: &str, frame: Frame) -> Result<()> {
-        let sender = {
+    fn emit_traffic(
+        &self,
+        kind: TrafficKind,
+        src: impl Into<String>,
+        dst: impl Into<String>,
+        channel: impl Into<String>,
+        bytes: usize,
+        ok: bool,
+        transport: Option<TransportKind>,
+    ) {
+        let _ = self.events_tx.send(HubEvent::Traffic(TrafficEvent {
+            kind,
+            src: src.into(),
+            dst: dst.into(),
+            channel: channel.into(),
+            bytes,
+            ok,
+            transport,
+            ts_ms: now_ms(),
+        }));
+    }
+
+    async fn send_frame_to_peer(&self, peer_id: &str, frame: Frame) -> Result<TransportKind> {
+        let target = {
             let reg = self.registry.read().await;
-            reg.active_sender(peer_id)
+            reg.active_sender_with_transport(peer_id)
         };
-        let Some(tx) = sender else {
+        let Some((transport, tx)) = target else {
             return Err(AdbcomError::PeerOffline(peer_id.to_string()));
         };
         tx.send(frame)
             .await
-            .map_err(|_| AdbcomError::PeerOffline(peer_id.to_string()))
+            .map_err(|_| AdbcomError::PeerOffline(peer_id.to_string()))?;
+        Ok(transport)
     }
 
     async fn send_error_resp(
@@ -180,7 +226,17 @@ impl HubInner {
         };
         if let Ok(frame) = Frame::with_json_header(FrameType::Resp, &header, Bytes::new()) {
             let frame = frame.with_req_id(req_id).with_flags(FLAG_IS_ERROR);
-            let _ = self.send_frame_to_peer(dst_peer_id, frame).await;
+            if let Ok(transport) = self.send_frame_to_peer(dst_peer_id, frame).await {
+                self.emit_traffic(
+                    TrafficKind::Resp,
+                    PEER_PC,
+                    dst_peer_id,
+                    channel,
+                    0,
+                    false,
+                    Some(transport),
+                );
+            }
         }
     }
 
@@ -444,6 +500,7 @@ impl AdbcomHub {
         payload: impl Into<Bytes>,
     ) -> Result<usize> {
         let payload = payload.into();
+        let bytes = payload.len();
         let header = RouteHeader {
             src: PEER_PC.to_string(),
             dst: dst.to_string(),
@@ -461,9 +518,29 @@ impl AdbcomHub {
                     delivered += 1;
                 }
             }
+            if delivered > 0 {
+                self.inner.emit_traffic(
+                    TrafficKind::Data,
+                    PEER_PC,
+                    PEER_BROADCAST,
+                    channel,
+                    bytes,
+                    true,
+                    None,
+                );
+            }
             Ok(delivered)
         } else {
-            self.inner.send_frame_to_peer(dst, frame).await?;
+            let transport = self.inner.send_frame_to_peer(dst, frame).await?;
+            self.inner.emit_traffic(
+                TrafficKind::Data,
+                PEER_PC,
+                dst,
+                channel,
+                bytes,
+                true,
+                Some(transport),
+            );
             Ok(1)
         }
     }
@@ -482,6 +559,8 @@ impl AdbcomHub {
             )));
         }
 
+        let payload = payload.into();
+        let bytes = payload.len();
         let req_id = self.inner.alloc_req_id();
         let header = RouteHeader {
             src: PEER_PC.to_string(),
@@ -501,10 +580,22 @@ impl AdbcomHub {
             },
         );
 
-        if let Err(err) = self.inner.send_frame_to_peer(dst, frame).await {
-            self.inner.pc_pending.lock().await.remove(&req_id);
-            return Err(err);
-        }
+        let transport = match self.inner.send_frame_to_peer(dst, frame).await {
+            Ok(t) => t,
+            Err(err) => {
+                self.inner.pc_pending.lock().await.remove(&req_id);
+                return Err(err);
+            }
+        };
+        self.inner.emit_traffic(
+            TrafficKind::Req,
+            PEER_PC,
+            dst,
+            channel,
+            bytes,
+            true,
+            Some(transport),
+        );
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(res)) => res,
@@ -526,6 +617,7 @@ impl AdbcomHub {
     ) -> Result<()> {
         match result {
             Ok(payload) => {
+                let bytes = payload.len();
                 let header = RouteHeader {
                     src: PEER_PC.to_string(),
                     dst: dst_peer_id.to_string(),
@@ -535,7 +627,17 @@ impl AdbcomHub {
                 };
                 let frame = Frame::with_json_header(FrameType::Resp, &header, payload)?
                     .with_req_id(req_id);
-                self.inner.send_frame_to_peer(dst_peer_id, frame).await
+                let transport = self.inner.send_frame_to_peer(dst_peer_id, frame).await?;
+                self.inner.emit_traffic(
+                    TrafficKind::Resp,
+                    PEER_PC,
+                    dst_peer_id,
+                    channel,
+                    bytes,
+                    true,
+                    Some(transport),
+                );
+                Ok(())
             }
             Err((code, msg)) => {
                 self.inner
@@ -758,7 +860,7 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
             }
         };
 
-        handle_inbound_frame(&inner, &peer_id, &out_tx, next_frame).await;
+        handle_inbound_frame(&inner, &peer_id, &transport_kind, &out_tx, next_frame).await;
     }
 
     // 3. Cleanup link & update registry.
@@ -795,6 +897,7 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
 async fn handle_inbound_frame(
     inner: &Arc<HubInner>,
     src_peer_id: &str,
+    transport_kind: &TransportKind,
     link_tx: &mpsc::Sender<Frame>,
     frame: Frame,
 ) {
@@ -817,6 +920,16 @@ async fn handle_inbound_frame(
             };
             // Always overwrite `src` with the authenticated peer_id.
             route.src = src_peer_id.to_string();
+            let bytes = frame.payload.len();
+            inner.emit_traffic(
+                TrafficKind::Data,
+                route.src.clone(),
+                route.dst.clone(),
+                route.ch.clone(),
+                bytes,
+                true,
+                Some(transport_kind.clone()),
+            );
 
             if route.dst == PEER_PC || route.dst == PEER_BROADCAST {
                 let msg = IncomingMessage {
@@ -893,6 +1006,16 @@ async fn handle_inbound_frame(
                 return;
             }
 
+            inner.emit_traffic(
+                TrafficKind::Req,
+                route.src.clone(),
+                route.dst.clone(),
+                route.ch.clone(),
+                frame.payload.len(),
+                true,
+                Some(transport_kind.clone()),
+            );
+
             if route.dst == PEER_PC {
                 let incoming = IncomingRequest {
                     req_id: orig_req_id,
@@ -920,10 +1043,11 @@ async fn handle_inbound_frame(
                         tokio::spawn(async move {
                             match h(incoming).await {
                                 Ok(resp_payload) => {
+                                    let resp_bytes = resp_payload.len();
                                     let resp_hdr = RouteHeader {
                                         src: PEER_PC.to_string(),
                                         dst: reply_to.clone(),
-                                        ch,
+                                        ch: ch.clone(),
                                         err_code: None,
                                         err_msg: None,
                                     };
@@ -932,12 +1056,23 @@ async fn handle_inbound_frame(
                                         &resp_hdr,
                                         resp_payload,
                                     ) {
-                                        let _ = inner_clone
+                                        if let Ok(resp_transport) = inner_clone
                                             .send_frame_to_peer(
                                                 &reply_to,
                                                 resp_frame.with_req_id(orig_req_id),
                                             )
-                                            .await;
+                                            .await
+                                        {
+                                            inner_clone.emit_traffic(
+                                                TrafficKind::Resp,
+                                                PEER_PC,
+                                                &reply_to,
+                                                &ch,
+                                                resp_bytes,
+                                                true,
+                                                Some(resp_transport),
+                                            );
+                                        }
                                     }
                                 }
                                 Err((code, msg)) => {
@@ -1026,7 +1161,17 @@ async fn handle_inbound_frame(
 
             // 1. Check if this RESP belongs to a PC-initiated `hub.request(...)`.
             if let Some(pending) = inner.pc_pending.lock().await.remove(&req_id) {
-                let res = if frame.is_error() {
+                let ok = !frame.is_error();
+                inner.emit_traffic(
+                    TrafficKind::Resp,
+                    src_peer_id,
+                    PEER_PC,
+                    route.ch.clone(),
+                    frame.payload.len(),
+                    ok,
+                    Some(transport_kind.clone()),
+                );
+                let res = if !ok {
                     Err(AdbcomError::Remote {
                         code: route.err_code.unwrap_or(ErrorCode::InternalError),
                         message: route.err_msg.unwrap_or_default(),
@@ -1040,6 +1185,16 @@ async fn handle_inbound_frame(
 
             // 2. Otherwise check if this RESP belongs to a forwarded Peer -> Peer request.
             if let Some(pending) = inner.forward_pending.lock().await.remove(&req_id) {
+                let ok = !frame.is_error();
+                inner.emit_traffic(
+                    TrafficKind::Resp,
+                    src_peer_id,
+                    pending.orig_src.clone(),
+                    pending.channel.clone(),
+                    frame.payload.len(),
+                    ok,
+                    Some(transport_kind.clone()),
+                );
                 let mut fwd_route = route;
                 fwd_route.src = src_peer_id.to_string();
                 fwd_route.dst = pending.orig_src.clone();

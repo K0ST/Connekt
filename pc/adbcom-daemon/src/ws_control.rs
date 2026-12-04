@@ -1,6 +1,6 @@
 use crate::api::{decode_payload, encode_payload, map_error, PayloadEncoding};
 use crate::{DaemonState, MAX_DAEMON_MESSAGE_BYTES};
-use adbcom_core::{ErrorCode, HubEvent, PeerInfo};
+use adbcom_core::{ErrorCode, HubEvent, PeerInfo, TrafficKind, TransportKind};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::IntoResponse;
@@ -22,6 +22,8 @@ enum ClientAction {
         channels: Vec<String>,
         #[serde(default)]
         peers: Vec<String>,
+        #[serde(default)]
+        include_traffic: bool,
     },
     Send {
         dst: String,
@@ -106,6 +108,17 @@ enum ServerEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         err_msg: Option<String>,
     },
+    Traffic {
+        kind: TrafficKind,
+        src: String,
+        dst: String,
+        ch: String,
+        bytes: usize,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        transport: Option<TransportKind>,
+        ts_ms: u64,
+    },
     Error {
         err_code: ErrorCode,
         err_msg: String,
@@ -118,6 +131,8 @@ struct SubscriptionFilter {
     channels: HashSet<String>,
     /// Empty means subscribe to all source peers.
     peers: HashSet<String>,
+    /// Opt-in flag to receive lightweight routed traffic telemetry events.
+    include_traffic: bool,
 }
 
 impl SubscriptionFilter {
@@ -205,6 +220,22 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
                                 None
                             }
                         }
+                        HubEvent::Traffic(tr) => {
+                            if ev_filter.read().await.include_traffic {
+                                Some(ServerEvent::Traffic {
+                                    kind: tr.kind,
+                                    src: tr.src,
+                                    dst: tr.dst,
+                                    ch: tr.channel,
+                                    bytes: tr.bytes,
+                                    ok: tr.ok,
+                                    transport: tr.transport,
+                                    ts_ms: tr.ts_ms,
+                                })
+                            } else {
+                                None
+                            }
+                        }
                     };
 
                     if let Some(se) = server_ev {
@@ -262,10 +293,15 @@ async fn handle_client_action(
     };
 
     match action {
-        ClientAction::Subscribe { channels, peers } => {
+        ClientAction::Subscribe {
+            channels,
+            peers,
+            include_traffic,
+        } => {
             let mut f = filter.write().await;
             f.channels = channels.into_iter().collect();
             f.peers = peers.into_iter().collect();
+            f.include_traffic = include_traffic;
         }
         ClientAction::Send {
             dst,

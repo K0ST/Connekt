@@ -63,9 +63,9 @@ VBOW = "M0 0H64L32 32Z M0 64H64L32 32Z"
 HBOW = "M0 0V64L32 32Z M64 0V64L32 32Z"
 
 LUCIDE_ICONS = [
-    "activity", "arrow-down-left", "arrow-right", "arrow-up-right", "braces", "cable",
-    "check", "chevron-right", "circle-alert", "circle-check", "copy", "gauge", "inbox",
-    "layout-grid", "link", "moon", "network", "pause", "play", "plug", "radio",
+    "activity", "arrow-down-left", "arrow-left-right", "arrow-right", "arrow-up-right", "braces", "cable",
+    "check", "chevron-right", "circle-alert", "circle-check", "code-xml", "copy", "gauge", "inbox",
+    "layout-grid", "link", "monitor", "moon", "network", "pause", "play", "plug", "radio",
     "refresh-cw", "scroll-text", "search", "send", "smartphone", "square", "sun",
     "terminal", "trash-2", "unlink", "usb", "wifi", "x", "zap",
 ]

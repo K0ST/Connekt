@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.adbcom.demo.DemoApp
 import com.adbcom.demo.LogDirection
+import com.adbcom.demo.TrafficPulse
 import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.protocol.ConnectionState
 import com.adbcom.sdk.protocol.PeerInfo
@@ -40,6 +41,7 @@ fun OverviewTab(
     app: DemoApp,
     state: ConnectionState,
     peers: List<PeerInfo>,
+    pulses: List<TrafficPulse>,
     onNotify: (String) -> Unit,
     onSelectPeerForPlayground: (String) -> Unit,
 ) {
@@ -57,7 +59,19 @@ fun OverviewTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Status hero: one primary datum (connection state), supporting details step down.
+        // First screen hero: live interactive hub topology.
+        item {
+            TopologyCard(
+                app = app,
+                state = state,
+                peers = peers,
+                pulses = pulses,
+                onNotify = onNotify,
+                onSelectPeer = onSelectPeerForPlayground,
+            )
+        }
+
+        // Connection details card.
         item {
             AppCard(contentPadding = PaddingValues(0.dp)) {
                 Column(
