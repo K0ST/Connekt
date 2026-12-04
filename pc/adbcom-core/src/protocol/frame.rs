@@ -329,6 +329,7 @@ mod tests {
         let header = RouteHeader {
             src: "pc".into(),
             dst: "dev1/appA".into(),
+            dsts: Vec::new(),
             ch: "ping".into(),
             err_code: None,
             err_msg: None,

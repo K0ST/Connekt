@@ -171,6 +171,7 @@ internal data class RouteHeader(
     val src: String,
     val dst: String,
     val ch: String,
+    val dsts: List<String> = emptyList(),
     val errCode: ErrorCode? = null,
     val errMsg: String? = null,
 ) {
@@ -178,6 +179,7 @@ internal data class RouteHeader(
         return JSONObject().apply {
             put("src", src)
             put("dst", dst)
+            if (dsts.isNotEmpty()) put("dsts", JSONArray(dsts))
             put("ch", ch)
             if (errCode != null) put("err_code", errCode.wireName)
             if (errMsg != null) put("err_msg", errMsg)
@@ -189,10 +191,17 @@ internal data class RouteHeader(
             val obj = JSONObject(json)
             val errCodeStr = if (obj.isNull("err_code")) null else obj.optString("err_code", "").ifEmpty { null }
             val errMsgStr = if (obj.isNull("err_msg")) null else obj.optString("err_msg", "").ifEmpty { null }
+            val dstsArr = obj.optJSONArray("dsts")
+            val parsedDsts = if (dstsArr != null && dstsArr.length() > 0) {
+                List(dstsArr.length()) { i -> dstsArr.optString(i, "") }.filter { it.isNotEmpty() }
+            } else {
+                emptyList()
+            }
             return RouteHeader(
                 src = obj.optString("src", ""),
                 dst = obj.optString("dst", ""),
                 ch = obj.optString("ch", ""),
+                dsts = parsedDsts,
                 errCode = errCodeStr?.let { ErrorCode.fromWire(it) },
                 errMsg = errMsgStr,
             )

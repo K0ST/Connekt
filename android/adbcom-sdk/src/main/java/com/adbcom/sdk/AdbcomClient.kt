@@ -64,8 +64,14 @@ class AdbcomClient private constructor(
     internal fun postInternal(dst: String, channel: String, data: ByteArray): Boolean =
         session.post(dst, channel, data)
 
+    internal fun postManyInternal(dsts: Collection<String>, channel: String, data: ByteArray): Boolean =
+        session.post(dsts, channel, data)
+
     internal suspend fun sendInternal(dst: String, channel: String, data: ByteArray) =
         session.send(dst, channel, data)
+
+    internal suspend fun sendManyInternal(dsts: Collection<String>, channel: String, data: ByteArray) =
+        session.send(dsts, channel, data)
 
     internal suspend fun requestInternal(
         dst: String,

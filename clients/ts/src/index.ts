@@ -16,6 +16,9 @@ export const Target = {
   ALL: "*",
 } as const;
 
+/** Single `peer_id`, `Target.ALL`, or array of `peer_id`s for multicast `send()`. */
+export type TargetInput = string | readonly string[];
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -194,8 +197,8 @@ export class AdbcomChannel {
     this.name = name;
   }
 
-  /** Sends unidirectional `DATA` to `to` (a `peer_id` or `Target.ALL`). Returns delivered count. */
-  send(to: string, data: PayloadInput): Promise<number> {
+  /** Sends unidirectional `DATA` to `to` (a single `peer_id`, a list of peers, or `Target.ALL`). Returns delivered count. */
+  send(to: TargetInput, data: PayloadInput): Promise<number> {
     return this.client._send(to, this.name, data);
   }
 
@@ -346,7 +349,7 @@ export class AdbcomClient {
   }
 
   /** @internal */
-  async _send(dst: string, ch: string, input: PayloadInput): Promise<number> {
+  async _send(dst: TargetInput, ch: string, input: PayloadInput): Promise<number> {
     const encoded = encodeOutbound(input);
     const resp = await fetch(`${this.baseUrl}/api/v1/send`, {
       method: "POST",

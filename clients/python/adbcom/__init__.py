@@ -10,6 +10,7 @@ from .client import (
     PeerInfo,
     Subscription,
     Target,
+    TargetInput,
 )
 from .sidecar import ManagedDaemon, spawn_daemon
 
@@ -24,5 +25,6 @@ __all__ = [
     "PeerInfo",
     "Subscription",
     "Target",
+    "TargetInput",
     "spawn_daemon",
 ]

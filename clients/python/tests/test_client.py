@@ -113,6 +113,12 @@ class PythonClientIntegrationTest(unittest.TestCase):
             # 1b. Broadcast via Target.ALL.
             self.assertEqual(client.channel("notice").send(Target.ALL, Payload.of("hi-all")), 1)
 
+            # 1c. Multicast via list/tuple of targets (dedups & skips offline targets).
+            self.assertEqual(
+                client.channel("notice").send([peer_id, peer_id, "missing/peer"], "hi-subset"),
+                1,
+            )
+
             # 2. Device -> PC unidirectional DATA via channel handle.
             got_log = threading.Event()
             log_msgs = []

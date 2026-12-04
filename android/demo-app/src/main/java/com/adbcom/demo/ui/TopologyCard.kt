@@ -303,7 +303,9 @@ fun TopologyCard(
                         age in 0L..1_600L && (
                             node.isSelf ||
                                 p.peer == node.peerId ||
-                                p.peer == Target.ALL
+                                p.peer == Target.ALL ||
+                                Target.ALL in p.peers ||
+                                node.peerId in p.peers
                             )
                     }
                     val edgeColor = when {
@@ -399,7 +401,17 @@ fun TopologyCard(
                     if (selfPt != null) {
                         if (isOut) {
                             drawDot(selfPt, hubPort, age)
-                            if (p.peer == Target.ALL) {
+                            if (p.peers.isNotEmpty()) {
+                                if (Target.ALL in p.peers) {
+                                    targets.drop(1).forEach { (_, otherPt) -> drawDot(hubPort, otherPt, age - 260f) }
+                                } else {
+                                    targets.drop(1).forEach { (node, otherPt) ->
+                                        if (node.peerId in p.peers) {
+                                            drawDot(hubPort, otherPt, age - 260f)
+                                        }
+                                    }
+                                }
+                            } else if (p.peer == Target.ALL) {
                                 targets.drop(1).forEach { (_, otherPt) -> drawDot(hubPort, otherPt, age - 260f) }
                             } else if (p.peer != Target.PC) {
                                 targets.firstOrNull { it.first.peerId == p.peer }?.second?.let { otherPt ->

@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,13 +73,13 @@ private enum class SdkMethod(
     SEND(
         label = "send()",
         title = "Reliable one-way send",
-        summary = "Suspends until written to transport. Supports single peer or Target.ALL.",
+        summary = "Suspends until written. Accepts 1 target, a list of peers, or Target.ALL.",
         cta = "Run send()",
     ),
     POST(
         label = "post()",
         title = "Non-blocking fire-and-forget",
-        summary = "Returns Boolean immediately; drops instead of blocking when offline.",
+        summary = "Returns Boolean immediately. Accepts 1 target, a list of peers, or Target.ALL.",
         cta = "Run post()",
     ),
     ON_REQUEST(
@@ -123,6 +124,7 @@ fun PlaygroundTab(
     var channel by rememberSaveable { mutableStateOf("echo") }
     var payload by rememberSaveable { mutableStateOf("hello from ${BuildConfig.DEMO_NAME}") }
     var subFilter by rememberSaveable { mutableStateOf("") }
+    var multiTargets by rememberSaveable { mutableStateOf(listOf(selectedTarget)) }
     var busy by rememberSaveable { mutableStateOf(false) }
     var result by remember { mutableStateOf<CallResult?>(null) }
 
@@ -131,11 +133,42 @@ fun PlaygroundTab(
     val isBroadcast = selectedTarget == Target.ALL
     val ch = channel.trim().ifEmpty { "echo" }
 
-    val snippet = remember(method, codeLangIdx, selectedTarget, ch, payload, subFilter, toggleHandlerEnabled) {
+    // Keep multi-select in sync when the user taps a peer card on the Topology screen.
+    LaunchedEffect(selectedTarget) {
+        if (multiTargets.size <= 1) {
+            multiTargets = listOf(selectedTarget)
+        }
+    }
+
+    val validTargetIds = remember(otherPeers) {
+        setOf(Target.PC, Target.ALL) + otherPeers.map { it.peerId }
+    }
+    val effectiveMultiTargets = remember(multiTargets, validTargetIds) {
+        multiTargets.filter { it in validTargetIds }.ifEmpty { listOf(Target.PC) }
+    }
+    val isMultiMethod = method == SdkMethod.SEND || method == SdkMethod.POST
+    val snippetTargets = if (isMultiMethod) effectiveMultiTargets else listOf(selectedTarget)
+
+    fun toggleMultiTarget(id: String) {
+        val next = when {
+            id == Target.ALL -> listOf(Target.ALL)
+            effectiveMultiTargets == listOf(Target.ALL) -> listOf(id)
+            id in effectiveMultiTargets -> {
+                if (effectiveMultiTargets.size > 1) effectiveMultiTargets - id else effectiveMultiTargets
+            }
+            else -> effectiveMultiTargets + id
+        }
+        multiTargets = next
+        if (next.size == 1) {
+            onTargetSelected(next.first())
+        }
+    }
+
+    val snippet = remember(method, codeLangIdx, snippetTargets, ch, payload, subFilter, toggleHandlerEnabled) {
         buildAndroidSnippet(
             method = method,
             java = codeLangIdx == 1,
-            target = selectedTarget,
+            targets = snippetTargets,
             channel = ch,
             payload = payload,
             subFilter = subFilter,
@@ -197,37 +230,51 @@ fun PlaygroundTab(
         )
     }
 
-    fun doSend(target: String = selectedTarget, targetCh: String = ch, body: String = payload) {
+    fun doSend(targets: List<String> = effectiveMultiTargets, targetCh: String = ch, body: String = payload) {
         scope.launch {
             busy = true
+            val isMany = targets.size > 1
+            val logPeer = if (isMany) "${targets.size} targets" else targets.first()
             try {
-                Adbcom.channel(targetCh).send(body, to = target)
+                if (isMany) {
+                    Adbcom.channel(targetCh).send(body, to = targets)
+                } else {
+                    Adbcom.channel(targetCh).send(body, to = targets.first())
+                }
+                val dstDesc = if (isMany) "${targets.size} recipients (${targets.joinToString(", ")})" else targets.first()
                 result = CallResult(
                     ok = true,
                     verb = "send()",
                     badge = "Sent",
                     rttMs = null,
                     size = body.toByteArray().size,
-                    body = "Delivered one DATA frame on \"$targetCh\" to $target.",
+                    body = "Delivered one DATA frame on \"$targetCh\" to $dstDesc.",
                 )
                 app.recordLog(
                     LogDirection.OUT_DATA,
                     targetCh,
-                    target,
-                    "send: ${body.take(120)}",
+                    logPeer,
+                    if (isMany) "multicast(${targets.size}): ${body.take(110)}" else "send: ${body.take(120)}",
                     body.toByteArray().size,
+                    targets = if (isMany) targets else emptyList(),
                 )
             } catch (t: Throwable) {
                 result = CallResult(false, "send()", "Error", null, null, t.message ?: t.javaClass.simpleName)
-                app.recordLog(LogDirection.ERROR, targetCh, target, "send failed: ${t.message}")
+                app.recordLog(LogDirection.ERROR, targetCh, logPeer, "send failed: ${t.message}")
             } finally {
                 busy = false
             }
         }
     }
 
-    fun doPost() {
-        val ok = Adbcom.channel(ch).post(payload, to = selectedTarget)
+    fun doPost(targets: List<String> = effectiveMultiTargets) {
+        val isMany = targets.size > 1
+        val logPeer = if (isMany) "${targets.size} targets" else targets.first()
+        val ok = if (isMany) {
+            Adbcom.channel(ch).post(payload, to = targets)
+        } else {
+            Adbcom.channel(ch).post(payload, to = targets.first())
+        }
         result = CallResult(
             ok = ok,
             verb = "post()",
@@ -235,7 +282,11 @@ fun PlaygroundTab(
             rttMs = null,
             size = payload.toByteArray().size,
             body = if (ok) {
-                "Returned true: queued immediately without suspending."
+                if (isMany) {
+                    "Returned true: queued one multicast frame for ${targets.size} recipients."
+                } else {
+                    "Returned true: queued immediately without suspending."
+                }
             } else {
                 "Returned false: dropped because link is offline or queue is full."
             },
@@ -243,9 +294,10 @@ fun PlaygroundTab(
         app.recordLog(
             if (ok) LogDirection.OUT_DATA else LogDirection.ERROR,
             ch,
-            selectedTarget,
-            "post=$ok: ${payload.take(120)}",
+            logPeer,
+            if (isMany) "post(${targets.size})=$ok: ${payload.take(110)}" else "post=$ok: ${payload.take(120)}",
             payload.toByteArray().size,
+            targets = if (ok && isMany) targets else emptyList(),
         )
     }
 
@@ -335,7 +387,21 @@ fun PlaygroundTab(
                 when (method) {
                     SdkMethod.REQUEST, SdkMethod.REQUEST_ASYNC, SdkMethod.SEND, SdkMethod.POST -> {
                         val allowsBroadcast = method == SdkMethod.SEND || method == SdkMethod.POST
-                        FieldLabel("Target")
+                        FieldLabel(
+                            text = if (allowsBroadcast) "Recipients" else "Target",
+                            trailing = if (allowsBroadcast) {
+                                {
+                                    val hint = when {
+                                        effectiveMultiTargets == listOf(Target.ALL) -> "All peers"
+                                        effectiveMultiTargets.size > 1 -> "${effectiveMultiTargets.size} selected"
+                                        else -> "Tap to multi-select"
+                                    }
+                                    Text(hint, style = AdbComType.monoXs, color = c.text3)
+                                }
+                            } else {
+                                null
+                            },
+                        )
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -344,21 +410,27 @@ fun PlaygroundTab(
                             Chip(
                                 label = "PC",
                                 icon = Icons.Monitor,
-                                selected = selectedTarget == Target.PC,
-                                onClick = { onTargetSelected(Target.PC) },
+                                selected = if (allowsBroadcast) Target.PC in effectiveMultiTargets else selectedTarget == Target.PC,
+                                onClick = {
+                                    if (allowsBroadcast) toggleMultiTarget(Target.PC) else onTargetSelected(Target.PC)
+                                },
                             )
                             Chip(
                                 label = "All peers",
                                 icon = Icons.Radio,
-                                selected = isBroadcast,
-                                onClick = { onTargetSelected(Target.ALL) },
+                                selected = if (allowsBroadcast) effectiveMultiTargets == listOf(Target.ALL) else isBroadcast,
+                                onClick = {
+                                    if (allowsBroadcast) toggleMultiTarget(Target.ALL) else onTargetSelected(Target.ALL)
+                                },
                             )
                             otherPeers.forEach { p ->
                                 Chip(
                                     label = p.appName.ifBlank { p.peerId },
                                     icon = Icons.Smartphone,
-                                    selected = selectedTarget == p.peerId,
-                                    onClick = { onTargetSelected(p.peerId) },
+                                    selected = if (allowsBroadcast) p.peerId in effectiveMultiTargets else selectedTarget == p.peerId,
+                                    onClick = {
+                                        if (allowsBroadcast) toggleMultiTarget(p.peerId) else onTargetSelected(p.peerId)
+                                    },
                                 )
                             }
                         }
@@ -526,7 +598,7 @@ fun PlaygroundTab(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 doSend(
-                                    target = Target.ALL,
+                                    targets = listOf(Target.ALL),
                                     targetCh = subFilter.ifEmpty { "notice" },
                                     body = "hello peers from ${BuildConfig.DEMO_NAME}",
                                 )
@@ -600,17 +672,25 @@ private fun targetExpr(target: String): String = when (target) {
     else -> "\"${escapeQuotes(target)}\""
 }
 
+private fun targetsExpr(targets: List<String>, java: Boolean): String {
+    if (targets.size <= 1) {
+        return targetExpr(targets.firstOrNull() ?: Target.PC)
+    }
+    val joined = targets.joinToString(", ") { targetExpr(it) }
+    return if (java) "Arrays.asList($joined)" else "listOf($joined)"
+}
+
 private fun buildAndroidSnippet(
     method: SdkMethod,
     java: Boolean,
-    target: String,
+    targets: List<String>,
     channel: String,
     payload: String,
     subFilter: String,
 ): String {
     val ch = escapeQuotes(channel)
     val text = escapeQuotes(payload.take(48))
-    val dst = targetExpr(target)
+    val dst = targetsExpr(targets, java)
     val subCh = escapeQuotes(subFilter.ifEmpty { "network" })
 
     if (java) {

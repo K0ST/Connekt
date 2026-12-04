@@ -228,6 +228,7 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
         &RouteHeader {
             src: "p1/com.demo.a".into(),
             dst: PEER_PC.into(),
+            dsts: Vec::new(),
             ch: "bin".into(),
             err_code: None,
             err_msg: None,
@@ -275,6 +276,7 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
             &RouteHeader {
                 src: "p1/com.demo.a".into(),
                 dst: PEER_PC.into(),
+                dsts: Vec::new(),
                 ch: "bench_sink".into(),
                 err_code: None,
                 err_msg: None,
@@ -324,6 +326,7 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
         &RouteHeader {
             src: "p1/com.demo.a".into(),
             dst: PEER_PC.into(),
+            dsts: Vec::new(),
             ch: "unhandled".into(),
             err_code: None,
             err_msg: None,
@@ -389,6 +392,7 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
             &RouteHeader {
                 src: "p2/com.shop".into(),
                 dst: PEER_PC.into(),
+                dsts: Vec::new(),
                 ch: "ignored_ch".into(),
                 err_code: None,
                 err_msg: None,
@@ -406,6 +410,7 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
             &RouteHeader {
                 src: "p2/com.shop".into(),
                 dst: PEER_PC.into(),
+                dsts: Vec::new(),
                 ch: "network".into(),
                 err_code: None,
                 err_msg: None,
@@ -453,6 +458,7 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
             &RouteHeader {
                 src: "p2/com.shop".into(),
                 dst: PEER_PC.into(),
+                dsts: Vec::new(),
                 ch: "layout".into(),
                 err_code: None,
                 err_msg: None,
@@ -484,6 +490,7 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
             &RouteHeader {
                 src: "p2/com.shop".into(),
                 dst: PEER_PC.into(),
+                dsts: Vec::new(),
                 ch: "mock".into(),
                 err_code: None,
                 err_msg: None,
@@ -666,6 +673,7 @@ async fn ws_control_opt_in_traffic_telemetry_captures_all_routes() {
             &RouteHeader {
                 src: "dev1/com.app.a".into(),
                 dst: "dev1/com.app.b".into(),
+                dsts: Vec::new(),
                 ch: "relay_ping".into(),
                 err_code: None,
                 err_msg: None,
@@ -701,4 +709,107 @@ async fn ws_control_opt_in_traffic_telemetry_captures_all_routes() {
         }
     }
     assert!(saw_relay, "expected opt-in traffic event for peer-to-peer relay");
+}
+
+#[tokio::test]
+async fn multicast_send_fans_out_only_to_selected_subset_from_pc_and_peer() {
+    let daemon = TestDaemon::start().await;
+    let http = reqwest::Client::new();
+    let (ws_stream, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    let _ = ws_rx.next().await.unwrap().unwrap();
+    ws_tx
+        .send(WsMsg::Text(
+            json!({ "action": "subscribe", "include_traffic": true })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+    let mut peer_a = connect_mock_peer(&daemon.hub, "d1/appA", "com.a").await;
+    let mut peer_b = connect_mock_peer(&daemon.hub, "d1/appB", "com.b").await;
+    let mut peer_c = connect_mock_peer(&daemon.hub, "d1/appC", "com.c").await;
+
+    // 1. PC HTTP REST multicast to [appA, appB] (excluding appC), with duplicates deduplicated.
+    let res: Value = http
+        .post(daemon.http_url("/api/v1/send"))
+        .json(&json!({
+            "dst": ["d1/appA", "d1/appB", "d1/appA"],
+            "ch": "group_sync",
+            "payload": "subset-only"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["delivered_count"], 2);
+
+    let got_a = recv_non_peer_list(&mut peer_a).await;
+    let got_b = recv_non_peer_list(&mut peer_b).await;
+    assert_eq!(got_a.payload, Bytes::from_static(b"subset-only"));
+    assert_eq!(got_b.payload, Bytes::from_static(b"subset-only"));
+    // Peer C must NOT receive the multicast frame.
+    let got_c = tokio::time::timeout(
+        Duration::from_millis(200),
+        read_frame(&mut peer_c, DEFAULT_MAX_PAYLOAD_LEN),
+    )
+    .await;
+    if let Ok(Ok(Some(f))) = got_c {
+        assert_eq!(f.frame_type, FrameType::PeerList);
+    }
+
+    // 2. Peer A sends ONE multicast DATA frame targeting [appC, pc] (excluding appB).
+    write_frame(
+        &mut peer_a,
+        &Frame::with_json_header(
+            FrameType::Data,
+            &RouteHeader {
+                src: "d1/appA".into(),
+                dst: String::new(),
+                dsts: vec!["d1/appC".into(), PEER_PC.into(), "d1/appA".into()],
+                ch: "peer_multi".into(),
+                err_code: None,
+                err_msg: None,
+            },
+            Bytes::from_static(b"from-a-to-c-and-pc"),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let c_got = recv_non_peer_list(&mut peer_c).await;
+    assert_eq!(c_got.payload, Bytes::from_static(b"from-a-to-c-and-pc"));
+
+    // Verify WS Control client receives BOTH the `message` (delivered to pc) AND `traffic` with `dsts`.
+    let mut saw_pc_msg = false;
+    let mut saw_traffic_dsts = false;
+    for _ in 0..16 {
+        let ev = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let v: Value = serde_json::from_str(ev.to_text().unwrap()).unwrap();
+        if v["event"] == "message" && v["ch"] == "peer_multi" {
+            assert_eq!(v["payload"], "from-a-to-c-and-pc");
+            saw_pc_msg = true;
+        }
+        if v["event"] == "traffic" && v["ch"] == "peer_multi" {
+            let dsts = v["dsts"].as_array().unwrap();
+            assert_eq!(dsts.len(), 2);
+            saw_traffic_dsts = true;
+        }
+        if saw_pc_msg && saw_traffic_dsts {
+            break;
+        }
+    }
+    assert!(saw_pc_msg, "expected PC delivery for peer multicast including pc");
+    assert!(saw_traffic_dsts, "expected traffic telemetry with dsts array");
 }

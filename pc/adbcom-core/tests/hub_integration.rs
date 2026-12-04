@@ -158,6 +158,7 @@ async fn multi_app_bidirectional_send_request_and_heartbeat() {
     let data_hdr = RouteHeader {
         src: "spoofed".into(), // Hub must overwrite this with authenticated peer_id.
         dst: PEER_PC.into(),
+        dsts: Vec::new(),
         ch: "log".into(),
         err_code: None,
         err_msg: None,
@@ -178,6 +179,7 @@ async fn multi_app_bidirectional_send_request_and_heartbeat() {
     let req_hdr = RouteHeader {
         src: app1.peer_id.clone(),
         dst: PEER_PC.into(),
+        dsts: Vec::new(),
         ch: "echo".into(),
         err_code: None,
         err_msg: None,
@@ -197,6 +199,7 @@ async fn multi_app_bidirectional_send_request_and_heartbeat() {
     let missing_hdr = RouteHeader {
         src: app1.peer_id.clone(),
         dst: PEER_PC.into(),
+        dsts: Vec::new(),
         ch: "unknown_ch".into(),
         err_code: None,
         err_msg: None,
@@ -237,6 +240,7 @@ async fn multi_app_bidirectional_send_request_and_heartbeat() {
     let reply_hdr = RouteHeader {
         src: app2.peer_id.clone(),
         dst: PEER_PC.into(),
+        dsts: Vec::new(),
         ch: "layout".into(),
         err_code: None,
         err_msg: None,
@@ -289,6 +293,7 @@ async fn peer_to_peer_concurrent_requests_avoid_req_id_collision_and_broadcast()
         &RouteHeader {
             src: app_a.peer_id.clone(),
             dst: app_b.peer_id.clone(),
+            dsts: Vec::new(),
             ch: "rpc".into(),
             err_code: None,
             err_msg: None,
@@ -303,6 +308,7 @@ async fn peer_to_peer_concurrent_requests_avoid_req_id_collision_and_broadcast()
         &RouteHeader {
             src: app_c.peer_id.clone(),
             dst: app_b.peer_id.clone(),
+            dsts: Vec::new(),
             ch: "rpc".into(),
             err_code: None,
             err_msg: None,
@@ -329,6 +335,7 @@ async fn peer_to_peer_concurrent_requests_avoid_req_id_collision_and_broadcast()
             &RouteHeader {
                 src: app_b.peer_id.clone(),
                 dst: hdr.src,
+                dsts: Vec::new(),
                 ch: hdr.ch,
                 err_code: None,
                 err_msg: None,
@@ -355,6 +362,7 @@ async fn peer_to_peer_concurrent_requests_avoid_req_id_collision_and_broadcast()
         &RouteHeader {
             src: app_a.peer_id.clone(),
             dst: "ghost/app".into(),
+            dsts: Vec::new(),
             ch: "rpc".into(),
             err_code: None,
             err_msg: None,
@@ -376,6 +384,7 @@ async fn peer_to_peer_concurrent_requests_avoid_req_id_collision_and_broadcast()
         &RouteHeader {
             src: app_a.peer_id.clone(),
             dst: PEER_BROADCAST.into(),
+            dsts: Vec::new(),
             ch: "sync".into(),
             err_code: None,
             err_msg: None,
@@ -661,6 +670,7 @@ async fn in_flight_requests_fail_fast_on_disconnect_timeout_and_invalid_req() {
         &RouteHeader {
             src: peer_a.peer_id.clone(),
             dst: PEER_PC.into(),
+            dsts: Vec::new(),
             ch: "temp".into(),
             err_code: None,
             err_msg: None,
@@ -688,6 +698,7 @@ async fn in_flight_requests_fail_fast_on_disconnect_timeout_and_invalid_req() {
         &RouteHeader {
             src: peer_a.peer_id.clone(),
             dst: PEER_PC.into(),
+            dsts: Vec::new(),
             ch: "temp".into(),
             err_code: None,
             err_msg: None,
@@ -725,6 +736,7 @@ async fn in_flight_requests_fail_fast_on_disconnect_timeout_and_invalid_req() {
         &RouteHeader {
             src: peer_a.peer_id.clone(),
             dst: peer_b.peer_id.clone(),
+            dsts: Vec::new(),
             ch: "hang".into(),
             err_code: None,
             err_msg: None,

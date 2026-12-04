@@ -129,6 +129,26 @@ test("TypeScript Sidecar client spawns adbcom-daemon on ephemeral port and runs 
     const delivered = await client.channel("notice").send(Target.ALL, Payload.of("hello-all"));
     assert.equal(delivered, 1);
 
+    // 1c. PC -> Multi-target array send (dedups & skips offline targets cleanly).
+    const devGotNotice = new Promise<string>((resolve) => {
+      const handler = (ev: MessageEvent) => {
+        const frame = decodeFrame(new Uint8Array(ev.data as ArrayBuffer));
+        if (frame.type === 0x10 && frame.header.ch === "notice") {
+          const text = new TextDecoder().decode(frame.payload);
+          if (text === "hello-subset") {
+            devWs.removeEventListener("message", handler);
+            resolve(text);
+          }
+        }
+      };
+      devWs.addEventListener("message", handler);
+    });
+    const deliveredSubset = await client
+      .channel("notice")
+      .send([peerId, peerId, "offline/peer"], "hello-subset");
+    assert.equal(deliveredSubset, 1);
+    assert.equal(await devGotNotice, "hello-subset");
+
     // 2. Device -> PC unidirectional DATA via channel handle.
     const logCh = client.channel("log");
     const gotLog = new Promise<string>((resolve) => {

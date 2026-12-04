@@ -120,10 +120,15 @@ pub struct PeerListHeader {
 }
 
 /// JSON header for `DATA`, `REQ`, and `RESP` frames.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteHeader {
     pub src: String,
+    #[serde(default)]
     pub dst: String,
+    /// Optional multicast destination list for unidirectional `DATA` frames.
+    /// Omitted on the wire when empty so unicast/broadcast frames have zero overhead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dsts: Vec<String>,
     pub ch: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub err_code: Option<ErrorCode>,

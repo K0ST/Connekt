@@ -13,9 +13,16 @@ class AdbcomChannel internal constructor(val name: String) {
     @JvmOverloads
     fun post(payload: Payload, to: String = Target.PC): Boolean = false
 
+    fun post(data: ByteArray, to: Collection<String>): Boolean = false
+    fun post(text: String, to: Collection<String>): Boolean = false
+    fun post(payload: Payload, to: Collection<String>): Boolean = false
+
     suspend fun send(data: ByteArray, to: String = Target.PC) = Unit
     suspend fun send(text: String, to: String = Target.PC) = Unit
     suspend fun send(payload: Payload, to: String = Target.PC) = Unit
+    suspend fun send(data: ByteArray, to: Collection<String>) = Unit
+    suspend fun send(text: String, to: Collection<String>) = Unit
+    suspend fun send(payload: Payload, to: Collection<String>) = Unit
 
     suspend fun request(
         data: ByteArray = ByteArray(0),

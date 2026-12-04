@@ -1,5 +1,5 @@
 use crate::DaemonState;
-use adbcom_core::{AdbcomError, ErrorCode, PeerInfo};
+use adbcom_core::{AdbcomError, ErrorCode, IntoTargets, PeerInfo, Targets};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -111,9 +111,26 @@ pub async fn list_peers(State(state): State<Arc<DaemonState>>) -> Json<PeersResp
     })
 }
 
+/// Single peer ID, `"*"` broadcast, or array of peer IDs accepted by Control API `send` endpoints.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum DstInput {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl<'a> IntoTargets<'a> for &'a DstInput {
+    fn into_targets(self) -> Targets<'a> {
+        match self {
+            DstInput::One(s) => Targets::One(s.as_str()),
+            DstInput::Many(list) => Targets::ManyStrings(list.as_slice()),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct SendRequestBody {
-    pub dst: String,
+    pub dst: DstInput,
     pub ch: String,
     #[serde(default)]
     pub payload_encoding: PayloadEncoding,

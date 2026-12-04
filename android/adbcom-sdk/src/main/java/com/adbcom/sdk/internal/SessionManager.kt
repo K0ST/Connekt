@@ -189,6 +189,15 @@ internal class SessionManager(
         return queue.trySend(frame).isSuccess
     }
 
+    /** Non-blocking multicast fire-and-forget send. Encodes ONE frame and lets PC Hub fan out. */
+    fun post(dsts: Collection<String>, channel: String, payload: ByteArray): Boolean {
+        if (!running.get() || activeConnections.isEmpty()) return false
+        val queue = postQueue ?: return false
+        val header = buildMulticastRoute(dsts, channel) ?: return false
+        val frame = Frame.withJsonHeader(FrameType.DATA, header.toJsonString(), payload)
+        return queue.trySend(frame).isSuccess
+    }
+
     /** Callback-based async request for Java or non-coroutine callers. */
     fun requestAsync(
         dst: String,
@@ -220,6 +229,38 @@ internal class SessionManager(
         val frame = Frame.withJsonHeader(FrameType.DATA, header.toJsonString(), payload)
         withContext(Dispatchers.IO) {
             conn.writeFrame(frame)
+        }
+    }
+
+    /** Reliable multicast send. Transmits ONE frame over the link; PC Hub fans out zero-copy. */
+    suspend fun send(dsts: Collection<String>, channel: String, payload: ByteArray) {
+        val header = buildMulticastRoute(dsts, channel)
+            ?: throw AdbcomException(ErrorCode.INVALID_REQUEST, "Destination list is empty")
+        val conn = selectActiveConnection()
+            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
+        val frame = Frame.withJsonHeader(FrameType.DATA, header.toJsonString(), payload)
+        withContext(Dispatchers.IO) {
+            conn.writeFrame(frame)
+        }
+    }
+
+    private fun buildMulticastRoute(dsts: Collection<String>, channel: String): RouteHeader? {
+        if (dsts.isEmpty()) return null
+        val unique = ArrayList<String>(dsts.size.coerceAtMost(16))
+        for (raw in dsts) {
+            val id = raw.trim()
+            if (id.isEmpty() || id == identity.peerId) continue
+            if (id == ProtocolConstants.PEER_BROADCAST) {
+                return RouteHeader(src = identity.peerId, dst = ProtocolConstants.PEER_BROADCAST, ch = channel)
+            }
+            if (!unique.contains(id)) {
+                unique.add(id)
+            }
+        }
+        return when (unique.size) {
+            0 -> null
+            1 -> RouteHeader(src = identity.peerId, dst = unique[0], ch = channel)
+            else -> RouteHeader(src = identity.peerId, dst = "", ch = channel, dsts = unique)
         }
     }
 
@@ -396,7 +437,7 @@ internal class SessionManager(
                     .getOrNull() ?: return
                 val msg = IncomingMessage(
                     src = route.src,
-                    dst = route.dst,
+                    dst = route.dst.ifEmpty { identity.peerId },
                     channel = route.ch,
                     payload = Payload(frame.payload),
                 )

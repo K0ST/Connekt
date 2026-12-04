@@ -341,6 +341,7 @@ mod tests {
             &RouteHeader {
                 src: "peer1".into(),
                 dst: "pc".into(),
+                dsts: Vec::new(),
                 ch: "lan".into(),
                 err_code: None,
                 err_msg: None,

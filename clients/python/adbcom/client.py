@@ -12,7 +12,7 @@ import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from ._ws import OPCODE_TEXT, SimpleWebSocket
 
@@ -21,6 +21,9 @@ class Target:
     """Well-known routing destinations."""
 
     ALL: str = "*"
+
+
+TargetInput = Union[str, Sequence[str]]
 
 
 class Payload:
@@ -185,8 +188,8 @@ class AdbcomChannel:
         self._client = client
         self.name = name
 
-    def send(self, to: str, data: PayloadInput) -> int:
-        """Sends unidirectional DATA to `to` (a `peer_id` or `Target.ALL`). Returns delivered count."""
+    def send(self, to: TargetInput, data: PayloadInput) -> int:
+        """Sends unidirectional DATA to `to` (a single `peer_id`, a sequence of peers, or `Target.ALL`)."""
         return self._client._send(to, self.name, data)
 
     def request(
@@ -337,12 +340,13 @@ class AdbcomClient:
             )
         )
 
-    def _send(self, dst: str, ch: str, value: PayloadInput) -> int:
+    def _send(self, dst: TargetInput, ch: str, value: PayloadInput) -> int:
         enc, raw = _encode_outbound(value)
+        wire_dst: Union[str, List[str]] = dst if isinstance(dst, str) else list(dst)
         resp = self._http_json(
             "POST",
             "/api/v1/send",
-            {"dst": dst, "ch": ch, "payload_encoding": enc, "payload": raw},
+            {"dst": wire_dst, "ch": ch, "payload_encoding": enc, "payload": raw},
         )
         if not resp.get("ok"):
             raise AdbcomError(resp.get("err_code", "INTERNAL_ERROR"), resp.get("err_msg", "send failed"))

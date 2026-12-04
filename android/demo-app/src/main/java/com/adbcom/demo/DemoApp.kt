@@ -53,6 +53,7 @@ data class TrafficPulse(
     val channel: String,
     val sizeBytes: Int,
     val createdAtMs: Long,
+    val peers: List<String> = emptyList(),
 )
 
 enum class BenchmarkMode(val label: String, val channel: String) {
@@ -525,6 +526,7 @@ class DemoApp : Application() {
         peer: String,
         summary: String,
         sizeBytes: Int = 0,
+        targets: List<String> = emptyList(),
     ) {
         val entry = InspectorEntry(
             id = entryIdSeq.getAndIncrement(),
@@ -539,11 +541,17 @@ class DemoApp : Application() {
         if (direction == LogDirection.IN_DATA || direction == LogDirection.OUT_DATA ||
             direction == LogDirection.IN_REQ || direction == LogDirection.OUT_REQ
         ) {
-            emitPulse(direction, peer, channel, sizeBytes)
+            emitPulse(direction, peer, channel, sizeBytes, targets)
         }
     }
 
-    fun emitPulse(direction: LogDirection, peer: String, channel: String, sizeBytes: Int = 0) {
+    fun emitPulse(
+        direction: LogDirection,
+        peer: String,
+        channel: String,
+        sizeBytes: Int = 0,
+        targets: List<String> = emptyList(),
+    ) {
         val now = System.currentTimeMillis()
         val pulse = TrafficPulse(
             id = entryIdSeq.getAndIncrement(),
@@ -552,6 +560,7 @@ class DemoApp : Application() {
             channel = channel,
             sizeBytes = sizeBytes,
             createdAtMs = now,
+            peers = targets,
         )
         _trafficPulses.update { current ->
             (current.filter { now - it.createdAtMs < 2_500L } + pulse).takeLast(12)

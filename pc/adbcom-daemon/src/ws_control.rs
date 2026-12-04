@@ -1,4 +1,4 @@
-use crate::api::{decode_payload, encode_payload, map_error, PayloadEncoding};
+use crate::api::{decode_payload, encode_payload, map_error, DstInput, PayloadEncoding};
 use crate::{DaemonState, MAX_DAEMON_MESSAGE_BYTES};
 use adbcom_core::{ErrorCode, HubEvent, PeerInfo, TrafficKind, TransportKind};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -26,7 +26,7 @@ enum ClientAction {
         include_traffic: bool,
     },
     Send {
-        dst: String,
+        dst: DstInput,
         ch: String,
         #[serde(default)]
         payload_encoding: PayloadEncoding,
@@ -112,6 +112,8 @@ enum ServerEvent {
         kind: TrafficKind,
         src: String,
         dst: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dsts: Vec<String>,
         ch: String,
         bytes: usize,
         ok: bool,
@@ -226,6 +228,7 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
                                     kind: tr.kind,
                                     src: tr.src,
                                     dst: tr.dst,
+                                    dsts: tr.dsts,
                                     ch: tr.channel,
                                     bytes: tr.bytes,
                                     ok: tr.ok,

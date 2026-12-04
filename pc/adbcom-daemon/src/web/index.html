@@ -947,7 +947,7 @@
       calls: new Map(),
       encoding: 'utf8',
       activityCount: 0,
-      studio: { method: 'request', lang: 'ts', subCh: 'network', subEvents: [] },
+      studio: { method: 'request', lang: 'ts', subCh: 'network', subEvents: [], sendTargets: [] },
       topo: {
         traffic: [],
         window: [],
@@ -1317,7 +1317,19 @@
         state.topo.edgeHot.set(id, { ts: now, ch: tr.ch, bytes: tr.bytes || 0, kind: tr.kind, ok: tr.ok !== false });
       };
       const color = tr.kind === 'resp' ? (tr.ok === false ? 'var(--danger)' : 'var(--success)') : 'var(--accent)';
-      if (tr.dst === '*') {
+      const dsts = Array.isArray(tr.dsts) && tr.dsts.length ? tr.dsts : null;
+      if (dsts) {
+        if (tr.src !== 'pc') {
+          bumpPeer(tr.src);
+          spawnTopoPulse(tr.src, 'to_hub', color, 0);
+        }
+        dsts.forEach((id) => {
+          if (id && id !== 'pc' && id !== tr.src) {
+            bumpPeer(id);
+            spawnTopoPulse(id, 'to_peer', color, tr.src === 'pc' ? 0 : 280);
+          }
+        });
+      } else if (tr.dst === '*') {
         if (tr.src !== 'pc') {
           bumpPeer(tr.src);
           spawnTopoPulse(tr.src, 'to_hub', color, 0);
@@ -1359,10 +1371,15 @@
       body.innerHTML = rows.slice(0, 40).map((r) => {
         const cls = r.kind === 'resp' ? (r.ok === false ? 'err' : 'ok') : (r.kind === 'req' ? 'info' : '');
         const link = r.transport ? `<span class="t-link">${icon(TRANSPORT_ICON[r.transport] || 'link', 13)}${esc(TRANSPORT_LABEL[r.transport] || r.transport)}</span>` : '<span class="c-dim">multi</span>';
+        const dstList = Array.isArray(r.dsts) && r.dsts.length ? r.dsts : null;
+        const dstLabel = dstList
+          ? (dstList.length <= 2 ? dstList.map(shortSrc).join(' + ') : `${dstList.length} peers`)
+          : shortSrc(r.dst);
+        const dstTitle = dstList ? dstList.map(shortSrc).join(', ') : shortSrc(r.dst);
         return `<tr>
           <td class="c-time">${clock(r.ts_ms)}</td>
           <td><span class="tag ${cls}">${esc((r.kind || 'data').toUpperCase())}</span></td>
-          <td><span class="route-cell">${esc(shortSrc(r.src))}${icon('arrow-right', 13)}${esc(shortSrc(r.dst))}</span></td>
+          <td><span class="route-cell" title="${esc(dstTitle)}">${esc(shortSrc(r.src))}${icon('arrow-right', 13)}${esc(dstLabel)}</span></td>
           <td><span class="tag id">${esc(r.ch)}</span></td>
           <td>${link}</td>
           <td class="right c-mono c-dim">${fmtBytes(r.bytes || 0)}</td>
@@ -1409,9 +1426,9 @@
         cta: 'Run request()',
       },
       send: {
-        summary: 'Unidirectional DATA push to one peer or Broadcast (*) to every online peer.',
+        summary: 'Unidirectional DATA push to one peer, a selected subset, or Broadcast (*).',
         title: 'Try send()',
-        desc: 'Push a one-way message without waiting for a response. Supports Broadcast.',
+        desc: 'Push a one-way message to one peer, a multi-selected group, or Broadcast (*).',
         cta: 'Run send()',
       },
       onMessage: {
@@ -1464,6 +1481,31 @@
       renderSdkCode();
     }
 
+    function effectiveSendTargets() {
+      const online = new Set(state.peers.map((p) => p.peer_id));
+      const picked = (state.studio.sendTargets || []).filter((id) => id === '*' || online.has(id));
+      if (picked.includes('*')) return ['*'];
+      if (picked.length) return picked;
+      return state.target === '*' ? ['*'] : (online.has(state.target) ? [state.target] : []);
+    }
+
+    function toggleSendTarget(id) {
+      if (id === '*') {
+        state.studio.sendTargets = ['*'];
+      } else {
+        const cur = effectiveSendTargets().filter((x) => x !== '*');
+        const idx = cur.indexOf(id);
+        if (idx >= 0) {
+          if (cur.length > 1) cur.splice(idx, 1);
+        } else {
+          cur.push(id);
+        }
+        state.studio.sendTargets = cur;
+      }
+      syncStudioControls();
+      renderSdkCode();
+    }
+
     function syncStudioControls() {
       const m = state.studio.method;
       const isBroadcast = state.target === '*';
@@ -1477,7 +1519,19 @@
       $('sendDataBtn').hidden = true;
 
       const extra = $('studioExtra');
-      if (m === 'onMessage') {
+      if (m === 'send') {
+        const picked = effectiveSendTargets();
+        const allOn = picked.includes('*');
+        const labelHint = allOn ? 'Broadcast (*)' : `${picked.length} selected (multi-select)`;
+        extra.hidden = false;
+        extra.innerHTML = `<div class="field">
+          <div class="field-label"><span>Recipients</span><span class="muted">${esc(labelHint)}</span></div>
+          <div class="chips">
+            <button class="chip ${allOn ? 'on' : ''}" data-send-dst="*">All peers (*)</button>
+            ${state.peers.map((peer) => `<button class="chip ${!allOn && picked.includes(peer.peer_id) ? 'on' : ''}" data-send-dst="${esc(peer.peer_id)}">${esc(peerName(peer))}</button>`).join('')}
+          </div>
+        </div>`;
+      } else if (m === 'onMessage') {
         extra.hidden = false;
         extra.innerHTML = `<div class="field">
           <div class="field-label"><span>Channel filter</span></div>
@@ -1513,7 +1567,8 @@
       btn.innerHTML = m === 'request' ? `${meta.cta} <span class="kbd">&#8984;&#8629;</span>` : meta.cta;
       const needsPeer = m === 'request' || m === 'onMessage';
       $('broadcastHint').hidden = !(needsPeer && isBroadcast);
-      btn.disabled = (needsPeer && (isBroadcast || !p)) || (m === 'send' && !isBroadcast && !p);
+      const sendDisabled = m === 'send' && effectiveSendTargets().length === 0;
+      btn.disabled = (needsPeer && (isBroadcast || !p)) || sendDisabled;
     }
 
     function highlightCode(src) {
@@ -1548,10 +1603,16 @@
         return `curl -s -X POST http://127.0.0.1:9527/api/v1/request \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ dst: dstRaw, ch, payload: rawPayload, timeout_ms: timeout })}'`;
       }
       if (m === 'send') {
-        if (lang === 'ts') return `await client\n  .channel(${JSON.stringify(ch)})\n  .send(${peerLit}, ${payloadEsc});`;
-        if (lang === 'py') return `client.channel(${JSON.stringify(ch)}).send(${peerLit}, ${payloadEsc})`;
-        if (lang === 'rust') return `hub.channel(${JSON.stringify(ch)})\n    .send(${peerRust}, ${payloadEsc})\n    .await?;`;
-        return `curl -s -X POST http://127.0.0.1:9527/api/v1/send \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ dst: dstRaw, ch, payload: rawPayload })}'`;
+        const picked = effectiveSendTargets();
+        const sendAll = picked.includes('*') || picked.length === 0;
+        const sendMulti = !sendAll && picked.length > 1;
+        const sendDstWire = sendAll ? '*' : (sendMulti ? picked : picked[0]);
+        const sendLit = sendAll ? 'Target.ALL' : JSON.stringify(sendDstWire);
+        const sendRust = sendAll ? 'PEER_BROADCAST' : (sendMulti ? `[${picked.map((x) => JSON.stringify(x)).join(', ')}]` : JSON.stringify(picked[0]));
+        if (lang === 'ts') return `await client\n  .channel(${JSON.stringify(ch)})\n  .send(${sendLit}, ${payloadEsc});`;
+        if (lang === 'py') return `client.channel(${JSON.stringify(ch)}).send(${sendLit}, ${payloadEsc})`;
+        if (lang === 'rust') return `hub.channel(${JSON.stringify(ch)})\n    .send(${sendRust}, ${payloadEsc})\n    .await?;`;
+        return `curl -s -X POST http://127.0.0.1:9527/api/v1/send \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify({ dst: sendDstWire, ch, payload: rawPayload })}'`;
       }
       if (m === 'onMessage') {
         if (lang === 'ts') return state.studio.subCh
@@ -1691,12 +1752,17 @@
       const ch = $('ch').value.trim();
       const payload = $('payload').value;
       if (!ch) return;
-      if (wsSend({ action: 'send', dst: state.target, ch, payload_encoding: state.encoding, payload })) {
+      const picked = effectiveSendTargets();
+      if (!picked.length) return;
+      const dst = picked.includes('*') ? '*' : (picked.length > 1 ? picked : picked[0]);
+      if (wsSend({ action: 'send', dst, ch, payload_encoding: state.encoding, payload })) {
         const bytes = new TextEncoder().encode(payload).length;
-        const dstLabel = state.target === '*' ? `all online peers (${state.peers.length})` : shortSrc(state.target);
+        const dstLabel = dst === '*'
+          ? `all online peers (${state.peers.length})`
+          : (Array.isArray(dst) ? `${dst.length} selected peers (${dst.map(shortSrc).join(', ')})` : shortSrc(dst));
         renderResponse(true, `<span class="tag ok">Sent</span><span>${fmtBytes(bytes)}</span>`, esc(`Delivered DATA frame on "${ch}" to ${dstLabel}.`));
         addActivity('SEND', ch, `to ${dstLabel} ${DOT} ${fmtBytes(bytes)}`);
-        toast('Data sent');
+        toast(Array.isArray(dst) ? `Multicast sent to ${dst.length} peers` : 'Data sent');
       }
     }
 
@@ -2122,6 +2188,11 @@
         toast('Code copied');
       });
       $('studioExtra').addEventListener('click', (e) => {
+        const d = e.target.closest('[data-send-dst]');
+        if (d) {
+          toggleSendTarget(d.dataset.sendDst);
+          return;
+        }
         const c = e.target.closest('[data-subch]');
         if (c) {
           state.studio.subCh = c.dataset.subch;

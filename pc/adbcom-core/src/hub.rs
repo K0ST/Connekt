@@ -79,12 +79,95 @@ pub enum TrafficKind {
     Resp,
 }
 
+/// Zero-allocation routing destination(s) for unidirectional [`AdbcomHub::send`].
+#[derive(Debug, Clone)]
+pub enum Targets<'a> {
+    /// Single `peer_id` or `PEER_BROADCAST` (`"*"`). Zero heap allocation.
+    One(&'a str),
+    /// Owned single `peer_id`.
+    OneOwned(String),
+    /// Borrowed slice of `peer_id` references (`&[&str]`, `&[&str; N]`). Zero heap allocation.
+    ManyRef(&'a [&'a str]),
+    /// Owned small vector of borrowed `peer_id` references (e.g. `[&str; N]`).
+    ManyBorrowed(Vec<&'a str>),
+    /// Borrowed slice of `String` peer IDs (`&[String]`, `&Vec<String>`). Zero heap allocation.
+    ManyStrings(&'a [String]),
+    /// Owned `Vec<String>` peer IDs.
+    ManyOwned(Vec<String>),
+}
+
+/// Converts a single target or a collection of targets into [`Targets`] for [`AdbcomHub::send`].
+pub trait IntoTargets<'a> {
+    fn into_targets(self) -> Targets<'a>;
+}
+
+impl<'a> IntoTargets<'a> for Targets<'a> {
+    fn into_targets(self) -> Targets<'a> {
+        self
+    }
+}
+
+impl<'a> IntoTargets<'a> for &'a str {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::One(self)
+    }
+}
+
+impl<'a> IntoTargets<'a> for &'a String {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::One(self.as_str())
+    }
+}
+
+impl<'a> IntoTargets<'a> for String {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::OneOwned(self)
+    }
+}
+
+impl<'a> IntoTargets<'a> for &'a [&'a str] {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::ManyRef(self)
+    }
+}
+
+impl<'a, const N: usize> IntoTargets<'a> for &'a [&'a str; N] {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::ManyRef(self.as_slice())
+    }
+}
+
+impl<'a, const N: usize> IntoTargets<'a> for [&'a str; N] {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::ManyBorrowed(self.into_iter().collect())
+    }
+}
+
+impl<'a> IntoTargets<'a> for &'a [String] {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::ManyStrings(self)
+    }
+}
+
+impl<'a> IntoTargets<'a> for &'a Vec<String> {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::ManyStrings(self.as_slice())
+    }
+}
+
+impl<'a> IntoTargets<'a> for Vec<String> {
+    fn into_targets(self) -> Targets<'a> {
+        Targets::ManyOwned(self)
+    }
+}
+
 /// Payload-free routing telemetry event emitted whenever a frame flows through [`AdbcomHub`].
 #[derive(Debug, Clone)]
 pub struct TrafficEvent {
     pub kind: TrafficKind,
     pub src: String,
     pub dst: String,
+    pub dsts: Vec<String>,
     pub channel: String,
     pub bytes: usize,
     pub ok: bool,
@@ -183,10 +266,26 @@ impl HubInner {
         ok: bool,
         transport: Option<TransportKind>,
     ) {
+        self.emit_traffic_with_dsts(kind, src, dst, Vec::new(), channel, bytes, ok, transport);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_traffic_with_dsts(
+        &self,
+        kind: TrafficKind,
+        src: impl Into<String>,
+        dst: impl Into<String>,
+        dsts: Vec<String>,
+        channel: impl Into<String>,
+        bytes: usize,
+        ok: bool,
+        transport: Option<TransportKind>,
+    ) {
         let _ = self.events_tx.send(HubEvent::Traffic(TrafficEvent {
             kind,
             src: src.into(),
             dst: dst.into(),
+            dsts,
             channel: channel.into(),
             bytes,
             ok,
@@ -220,6 +319,7 @@ impl HubInner {
         let header = RouteHeader {
             src: PEER_PC.to_string(),
             dst: dst_peer_id.to_string(),
+            dsts: Vec::new(),
             ch: channel.to_string(),
             err_code: Some(code),
             err_msg: Some(message.into()),
@@ -491,19 +591,40 @@ impl AdbcomHub {
         *self.inner.fallback_request_handler.write().await = Some(wrapped);
     }
 
-    /// Sends a unidirectional `DATA` frame to a specific `peer_id` or broadcasts to `"*"`.
-    /// Returns the number of peers to which the frame was queued.
-    pub async fn send(
+    /// Sends a unidirectional `DATA` frame to a single `peer_id`, a subset of peers (multicast),
+    /// or broadcasts to `"*"`.
+    ///
+    /// Serializes the frame header once and fans out with zero-copy `Bytes` cloning.
+    /// Returns the number of online peers to which the frame was queued.
+    pub async fn send<'a, T: IntoTargets<'a>>(
         &self,
-        dst: &str,
+        dst: T,
         channel: &str,
         payload: impl Into<Bytes>,
     ) -> Result<usize> {
         let payload = payload.into();
+        let targets = dst.into_targets();
+        match targets {
+            Targets::One(single) => self.send_single_or_broadcast(single, channel, payload).await,
+            Targets::OneOwned(single) => {
+                self.send_single_or_broadcast(&single, channel, payload)
+                    .await
+            }
+            many => self.send_many(many, channel, payload).await,
+        }
+    }
+
+    async fn send_single_or_broadcast(
+        &self,
+        dst: &str,
+        channel: &str,
+        payload: Bytes,
+    ) -> Result<usize> {
         let bytes = payload.len();
         let header = RouteHeader {
             src: PEER_PC.to_string(),
             dst: dst.to_string(),
+            dsts: Vec::new(),
             ch: channel.to_string(),
             err_code: None,
             err_msg: None,
@@ -545,6 +666,135 @@ impl AdbcomHub {
         }
     }
 
+    async fn send_many(&self, targets: Targets<'_>, channel: &str, payload: Bytes) -> Result<usize> {
+        let mut is_broadcast = false;
+        let mut count = 0usize;
+        let mut first_single: Option<&str> = None;
+
+        fn inspect<'b>(
+            s: &'b str,
+            is_broadcast: &mut bool,
+            count: &mut usize,
+            first_single: &mut Option<&'b str>,
+        ) {
+            let t = s.trim();
+            if t.is_empty() || t == PEER_PC {
+                return;
+            }
+            if t == PEER_BROADCAST {
+                *is_broadcast = true;
+            }
+            if *count == 0 {
+                *first_single = Some(t);
+            }
+            *count += 1;
+        }
+
+        match &targets {
+            Targets::ManyRef(slice) => {
+                for s in *slice {
+                    inspect(s, &mut is_broadcast, &mut count, &mut first_single);
+                }
+            }
+            Targets::ManyBorrowed(vec) => {
+                for s in vec {
+                    inspect(s, &mut is_broadcast, &mut count, &mut first_single);
+                }
+            }
+            Targets::ManyStrings(slice) => {
+                for s in *slice {
+                    inspect(s.as_str(), &mut is_broadcast, &mut count, &mut first_single);
+                }
+            }
+            Targets::ManyOwned(vec) => {
+                for s in vec {
+                    inspect(s.as_str(), &mut is_broadcast, &mut count, &mut first_single);
+                }
+            }
+            Targets::One(s) => {
+                return self.send_single_or_broadcast(s, channel, payload).await;
+            }
+            Targets::OneOwned(s) => {
+                return self.send_single_or_broadcast(s, channel, payload).await;
+            }
+        }
+
+        if is_broadcast {
+            return self
+                .send_single_or_broadcast(PEER_BROADCAST, channel, payload)
+                .await;
+        }
+        if count == 0 {
+            return Err(AdbcomError::InvalidArgument(
+                "multicast destination list is empty".to_string(),
+            ));
+        }
+        if count == 1 {
+            if let Some(single) = first_single {
+                return self.send_single_or_broadcast(single, channel, payload).await;
+            }
+        }
+
+        let bytes = payload.len();
+        // Single RwLock read for all targets + automatic dedup, zero extra Vec allocation.
+        let resolved = {
+            let reg = self.inner.registry.read().await;
+            match &targets {
+                Targets::ManyRef(slice) => reg.senders_for_peers(slice.iter().copied(), None),
+                Targets::ManyBorrowed(vec) => reg.senders_for_peers(vec.iter().copied(), None),
+                Targets::ManyStrings(slice) => {
+                    reg.senders_for_peers(slice.iter().map(String::as_str), None)
+                }
+                Targets::ManyOwned(vec) => {
+                    reg.senders_for_peers(vec.iter().map(String::as_str), None)
+                }
+                Targets::One(_) | Targets::OneOwned(_) => Vec::new(),
+            }
+        };
+        if resolved.is_empty() {
+            return Ok(0);
+        }
+
+        let dst_ids: Vec<String> = resolved.iter().map(|(id, _, _)| id.clone()).collect();
+        let single_transport = if resolved.iter().all(|(_, t, _)| *t == resolved[0].1) {
+            Some(resolved[0].1.clone())
+        } else {
+            None
+        };
+
+        // Serialize header ONCE; `frame.clone()` bumps Bytes Arc refcount with zero payload copy.
+        let header = RouteHeader {
+            src: PEER_PC.to_string(),
+            dst: String::new(),
+            dsts: dst_ids,
+            ch: channel.to_string(),
+            err_code: None,
+            err_msg: None,
+        };
+        let frame = Frame::with_json_header(FrameType::Data, &header, payload)?;
+
+        let mut delivered_ids = Vec::with_capacity(resolved.len());
+        for (peer_id, _, tx) in resolved {
+            if tx.send(frame.clone()).await.is_ok() {
+                delivered_ids.push(peer_id);
+            }
+        }
+        let delivered = delivered_ids.len();
+        if delivered > 0 {
+            self.inner.emit_traffic_with_dsts(
+                TrafficKind::Data,
+                PEER_PC,
+                "",
+                delivered_ids,
+                channel,
+                bytes,
+                true,
+                single_transport,
+            );
+        }
+        Ok(delivered)
+    }
+
     /// Sends a `REQ` frame to `dst` and awaits the matching `RESP` within `timeout`.
     pub async fn request(
         &self,
@@ -565,6 +815,7 @@ impl AdbcomHub {
         let header = RouteHeader {
             src: PEER_PC.to_string(),
             dst: dst.to_string(),
+            dsts: Vec::new(),
             ch: channel.to_string(),
             err_code: None,
             err_msg: None,
@@ -621,6 +872,7 @@ impl AdbcomHub {
                 let header = RouteHeader {
                     src: PEER_PC.to_string(),
                     dst: dst_peer_id.to_string(),
+                    dsts: Vec::new(),
                     ch: channel.to_string(),
                     err_code: None,
                     err_msg: None,
@@ -674,8 +926,13 @@ impl ChannelHandle {
         &self.name
     }
 
-    /// Sends unidirectional `DATA` to `dst` (a `peer_id` or `PEER_BROADCAST` `"*"`).
-    pub async fn send(&self, dst: &str, payload: impl Into<Bytes>) -> Result<usize> {
+    /// Sends unidirectional `DATA` to a single `peer_id`, a slice/vec of peers (multicast),
+    /// or `PEER_BROADCAST` (`"*"`).
+    pub async fn send<'a, T: IntoTargets<'a>>(
+        &self,
+        dst: T,
+        payload: impl Into<Bytes>,
+    ) -> Result<usize> {
         self.hub.send(dst, &self.name, payload).await
     }
 
@@ -894,6 +1151,33 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     }
 }
 
+async fn deliver_pc_message(
+    inner: &Arc<HubInner>,
+    src: &str,
+    dst: &str,
+    channel: &str,
+    payload: &Bytes,
+) {
+    let msg = IncomingMessage {
+        src: src.to_string(),
+        dst: dst.to_string(),
+        channel: channel.to_string(),
+        payload: payload.clone(),
+        ts_ms: now_ms(),
+    };
+    let _ = inner.events_tx.send(HubEvent::Message(msg.clone()));
+    let handlers = inner
+        .message_handlers
+        .read()
+        .await
+        .get(channel)
+        .cloned()
+        .unwrap_or_default();
+    for h in handlers {
+        h(msg.clone());
+    }
+}
+
 async fn handle_inbound_frame(
     inner: &Arc<HubInner>,
     src_peer_id: &str,
@@ -921,6 +1205,112 @@ async fn handle_inbound_frame(
             // Always overwrite `src` with the authenticated peer_id.
             route.src = src_peer_id.to_string();
             let bytes = frame.payload.len();
+
+            // Fast path: multicast DATA frame (`dsts` non-empty) fanned out by Hub with zero-copy Bytes.
+            if !route.dsts.is_empty() {
+                let mut is_broadcast = route.dst == PEER_BROADCAST;
+                let mut deliver_to_pc = route.dst == PEER_PC;
+                let mut peer_targets: Vec<&str> = Vec::with_capacity(route.dsts.len());
+                for t in &route.dsts {
+                    let s = t.trim();
+                    if s.is_empty() || s == src_peer_id {
+                        continue;
+                    }
+                    if s == PEER_BROADCAST {
+                        is_broadcast = true;
+                        deliver_to_pc = true;
+                    } else if s == PEER_PC {
+                        deliver_to_pc = true;
+                    } else {
+                        peer_targets.push(s);
+                    }
+                }
+
+                if is_broadcast {
+                    route.dst = PEER_BROADCAST.to_string();
+                    route.dsts.clear();
+                    inner.emit_traffic(
+                        TrafficKind::Data,
+                        route.src.clone(),
+                        PEER_BROADCAST,
+                        route.ch.clone(),
+                        bytes,
+                        true,
+                        Some(transport_kind.clone()),
+                    );
+                    deliver_pc_message(inner, &route.src, PEER_BROADCAST, &route.ch, &frame.payload)
+                        .await;
+                    if let Ok(fwd) = Frame::with_json_header(FrameType::Data, &route, frame.payload)
+                    {
+                        let senders = inner
+                            .registry
+                            .read()
+                            .await
+                            .all_active_senders(Some(src_peer_id));
+                        for (_, tx) in senders {
+                            let _ = tx.try_send(fwd.clone());
+                        }
+                    }
+                    return;
+                }
+
+                if deliver_to_pc {
+                    deliver_pc_message(inner, &route.src, PEER_PC, &route.ch, &frame.payload).await;
+                }
+
+                // Resolve all online peer recipients under a single registry read lock.
+                let resolved = if peer_targets.is_empty() {
+                    Vec::new()
+                } else {
+                    inner
+                        .registry
+                        .read()
+                        .await
+                        .senders_for_peers(peer_targets.iter().copied(), Some(src_peer_id))
+                };
+
+                let mut telemetry_dsts = Vec::with_capacity(resolved.len() + usize::from(deliver_to_pc));
+                if deliver_to_pc {
+                    telemetry_dsts.push(PEER_PC.to_string());
+                }
+                for (pid, _, _) in &resolved {
+                    telemetry_dsts.push(pid.clone());
+                }
+
+                if !resolved.is_empty() {
+                    let fwd_header = RouteHeader {
+                        src: route.src.clone(),
+                        dst: String::new(),
+                        dsts: resolved.iter().map(|(pid, _, _)| pid.clone()).collect(),
+                        ch: route.ch.clone(),
+                        err_code: None,
+                        err_msg: None,
+                    };
+                    if let Ok(fwd) =
+                        Frame::with_json_header(FrameType::Data, &fwd_header, frame.payload)
+                    {
+                        for (_, _, tx) in resolved {
+                            let _ = tx.try_send(fwd.clone());
+                        }
+                    }
+                }
+
+                if !telemetry_dsts.is_empty() {
+                    inner.emit_traffic_with_dsts(
+                        TrafficKind::Data,
+                        route.src,
+                        "",
+                        telemetry_dsts,
+                        route.ch,
+                        bytes,
+                        true,
+                        Some(transport_kind.clone()),
+                    );
+                }
+                return;
+            }
+
+            // Standard unicast or broadcast DATA frame.
             inner.emit_traffic(
                 TrafficKind::Data,
                 route.src.clone(),
@@ -932,24 +1322,7 @@ async fn handle_inbound_frame(
             );
 
             if route.dst == PEER_PC || route.dst == PEER_BROADCAST {
-                let msg = IncomingMessage {
-                    src: route.src.clone(),
-                    dst: route.dst.clone(),
-                    channel: route.ch.clone(),
-                    payload: frame.payload.clone(),
-                    ts_ms: now_ms(),
-                };
-                let _ = inner.events_tx.send(HubEvent::Message(msg.clone()));
-                let handlers = inner
-                    .message_handlers
-                    .read()
-                    .await
-                    .get(&route.ch)
-                    .cloned()
-                    .unwrap_or_default();
-                for h in handlers {
-                    h(msg.clone());
-                }
+                deliver_pc_message(inner, &route.src, &route.dst, &route.ch, &frame.payload).await;
             }
 
             if route.dst == PEER_BROADCAST {
@@ -1047,6 +1420,7 @@ async fn handle_inbound_frame(
                                     let resp_hdr = RouteHeader {
                                         src: PEER_PC.to_string(),
                                         dst: reply_to.clone(),
+                                        dsts: Vec::new(),
                                         ch: ch.clone(),
                                         err_code: None,
                                         err_msg: None,

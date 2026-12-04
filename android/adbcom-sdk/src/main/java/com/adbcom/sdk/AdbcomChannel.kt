@@ -32,6 +32,18 @@ class AdbcomChannel internal constructor(
     fun post(payload: Payload, to: String = Target.PC): Boolean =
         post(payload.bytes, to)
 
+    /** Non-blocking multicast [post] to a subset of peers (single wire frame fanned out by PC Hub). */
+    fun post(data: ByteArray, to: Collection<String>): Boolean =
+        clientProvider()?.postManyInternal(to, name, data) ?: false
+
+    /** Non-blocking multicast UTF-8 text overload of [post]. */
+    fun post(text: String, to: Collection<String>): Boolean =
+        post(text.toByteArray(Charsets.UTF_8), to)
+
+    /** Non-blocking multicast [Payload] overload of [post]. */
+    fun post(payload: Payload, to: Collection<String>): Boolean =
+        post(payload.bytes, to)
+
     /** Suspending reliable send. Throws [AdbcomException] if offline or write fails. */
     suspend fun send(data: ByteArray, to: String = Target.PC) {
         val client = clientProvider()
@@ -45,6 +57,21 @@ class AdbcomChannel internal constructor(
 
     /** Suspending [Payload] overload of [send]. */
     suspend fun send(payload: Payload, to: String = Target.PC) =
+        send(payload.bytes, to)
+
+    /** Suspending multicast reliable send to a subset of peers (single wire frame fanned out by PC Hub). */
+    suspend fun send(data: ByteArray, to: Collection<String>) {
+        val client = clientProvider()
+            ?: throw AdbcomException(ErrorCode.PEER_OFFLINE, "Adbcom SDK is not initialized")
+        client.sendManyInternal(to, name, data)
+    }
+
+    /** Suspending multicast UTF-8 text overload of [send]. */
+    suspend fun send(text: String, to: Collection<String>) =
+        send(text.toByteArray(Charsets.UTF_8), to)
+
+    /** Suspending multicast [Payload] overload of [send]. */
+    suspend fun send(payload: Payload, to: Collection<String>) =
         send(payload.bytes, to)
 
     /** Suspending request-response returning a unified [Payload] (`.text` / `.bytes`). */

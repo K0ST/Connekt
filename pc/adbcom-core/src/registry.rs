@@ -214,6 +214,54 @@ impl PeerRegistry {
             .collect()
     }
 
+    /// Collects deduplicated active `(peer_id, transport, sender)` handles for a subset of peers
+    /// in a single registry read. Uses a zero-HashSet linear scan for small lists (<= 8).
+    pub fn senders_for_peers<'a, I>(
+        &self,
+        targets: I,
+        exclude: Option<&str>,
+    ) -> Vec<(String, TransportKind, mpsc::Sender<Frame>)>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let iter = targets.into_iter();
+        let (lower, _) = iter.size_hint();
+        let mut out: Vec<(String, TransportKind, mpsc::Sender<Frame>)> =
+            Vec::with_capacity(lower.min(32));
+        let mut seen_large: Option<std::collections::HashSet<String>> = None;
+
+        for raw in iter {
+            let id = raw.trim();
+            if id.is_empty() || exclude.map(|ex| ex == id).unwrap_or(false) {
+                continue;
+            }
+            if let Some(ref mut set) = seen_large {
+                if !set.insert(id.to_string()) {
+                    continue;
+                }
+            } else {
+                if out.iter().any(|(existing, _, _)| existing == id) {
+                    continue;
+                }
+                if out.len() >= 8 {
+                    let mut set = std::collections::HashSet::with_capacity(out.len() * 2);
+                    for (existing, _, _) in &out {
+                        set.insert(existing.clone());
+                    }
+                    set.insert(id.to_string());
+                    seen_large = Some(set);
+                }
+            }
+
+            if let Some(entry) = self.peers.get(id) {
+                if let Some(h) = entry.links.get(&entry.info.active_transport) {
+                    out.push((id.to_string(), h.transport.clone(), h.tx.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// Returns a deterministic snapshot of all online peers sorted by `peer_id`.
     pub fn list_peers(&self) -> Vec<PeerInfo> {
         let mut list: Vec<PeerInfo> = self.peers.values().map(|e| e.info.clone()).collect();
