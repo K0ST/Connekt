@@ -147,7 +147,7 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
         .text()
         .await
         .unwrap();
-    assert!(html.contains("adbcom Debugger"));
+    assert!(html.contains("AdbCom Debugger"));
 
     // 2. Health endpoint reports status and 0 online peers initially.
     let health: Value = http

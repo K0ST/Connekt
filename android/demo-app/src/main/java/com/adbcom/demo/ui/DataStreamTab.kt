@@ -1,12 +1,11 @@
 package com.adbcom.demo.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,15 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,9 +28,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.adbcom.demo.BenchResult
 import com.adbcom.demo.BenchmarkMode
 import com.adbcom.demo.DemoApp
@@ -45,10 +40,11 @@ import com.adbcom.sdk.protocol.PeerInfo
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private val BENCH_SIZES_KB = listOf(64, 512, 1024, 4096, 8192)
-private val BENCH_SIZE_LABELS = listOf("64K", "512K", "1M", "4M", "8M")
-private val STREAM_RATES_HZ = listOf(5, 20, 50)
-private val STREAM_RATE_LABELS = listOf("5 /s", "20 /s", "50 /s")
+private val SIZES_KB = listOf(64, 512, 1024, 4096, 8192)
+private val SIZE_TABS = listOf("64K", "512K", "1M", "4M", "8M")
+private val SIZE_WORDS = listOf("64 KB", "512 KB", "1 MB", "4 MB", "8 MB")
+private val RATES_HZ = listOf(5, 20, 50)
+private const val DOT = " \u00B7 "
 
 @Composable
 fun DataStreamTab(
@@ -62,342 +58,210 @@ fun DataStreamTab(
     streamDroppedCount: Long,
     onNotify: (String) -> Unit,
 ) {
-    val p = LocalStudioPalette.current
+    val c = AdbComTheme.colors
     val scope = rememberCoroutineScope()
-    var benchTarget by rememberSaveable { mutableStateOf(Target.PC) }
-    var benchSizeIndex by rememberSaveable { mutableIntStateOf(2) }
-    var benchModeIndex by rememberSaveable { mutableIntStateOf(0) }
+    var target by rememberSaveable { mutableStateOf(Target.PC) }
+    var sizeIndex by rememberSaveable { mutableIntStateOf(4) }
+    var modeIndex by rememberSaveable { mutableIntStateOf(0) }
+    val mode = BenchmarkMode.entries[modeIndex]
+    val latest = benchHistory.firstOrNull()
+    val maxSpeed = benchHistory.maxOfOrNull { it.mbPerSec }?.takeIf { it > 0 } ?: 1.0
 
-    val benchSizeKb = BENCH_SIZES_KB[benchSizeIndex]
-    val benchMode = BenchmarkMode.entries[benchModeIndex]
-    val otherPeers = peers.filter { it.peerId != Adbcom.peerId }
-    val latestBench = benchHistory.firstOrNull()
-
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        // Large Payload Benchmark Band.
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Throughput test. The hero number is the only large element on the screen.
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                SectionEyebrow(
-                    text = "Payload Benchmark",
-                    trailing = {
-                        Text(
-                            text = "CRC32 \u00B7 max 8 MB",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = p.textMuted,
-                        )
-                    },
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    MinimalChoicePill(
-                        label = "pc",
-                        selected = benchTarget == Target.PC,
-                        mono = true,
-                        onClick = { benchTarget = Target.PC },
-                    )
-                    otherPeers.forEach { peer ->
-                        MinimalChoicePill(
-                            label = peer.appName.ifBlank { peer.peerId },
-                            selected = benchTarget == peer.peerId,
-                            onClick = { benchTarget = peer.peerId },
-                        )
-                    }
-                }
-
-                MinimalSegmentedBar(
-                    options = BENCH_SIZE_LABELS,
-                    selectedIndex = benchSizeIndex,
-                    mono = true,
-                    onSelect = { benchSizeIndex = it },
-                )
-
-                MinimalSegmentedBar(
-                    options = listOf("Upload (bench_sink)", "Round-Trip (bench_echo)"),
-                    selectedIndex = benchModeIndex,
-                    onSelect = { benchModeIndex = it },
-                )
-
-                StudioButton(
-                    label = if (benchRunning) {
-                        "Transferring ${DemoApp.formatBytes(benchSizeKb * 1024)}..."
-                    } else {
-                        "Run ${DemoApp.formatBytes(benchSizeKb * 1024)} ${if (benchMode == BenchmarkMode.UPLOAD) "Upload" else "Round-Trip"}"
-                    },
-                    primary = true,
-                    enabled = !benchRunning,
-                    onClick = {
-                        scope.launch {
-                            val res = app.runBenchmark(benchTarget, benchSizeKb, benchMode)
-                            if (res.error != null) {
-                                onNotify("Benchmark failed: ${res.error}")
-                            } else {
-                                onNotify(
-                                    String.format(
-                                        Locale.US,
-                                        "%.2f MB/s (%s)",
-                                        res.mbPerSec,
-                                        if (res.verified) "CRC MATCH" else "CRC FAIL",
-                                    ),
-                                )
-                            }
+            AppCard(contentPadding = PaddingValues(0.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    CardHeader(title = "Throughput test", subtitle = "Deterministic payload, verified end to end with CRC32.")
+                    Spacer(Modifier.height(16.dp))
+                    FieldLabel("Target")
+                    Spacer(Modifier.height(8.dp))
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Chip(label = "PC", icon = Icons.Terminal, selected = target == Target.PC, onClick = { target = Target.PC })
+                        peers.filter { it.peerId != Adbcom.peerId }.forEach { p ->
+                            Chip(label = p.appName.ifBlank { p.peerId }, icon = Icons.Smartphone, selected = target == p.peerId, onClick = { target = p.peerId })
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (benchRunning) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                        color = p.textPrimary,
-                        trackColor = p.border,
-                    )
-                }
-            }
-
-            if (latestBench != null) {
-                HairlineDivider()
-                if (latestBench.error != null) {
-                    Text(
-                        text = "Error: ${latestBench.error}",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp,
-                        color = p.err,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min),
-                    ) {
-                        StatColumn(
-                            label = "Speed",
-                            value = String.format(Locale.US, "%.2f MB/s", latestBench.mbPerSec),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .fillMaxHeight()
-                                .background(p.border),
-                        )
-                        StatColumn(
-                            label = "Elapsed",
-                            value = String.format(Locale.US, "%.1f ms", latestBench.elapsedMs),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                        )
                     }
-                    HairlineDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MinimalTag(text = latestBench.transport, emphasized = true)
-                            Text(
-                                text = "crc32 ${latestBench.crc32}",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.5.sp,
-                                color = p.textSecondary,
-                            )
-                        }
-                        MinimalTag(
-                            text = if (latestBench.verified) "MATCH" else "MISMATCH",
-                            tint = if (latestBench.verified) p.ok else p.err,
-                        )
-                    }
-                }
-            }
-            HairlineDivider()
-        }
-
-        // SSE-style continuous event stream band.
-        item {
-            val rateIdx = STREAM_RATES_HZ.indexOf(streamRateHz).coerceAtLeast(1)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                SectionEyebrow(
-                    text = "Live Event Stream",
-                    trailing = {
-                        LiveDotLabel(
-                            label = if (streamRunning) "LIVE" else "IDLE",
-                            dotColor = if (streamRunning) p.ok else p.textMuted,
-                            textColor = if (streamRunning) p.ok else p.textMuted,
-                        )
-                    },
-                )
-
-                MinimalSegmentedBar(
-                    options = STREAM_RATE_LABELS,
-                    selectedIndex = rateIdx,
-                    mono = true,
-                    onSelect = { idx -> app.setStreamRate(STREAM_RATES_HZ[idx]) },
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
-                ) {
-                    StatColumn(
-                        label = "Sent (post)",
-                        value = streamSentCount.toString(),
-                        valueColor = if (streamSentCount > 0) p.ok else p.textPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    StatColumn(
-                        label = "Dropped",
-                        value = streamDroppedCount.toString(),
-                        valueColor = if (streamDroppedCount > 0) p.warn else p.textPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StudioButton(
-                        label = if (streamRunning) "Stop Stream" else "Start Stream",
-                        primary = !streamRunning,
-                        danger = streamRunning,
+                    Spacer(Modifier.height(14.dp))
+                    FieldLabel("Payload size")
+                    Spacer(Modifier.height(8.dp))
+                    Segmented(options = SIZE_TABS, selectedIndex = sizeIndex, onSelect = { sizeIndex = it }, mono = true)
+                    Spacer(Modifier.height(14.dp))
+                    FieldLabel("Mode")
+                    Spacer(Modifier.height(8.dp))
+                    Segmented(options = listOf("Upload", "Round-trip"), selectedIndex = modeIndex, onSelect = { modeIndex = it })
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton(
+                        text = if (benchRunning) "Transferring ${SIZE_WORDS[sizeIndex]}" else "Run ${SIZE_WORDS[sizeIndex]} ${if (mode == BenchmarkMode.UPLOAD) "upload" else "round-trip"}",
+                        icon = Icons.Zap,
+                        enabled = !benchRunning,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            if (streamRunning) {
-                                app.stopLiveStream()
-                                onNotify("Stream stopped")
-                            } else {
-                                app.startLiveStream(streamRateHz)
-                                onNotify("Streaming at $streamRateHz msg/s")
+                            scope.launch {
+                                val res = app.runBenchmark(target, SIZES_KB[sizeIndex], mode)
+                                onNotify(
+                                    if (res.error != null) "Failed: ${res.error}"
+                                    else String.format(Locale.US, "%.2f MB/s, %s", res.mbPerSec, if (res.verified) "checksum verified" else "checksum mismatch"),
+                                )
                             }
                         },
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "Reset",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.textSecondary,
-                        modifier = Modifier
-                            .clickable { app.resetStreamCounters() }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
+                if (benchRunning) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = c.accent,
+                        trackColor = c.borderSubtle,
+                    )
+                } else {
+                    Divider()
+                }
+                if (latest == null || latest.error != null) {
+                    Text(
+                        text = latest?.error?.let { "Last run failed: $it" } ?: "No results yet. Keep the PC debugger open to benchmark against pc.",
+                        style = AdbComType.bodySm,
+                        color = if (latest?.error != null) c.danger else c.text3,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(String.format(Locale.US, "%.2f", latest.mbPerSec), style = AdbComType.display, color = c.text1)
+                            Spacer(Modifier.width(6.dp))
+                            Text("MB/s", style = AdbComType.label, color = c.text3, modifier = Modifier.padding(bottom = 6.dp))
+                            Spacer(Modifier.weight(1f))
+                            Tag(if (latest.verified) "Verified" else "Mismatch", if (latest.verified) Tone.Success else Tone.Danger, modifier = Modifier.padding(bottom = 9.dp))
+                        }
+                        Row {
+                            Stat("Elapsed", String.format(Locale.US, "%.0f ms", latest.elapsedMs), Modifier.weight(1f))
+                            Stat("Payload", DemoApp.formatBytes(latest.sizeKb * 1024), Modifier.weight(1f))
+                            Stat("CRC32", latest.crc32, Modifier.weight(1.1f))
+                        }
+                    }
+                }
             }
-            HairlineDivider()
         }
 
-        // Benchmark history table.
+        // Live stream.
+        item {
+            val rateIndex = RATES_HZ.indexOf(streamRateHz).coerceAtLeast(0)
+            AppCard {
+                CardHeader(
+                    title = "Live event stream",
+                    subtitle = "post() network and log events at a fixed rate.",
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            StatusDot(if (streamRunning) c.success else c.text3, size = 6.dp, pulse = streamRunning)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (streamRunning) "LIVE" else "IDLE", style = AdbComType.tag, color = if (streamRunning) c.success else c.text3)
+                        }
+                    },
+                )
+                Spacer(Modifier.height(16.dp))
+                Segmented(options = RATES_HZ.map { "$it/s" }, selectedIndex = rateIndex, onSelect = { app.setStreamRate(RATES_HZ[it]) }, mono = true)
+                Spacer(Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Overline("Delivered")
+                        Text(streamSentCount.toString(), style = AdbComType.metric, color = c.text1)
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Overline("Dropped")
+                        Text(streamDroppedCount.toString(), style = AdbComType.metric, color = if (streamDroppedCount > 0) c.warning else c.text1)
+                    }
+                    TextAction("Reset", onClick = { app.resetStreamCounters() })
+                }
+                Spacer(Modifier.height(16.dp))
+                SecondaryButton(
+                    text = if (streamRunning) "Stop stream" else "Start stream",
+                    icon = if (streamRunning) Icons.Stop else Icons.Play,
+                    danger = streamRunning,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        if (streamRunning) {
+                            app.stopLiveStream()
+                            onNotify("Stream stopped")
+                        } else {
+                            app.resetStreamCounters()
+                            app.startLiveStream(streamRateHz)
+                            onNotify("Streaming at $streamRateHz events/s")
+                        }
+                    },
+                )
+            }
+        }
+
+        // History.
         if (benchHistory.isNotEmpty()) {
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "HISTORY (${benchHistory.size})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.textMuted,
-                    )
-                    IconButton(onClick = { app.clearBenchHistory() }) {
-                        Icon(
-                            imageVector = DemoIcons.Trash,
-                            contentDescription = "Clear history",
-                            tint = p.textMuted,
-                            modifier = Modifier.size(16.dp),
+                AppCard(contentPadding = PaddingValues(top = 16.dp, bottom = 6.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        CardHeader(
+                            title = "History",
+                            trailing = { TextAction("Clear", onClick = { app.clearBenchHistory() }) },
                         )
                     }
-                }
-            }
-
-            itemsIndexed(benchHistory, key = { _, item -> item.id }) { idx, item ->
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                MinimalTag(text = item.transport)
-                                Text(
-                                    text = "${DemoApp.formatBytes(item.sizeKb * 1024)} \u00B7 ${if (item.mode == BenchmarkMode.UPLOAD) "upload" else "echo"}",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 12.sp,
-                                    color = p.textPrimary,
-                                )
-                            }
-                            Text(
-                                text = if (item.error != null) {
-                                    item.error
-                                } else {
-                                    String.format(Locale.US, "%s \u00B7 %s \u00B7 %.1f ms", item.timestamp, item.target, item.elapsedMs)
-                                },
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.sp,
-                                color = if (item.error != null) p.err else p.textMuted,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = if (item.error != null) "--" else String.format(Locale.US, "%.2f MB/s", item.mbPerSec),
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = p.textPrimary,
-                            )
-                            Text(
-                                text = if (item.verified) "MATCH" else "FAIL",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
-                                color = if (item.verified) p.ok else p.err,
-                            )
-                        }
-                    }
-                    if (idx < benchHistory.lastIndex) {
-                        HairlineDivider(modifier = Modifier.padding(start = 20.dp))
+                    Spacer(Modifier.height(6.dp))
+                    benchHistory.take(12).forEachIndexed { index, item ->
+                        if (index > 0) Divider(modifier = Modifier.padding(start = 16.dp))
+                        HistoryRow(item, maxSpeed)
                     }
                 }
             }
         }
+    }
+}
 
-        item { Spacer(Modifier.height(24.dp)) }
+@Composable
+private fun HistoryRow(item: BenchResult, maxSpeed: Double) {
+    val c = AdbComTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LcIcon(transportIcon(item.transport), tint = c.text2, size = 18.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = "${DemoApp.formatBytes(item.sizeKb * 1024)} ${if (item.mode == BenchmarkMode.UPLOAD) "upload" else "round-trip"}",
+                style = AdbComType.label,
+                color = c.text1,
+            )
+            Text(
+                text = if (item.error != null) item.error else "${item.timestamp.take(8)}$DOT${transportLabel(item.transport)}$DOT${String.format(Locale.US, "%.0f ms", item.elapsedMs)}",
+                style = AdbComType.monoXs,
+                color = if (item.error != null) c.danger else c.text3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = if (item.error != null) "--" else String.format(Locale.US, "%.2f MB/s", item.mbPerSec),
+                style = AdbComType.monoSm,
+                color = if (item.verified) c.text1 else c.danger,
+            )
+            Box(
+                modifier = Modifier
+                    .width(64.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(c.surface3),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth((item.mbPerSec / maxSpeed).toFloat().coerceIn(0.02f, 1f))
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (item.verified) c.accent else c.danger),
+                )
+            }
+        }
     }
 }

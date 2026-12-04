@@ -1,20 +1,19 @@
 package com.adbcom.demo.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,156 +22,152 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.adbcom.demo.DemoApp
 import com.adbcom.demo.InspectorEntry
 import com.adbcom.demo.LogDirection
 
-private val FILTER_LABELS = listOf("All", "In", "Out", "RPC", "Err")
+private val FILTERS = listOf("All", "In", "Out", "RPC", "Errors")
+private const val DOT = " \u00B7 "
 
 @Composable
 fun InspectorTab(
     logs: List<InspectorEntry>,
     onClear: () -> Unit,
 ) {
-    val p = LocalStudioPalette.current
-    var filterIndex by rememberSaveable { mutableIntStateOf(0) }
-
-    val filtered = logs.filter { entry ->
-        when (filterIndex) {
-            0 -> true
-            1 -> entry.direction == LogDirection.IN_DATA || entry.direction == LogDirection.IN_REQ
-            2 -> entry.direction == LogDirection.OUT_DATA || entry.direction == LogDirection.OUT_REQ
-            3 -> entry.direction == LogDirection.IN_REQ || entry.direction == LogDirection.OUT_REQ
-            else -> entry.direction == LogDirection.ERROR
+    val c = AdbComTheme.colors
+    var filter by rememberSaveable { mutableIntStateOf(0) }
+    val filtered = logs.filter { e ->
+        when (filter) {
+            1 -> e.direction == LogDirection.IN_DATA || e.direction == LogDirection.IN_REQ
+            2 -> e.direction == LogDirection.OUT_DATA || e.direction == LogDirection.OUT_REQ
+            3 -> e.direction == LogDirection.IN_REQ || e.direction == LogDirection.OUT_REQ
+            4 -> e.direction == LogDirection.ERROR
+            else -> true
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MinimalSegmentedBar(
-                options = FILTER_LABELS,
-                selectedIndex = filterIndex,
-                onSelect = { filterIndex = it },
-                modifier = Modifier.weight(1f),
-            )
+            Segmented(options = FILTERS, selectedIndex = filter, onSelect = { filter = it }, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(4.dp))
-            IconButton(onClick = onClear) {
-                Icon(
-                    imageVector = DemoIcons.Trash,
-                    contentDescription = "Clear log",
-                    tint = p.textMuted,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
+            IconAction(icon = Icons.Trash, contentDescription = "Clear log", onClick = onClear, tint = c.text3)
         }
-        HairlineDivider()
 
         if (filtered.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 40.dp),
+                    .padding(horizontal = 32.dp, vertical = 56.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                IconTile(Icons.Logs, tint = c.text3, size = 44.dp)
+                Text("Nothing logged yet", style = AdbComType.heading, color = c.text2)
                 Text(
-                    text = "No events",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = p.textSecondary,
-                )
-                Text(
-                    text = "Frames, RPCs, and transport changes stream here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.textMuted,
+                    "Frames, RPCs, and transport changes appear here in real time.",
+                    style = AdbComType.bodySm,
+                    color = c.text3,
                 )
             }
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                itemsIndexed(filtered, key = { _, e -> e.id }) { idx, entry ->
-                    InspectorRow(entry)
-                    if (idx < filtered.lastIndex) {
-                        HairlineDivider(modifier = Modifier.padding(start = 20.dp))
-                    }
-                }
-                item { Spacer(Modifier.height(24.dp)) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun InspectorRow(entry: InspectorEntry) {
-    val p = LocalStudioPalette.current
-    val (tag, tint) = directionStyle(entry.direction, p)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
             ) {
-                MinimalTag(text = tag, tint = tint)
-                Text(
-                    text = entry.channel,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.5.sp,
-                    color = p.textPrimary,
-                )
-                if (entry.sizeBytes > 0) {
+                item {
                     Text(
-                        text = DemoApp.formatBytes(entry.sizeBytes),
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp,
-                        color = p.textMuted,
+                        if (filtered.size > MAX_ROWS) "Latest $MAX_ROWS of ${filtered.size} events" else "${filtered.size} event${if (filtered.size == 1) "" else "s"}",
+                        style = AdbComType.caption,
+                        color = c.text3,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
                     )
                 }
+                item {
+                    AppCard(contentPadding = PaddingValues(0.dp)) {
+                        val rows = filtered.take(MAX_ROWS)
+                        rows.forEachIndexed { index, entry ->
+                            LogRow(entry, last = index == rows.lastIndex)
+                        }
+                    }
+                }
             }
-            Text(
-                text = entry.timestamp,
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 10.5.sp,
-                color = p.textMuted,
-            )
         }
-
-        Text(
-            text = entry.peer,
-            fontFamily = JetBrainsMonoFamily,
-            fontSize = 10.5.sp,
-            color = p.textMuted,
-        )
-
-        Text(
-            text = entry.summary,
-            fontFamily = JetBrainsMonoFamily,
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            color = p.textSecondary,
-        )
     }
 }
 
-private fun directionStyle(dir: LogDirection, p: StudioPalette): Pair<String, Color?> = when (dir) {
-    LogDirection.IN_DATA -> "IN" to p.ok
-    LogDirection.OUT_DATA -> "OUT" to null
-    LogDirection.IN_REQ -> "IN REQ" to p.ok
-    LogDirection.OUT_REQ -> "REQ" to null
-    LogDirection.ERROR -> "ERR" to p.err
-    LogDirection.SYSTEM -> "SYS" to null
+private const val MAX_ROWS = 120
+
+@Composable
+private fun LogRow(entry: InspectorEntry, last: Boolean) {
+    val c = AdbComTheme.colors
+    val (icon, tint) = when (entry.direction) {
+        LogDirection.IN_DATA, LogDirection.IN_REQ -> Icons.In to c.text2
+        LogDirection.OUT_DATA, LogDirection.OUT_REQ -> Icons.Out to c.text2
+        LogDirection.ERROR -> Icons.Alert to c.danger
+        LogDirection.SYSTEM -> Icons.Terminal to c.text3
+    }
+    val kind = when (entry.direction) {
+        LogDirection.IN_REQ, LogDirection.OUT_REQ -> "RPC"
+        LogDirection.IN_DATA, LogDirection.OUT_DATA -> "DATA"
+        LogDirection.ERROR -> "ERROR"
+        LogDirection.SYSTEM -> "SYSTEM"
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (entry.direction == LogDirection.ERROR) c.dangerBg else c.surface2),
+                contentAlignment = Alignment.Center,
+            ) {
+                LcIcon(icon, tint = tint, size = 15.dp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        entry.channel,
+                        style = AdbComType.mono.copy(fontWeight = FontWeight.Medium),
+                        color = c.text1,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Tag(kind, if (entry.direction == LogDirection.ERROR) Tone.Danger else Tone.Neutral)
+                    Spacer(Modifier.weight(1f))
+                    Text(entry.timestamp.take(8), style = AdbComType.monoXs, color = c.text3)
+                }
+                Text(
+                    entry.summary,
+                    style = AdbComType.bodySm,
+                    color = c.text2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(entry.peer)
+                        if (entry.sizeBytes > 0) append(DOT).append(DemoApp.formatBytes(entry.sizeBytes))
+                    },
+                    style = AdbComType.monoXs,
+                    color = c.text3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (!last) Divider(modifier = Modifier.padding(start = 54.dp))
+    }
 }

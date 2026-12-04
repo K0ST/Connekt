@@ -7,9 +7,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -41,26 +42,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.adbcom.demo.ui.AdbcomBrandMark
-import com.adbcom.demo.ui.AdbcomDemoTheme
+import com.adbcom.demo.ui.AdbComDemoTheme
+import com.adbcom.demo.ui.AdbComLogo
+import com.adbcom.demo.ui.AdbComTheme
+import com.adbcom.demo.ui.AdbComType
 import com.adbcom.demo.ui.DataStreamTab
-import com.adbcom.demo.ui.DemoIcons
-import com.adbcom.demo.ui.HairlineDivider
+import com.adbcom.demo.ui.Divider
+import com.adbcom.demo.ui.IconAction
+import com.adbcom.demo.ui.Icons
 import com.adbcom.demo.ui.InspectorTab
-import com.adbcom.demo.ui.InterFontFamily
-import com.adbcom.demo.ui.JetBrainsMonoFamily
-import com.adbcom.demo.ui.LiveDotLabel
-import com.adbcom.demo.ui.LocalStudioPalette
-import com.adbcom.demo.ui.MinimalTag
+import com.adbcom.demo.ui.LcIcon
 import com.adbcom.demo.ui.OverviewTab
 import com.adbcom.demo.ui.PlaygroundTab
+import com.adbcom.demo.ui.Tag
 import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.Target
-import com.adbcom.sdk.protocol.ConnectionState
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -71,21 +70,15 @@ class MainActivity : ComponentActivity() {
         handleLanIntent(intent, app)
 
         setContent {
-            AdbcomDemoRoot(
+            AdbComRoot(
                 app = app,
                 onDarkThemeChanged = { dark ->
-                    enableEdgeToEdge(
-                        statusBarStyle = if (dark) {
-                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                        } else {
-                            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                        },
-                        navigationBarStyle = if (dark) {
-                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                        } else {
-                            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                        },
-                    )
+                    val style = if (dark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                 },
             )
         }
@@ -100,33 +93,23 @@ class MainActivity : ComponentActivity() {
     private fun handleLanIntent(intent: Intent?, app: DemoApp) {
         intent?.getStringExtra("lan_url")?.takeIf { it.isNotBlank() }?.let { url ->
             Adbcom.transports.connectLan(url)
-            app.recordLog(
-                direction = LogDirection.SYSTEM,
-                channel = "transport",
-                peer = "lan",
-                summary = "connectLan($url)",
-            )
+            app.recordLog(LogDirection.SYSTEM, "transport", "lan", "connectLan($url)")
         }
     }
 }
 
-private enum class DemoTab(val label: String, val icon: ImageVector) {
-    OVERVIEW("Overview", DemoIcons.Overview),
-    PLAYGROUND("API", DemoIcons.Playground),
-    DATA_STREAM("Bench", DemoIcons.Lab),
-    INSPECTOR("Log", DemoIcons.Inspector),
+private enum class Destination(val label: String, val icon: Int) {
+    CONNECT("Connect", Icons.Cable),
+    API("API", Icons.Braces),
+    BENCH("Bench", Icons.Gauge),
+    LOGS("Logs", Icons.Logs),
 }
 
 @Composable
-private fun AdbcomDemoRoot(
-    app: DemoApp,
-    onDarkThemeChanged: (Boolean) -> Unit,
-) {
-    var darkTheme by rememberSaveable { mutableStateOf(true) }
-
-    LaunchedEffect(darkTheme) {
-        onDarkThemeChanged(darkTheme)
-    }
+private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
+    val systemDark = isSystemInDarkTheme()
+    var darkTheme by rememberSaveable { mutableStateOf(systemDark) }
+    LaunchedEffect(darkTheme) { onDarkThemeChanged(darkTheme) }
 
     val state by Adbcom.state.collectAsState()
     val peers by Adbcom.peers.collectAsState()
@@ -139,172 +122,100 @@ private fun AdbcomDemoRoot(
     val benchRunning by app.benchRunning.collectAsState()
     val benchHistory by app.benchHistory.collectAsState()
 
-    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
-    var playgroundTarget by rememberSaveable { mutableStateOf(Target.PC) }
-    val snackbarHostState = remember { SnackbarHostState() }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var apiTarget by rememberSaveable { mutableStateOf(Target.PC) }
+    val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-
     val notify: (String) -> Unit = { msg ->
         scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(msg)
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(msg)
         }
     }
 
-    AdbcomDemoTheme(darkTheme = darkTheme) {
-        val p = LocalStudioPalette.current
+    AdbComDemoTheme(darkTheme = darkTheme) {
+        val c = AdbComTheme.colors
         Scaffold(
-            containerColor = p.bg,
+            containerColor = c.bg,
+            snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(p.bg)
+                        .background(c.bg)
                         .statusBarsPadding(),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
-                            .padding(start = 20.dp, end = 8.dp),
+                            .height(56.dp)
+                            .padding(start = 16.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            AdbcomBrandMark(
-                                size = 22.dp,
-                                surfaceColor = p.bg,
-                                primaryStroke = p.textPrimary,
-                                secondaryStroke = p.textSecondary,
-                            )
-                            Text(
-                                text = "adbcom",
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.5.sp,
-                                letterSpacing = (-0.4).sp,
-                                color = p.textPrimary,
-                            )
-                            MinimalTag(
-                                text = BuildConfig.DEMO_LABEL,
-                                emphasized = BuildConfig.DEMO_LABEL == "appA",
-                            )
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val (statusLabel, dotColor) = when (val s = state) {
-                                is ConnectionState.Connected -> s.activeTransport.wireName.uppercase() to p.ok
-                                is ConnectionState.Connecting -> "WAIT" to p.warn
-                                is ConnectionState.Disconnected -> "OFF" to p.err
-                            }
-                            LiveDotLabel(label = statusLabel, dotColor = dotColor)
-                            Spacer(Modifier.width(6.dp))
-                            IconButton(onClick = { darkTheme = !darkTheme }) {
-                                Icon(
-                                    imageVector = if (darkTheme) DemoIcons.Sun else DemoIcons.Moon,
-                                    contentDescription = "Toggle theme",
-                                    tint = p.textSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
+                        AdbComLogo(markSize = 22.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Tag(BuildConfig.DEMO_NAME)
+                        Spacer(Modifier.weight(1f))
+                        IconAction(
+                            icon = if (darkTheme) Icons.Sun else Icons.Moon,
+                            contentDescription = "Toggle theme",
+                            onClick = { darkTheme = !darkTheme },
+                        )
                     }
-                    HairlineDivider()
                 }
             },
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(p.surface)
+                        .background(c.surface)
                         .navigationBarsPadding(),
                 ) {
-                    HairlineDivider()
+                    Divider()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(58.dp)
-                            .padding(horizontal = 8.dp),
+                            .height(64.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DemoTab.entries.forEachIndexed { index, tab ->
-                            val selected = selectedTabIndex == index
-                            val tint = if (selected) p.textPrimary else p.textMuted
-                            val interaction = remember { MutableInteractionSource() }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable(
-                                        interactionSource = interaction,
-                                        indication = null,
-                                    ) { selectedTabIndex = index }
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    tint = tint,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Text(
-                                        text = tab.label,
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = tint,
-                                    )
-                                    if (tab == DemoTab.INSPECTOR && logs.isNotEmpty()) {
-                                        Text(
-                                            text = if (logs.size > 99) "99+" else logs.size.toString(),
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 9.5.sp,
-                                            color = p.textMuted,
-                                        )
-                                    }
-                                }
-                            }
+                        Destination.entries.forEachIndexed { index, dest ->
+                            NavItem(
+                                dest = dest,
+                                selected = tab == index,
+                                onClick = { tab = index },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
             },
-        ) { innerPadding ->
+        ) { padding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(p.bg)
-                    .padding(innerPadding),
+                    .background(c.bg)
+                    .padding(padding),
             ) {
-                when (DemoTab.entries[selectedTabIndex]) {
-                    DemoTab.OVERVIEW -> OverviewTab(
+                when (Destination.entries[tab]) {
+                    Destination.CONNECT -> OverviewTab(
                         app = app,
                         state = state,
                         peers = peers,
                         onNotify = notify,
-                        onSelectPeerForPlayground = { peerId ->
-                            playgroundTarget = peerId
-                            selectedTabIndex = DemoTab.PLAYGROUND.ordinal
-                            notify("Target: $peerId")
+                        onSelectPeerForPlayground = { id ->
+                            apiTarget = id
+                            tab = Destination.API.ordinal
                         },
                     )
-                    DemoTab.PLAYGROUND -> PlaygroundTab(
+                    Destination.API -> PlaygroundTab(
                         app = app,
                         peers = peers,
-                        selectedTarget = playgroundTarget,
-                        onTargetSelected = { playgroundTarget = it },
+                        selectedTarget = apiTarget,
+                        onTargetSelected = { apiTarget = it },
                         toggleHandlerEnabled = toggleEnabled,
                         onNotify = notify,
                     )
-                    DemoTab.DATA_STREAM -> DataStreamTab(
+                    Destination.BENCH -> DataStreamTab(
                         app = app,
                         peers = peers,
                         benchRunning = benchRunning,
@@ -315,7 +226,7 @@ private fun AdbcomDemoRoot(
                         streamDroppedCount = streamDropped,
                         onNotify = notify,
                     )
-                    DemoTab.INSPECTOR -> InspectorTab(
+                    Destination.LOGS -> InspectorTab(
                         logs = logs,
                         onClear = {
                             app.clearLogs()
@@ -325,5 +236,34 @@ private fun AdbcomDemoRoot(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NavItem(dest: Destination, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = AdbComTheme.colors
+    val pill by animateColorAsState(if (selected) c.accentSubtle else c.surface, label = "navPill")
+    Column(
+        modifier = modifier
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 56.dp, height = 30.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(pill),
+            contentAlignment = Alignment.Center,
+        ) {
+            LcIcon(dest.icon, tint = if (selected) c.accentText else c.text3, size = 20.dp, contentDescription = dest.label)
+        }
+        Text(
+            text = dest.label,
+            style = AdbComType.nav,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) c.text1 else c.text3,
+        )
     }
 }

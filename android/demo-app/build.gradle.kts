@@ -20,13 +20,15 @@ android {
         create("appA") {
             dimension = "instance"
             applicationId = "com.adbcom.demo.appa"
-            resValue("string", "app_name", "Adbcom Demo A")
+            resValue("string", "app_name", "AdbCom Demo A")
+            buildConfigField("String", "DEMO_NAME", "\"Demo A\"")
             buildConfigField("String", "DEMO_LABEL", "\"appA\"")
         }
         create("appB") {
             dimension = "instance"
             applicationId = "com.adbcom.demo.appb"
-            resValue("string", "app_name", "Adbcom Demo B")
+            resValue("string", "app_name", "AdbCom Demo B")
+            buildConfigField("String", "DEMO_NAME", "\"Demo B\"")
             buildConfigField("String", "DEMO_LABEL", "\"appB\"")
         }
     }

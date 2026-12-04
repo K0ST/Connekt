@@ -105,7 +105,7 @@ class DemoApp : Application() {
         Adbcom.init(this) {
             enableAdb = true
             adbReversePort = 19527
-            appName = "Adbcom Demo (${BuildConfig.DEMO_LABEL})"
+            appName = "AdbCom ${BuildConfig.DEMO_NAME}"
         }
 
         recordLog(
