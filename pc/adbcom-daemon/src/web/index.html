@@ -603,6 +603,17 @@
     .fd-info { min-width: 0; flex: 1; display: grid; gap: 3px; }
     .fd-name { font: 500 13px/18px var(--font-mono); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .fd-meta { font: 11.5px/15px var(--font-mono); color: var(--text-2); }
+
+    /* ---------- Video Stream Workspace ---------- */
+    .vs-player-box {
+      position: relative; border-radius: 14px; overflow: hidden;
+      background: #000; border: 1px solid var(--border);
+      aspect-ratio: 16 / 9; display: grid; place-items: center;
+    }
+    .vs-player-box video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+    .vs-empty { display: grid; place-items: center; gap: 8px; color: var(--text-3); font-size: 13px; text-align: center; padding: 24px; }
+    .vs-tip { font: 11.5px/17px var(--font-mono); color: var(--text-3); text-align: center; }
+    .vs-tip code { color: var(--text-2); background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
     @media (max-width: 820px) {
       .apps-grid { grid-template-columns: 1fr; }
     }
@@ -1018,14 +1029,16 @@
             <button id="openFileDropBtn" class="btn btn-primary">Open</button>
           </div>
         </div>
-        <div class="app-card">
+        <div class="app-card live">
           <div class="app-card-top">
             <div class="app-icon blue"><svg class="i" width="22" height="22"><use href="#i-play"/></svg></div>
-            <span class="tag">SOON</span>
           </div>
           <div class="app-card-title">Video Stream</div>
-          <div class="app-card-desc">Stream a local PC video live to play on connected phones.</div>
+          <div class="app-card-desc">Pick a local video on PC and stream-play it live on one or more phones.</div>
           <div class="app-card-proto">openStream &middot; 64 KB raw</div>
+          <div class="app-card-foot">
+            <button id="openVideoStreamBtn" class="btn btn-primary">Open</button>
+          </div>
         </div>
         <div class="app-card">
           <div class="app-card-top">
@@ -1070,6 +1083,47 @@
         <div class="field-label"><span>Recent</span></div>
         <div id="fdRecentList" class="fd-list"></div>
       </div>
+    </div>
+
+    <div id="appsVideoStream" class="fd-wrap" hidden>
+      <div class="fd-head">
+        <button id="vsBackBtn" class="btn">&larr; Apps</button>
+        <div class="fd-title">Video Stream</div>
+        <span id="vsOnlineCount" class="fd-online">0 devices online</span>
+      </div>
+
+      <div class="field">
+        <div class="field-label"><span>Stream to</span></div>
+        <div id="vsTargetChips" class="chips"></div>
+      </div>
+
+      <div id="vsDropzone" class="fd-drop">
+        <div class="app-icon blue"><svg class="i" width="22" height="22"><use href="#i-play"/></svg></div>
+        <div class="fd-drop-title">Drop a video here, or click to stream live</div>
+        <div class="fd-drop-sub">Streams 64 KB zero-JSON binary chunks straight into Android's hardware video player</div>
+      </div>
+      <input id="vsFileInput" type="file" accept="video/*" hidden />
+
+      <div id="vsActiveWrap" class="fd-active" hidden>
+        <div class="fd-active-row">
+          <span id="vsActiveTitle">Streaming...</span>
+          <div style="display:flex; align-items:center; gap:10px">
+            <span id="vsActiveRate" class="fd-active-rate">0%</span>
+            <button id="vsStopBtn" class="btn btn-danger" style="height:26px; padding:0 10px; font-size:11.5px">Stop</button>
+          </div>
+        </div>
+        <div class="fd-bar"><i id="vsActiveFill"></i></div>
+      </div>
+
+      <div class="vs-player-box">
+        <video id="vsVideoEl" controls muted playsinline hidden></video>
+        <div id="vsEmpty" class="vs-empty">
+          <svg class="i" width="26" height="26"><use href="#i-play"/></svg>
+          <div>Preview appears here when streaming from PC or receiving a video from a phone.</div>
+        </div>
+      </div>
+
+      <div class="vs-tip">Need a 10-min test video? Run <code>./tools/download-sample-video.sh</code> (saved locally in gitignored <code>tools/samples/</code>).</div>
     </div>
   </section>
 
@@ -1199,7 +1253,10 @@
       stream: { items: [], paused: false, total: 0, window: [], spark: [], running: false, ch: '', dirty: false },
       bench: { kb: 1024, mode: 'upload', history: [] },
       rpc: { pending: new Map(), handled: 0, auto: true, recent: [] },
-      apps: { topMode: 'debugger', scene: 'home', targets: ['*'], busy: false, recent: [], inbound: new Map() },
+      apps: {
+        topMode: 'debugger', scene: 'home', targets: ['*'], busy: false, recent: [], inbound: new Map(),
+        vsTargets: ['*'], vsActiveSid: null, vsPreviewUrl: null, vsInbound: new Map(),
+      },
     };
 
     const peerName = (p) => p.app_name || p.package_name || p.peer_id;
@@ -1268,6 +1325,7 @@
       renderTarget();
       renderTopology();
       renderFileDrop();
+      renderVideoStream();
     }
 
     function renderTarget() {
@@ -2707,7 +2765,9 @@
       if (state.apps.topMode !== 'apps') setTopMode('apps');
       $('appsHome').hidden = scene !== 'home';
       $('appsFileDrop').hidden = scene !== 'file_drop';
+      $('appsVideoStream').hidden = scene !== 'video_stream';
       if (scene === 'file_drop') renderFileDrop();
+      if (scene === 'video_stream') renderVideoStream();
       if (broadcast && state.ws && state.ws.readyState === WebSocket.OPEN) {
         wsSend({
           action: 'send',
@@ -2885,6 +2945,151 @@
       }
     }
 
+    // ---------- Video Stream Mini-App ----------
+    function vsEffectiveTargets() {
+      const online = new Set(state.peers.map((p) => p.peer_id));
+      const picked = (state.apps.vsTargets || []).filter((id) => id === '*' || online.has(id));
+      if (picked.includes('*') || picked.length === 0) return ['*'];
+      return picked;
+    }
+    function vsToggleTarget(id) {
+      if (id === '*') {
+        state.apps.vsTargets = ['*'];
+      } else {
+        const cur = vsEffectiveTargets().filter((x) => x !== '*');
+        const idx = cur.indexOf(id);
+        if (idx >= 0) {
+          if (cur.length > 1) cur.splice(idx, 1);
+          else state.apps.vsTargets = ['*'];
+        } else {
+          cur.push(id);
+          state.apps.vsTargets = cur;
+        }
+      }
+      renderVideoStream();
+    }
+    function renderVideoStream() {
+      const countEl = $('vsOnlineCount');
+      if (countEl) countEl.textContent = `${state.peers.length} device${state.peers.length === 1 ? '' : 's'} online`;
+      const chipsEl = $('vsTargetChips');
+      if (!chipsEl) return;
+      const picked = vsEffectiveTargets();
+      const allOn = picked.includes('*');
+      let html = `<button class="chip ${allOn ? 'on' : ''}" data-vs-dst="*">All (${state.peers.length})</button>`;
+      for (const p of state.peers) {
+        const on = !allOn && picked.includes(p.peer_id);
+        html += `<button class="chip ${on ? 'on' : ''}" data-vs-dst="${esc(p.peer_id)}">${esc(peerName(p))}</button>`;
+      }
+      chipsEl.innerHTML = html;
+    }
+    function setVideoPreviewUrl(url) {
+      if (state.apps.vsPreviewUrl) URL.revokeObjectURL(state.apps.vsPreviewUrl);
+      state.apps.vsPreviewUrl = url;
+      const vid = $('vsVideoEl');
+      const empty = $('vsEmpty');
+      if (url) {
+        vid.src = url;
+        vid.hidden = false;
+        empty.hidden = true;
+        vid.play().catch(() => {});
+      } else {
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.hidden = true;
+        empty.hidden = false;
+      }
+    }
+    async function streamVideoFile(file) {
+      if (!file) return;
+      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+        toast('Control WebSocket is not connected');
+        return;
+      }
+      if (state.peers.length === 0) {
+        toast('No devices connected');
+        return;
+      }
+      if (state.apps.vsActiveSid != null) {
+        const prev = state.studio.outboundStreams.get(state.apps.vsActiveSid);
+        if (prev) prev.cancelled = true;
+      }
+      const picked = vsEffectiveTargets();
+      const allOn = picked.includes('*');
+      const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
+      const targetLabel = allOn
+        ? `All (${state.peers.length})`
+        : (picked.length > 1 ? `${picked.length} devices` : shortSrc(picked[0]));
+      const mime = file.type || guessMime(file.name);
+      const sid = webStreamSeq++;
+      const totalBytes = file.size;
+      const chunkBytes = 64 * 1024;
+      const totalChunks = Math.max(1, Math.ceil(totalBytes / chunkBytes));
+      const t0 = performance.now();
+      const tracker = { sid, ch: 'video_stream', rejected: false, cancelled: false, errMsg: '' };
+      state.studio.outboundStreams.set(sid, tracker);
+      state.apps.vsActiveSid = sid;
+
+      setVideoPreviewUrl(URL.createObjectURL(file));
+
+      const wrap = $('vsActiveWrap');
+      const titleEl = $('vsActiveTitle');
+      const rateEl = $('vsActiveRate');
+      const fillEl = $('vsActiveFill');
+      wrap.hidden = false;
+      titleEl.textContent = `Streaming ${file.name} -> ${targetLabel}`;
+      rateEl.textContent = '0%';
+      fillEl.style.width = '0%';
+
+      state.ws.send(JSON.stringify({
+        action: 'stream_open',
+        stream_id: sid,
+        dst: wireDst,
+        ch: 'video_stream',
+        meta: { filename: file.name, mime, size: String(totalBytes), source: 'pc-web' },
+      }));
+
+      let sent = 0;
+      try {
+        for (let i = 0; i < totalChunks; i++) {
+          if (tracker.rejected || tracker.cancelled || !state.ws || state.ws.readyState !== WebSocket.OPEN) break;
+          const start = i * chunkBytes;
+          const end = Math.min(totalBytes, start + chunkBytes);
+          const buf = totalBytes === 0 ? new Uint8Array(0) : new Uint8Array(await file.slice(start, end).arrayBuffer());
+          const frame = new Uint8Array(4 + buf.byteLength);
+          new DataView(frame.buffer).setUint32(0, sid, false);
+          frame.set(buf, 4);
+          while (state.ws.bufferedAmount > 4 * 1024 * 1024 && !tracker.rejected && !tracker.cancelled) {
+            await new Promise((r) => setTimeout(r, 12));
+          }
+          if (tracker.rejected || tracker.cancelled) break;
+          state.ws.send(frame);
+          sent += buf.byteLength;
+          const pct = totalBytes > 0 ? Math.min(100, (sent / totalBytes) * 100) : 100;
+          const mbps = (sent / (1024 * 1024)) / Math.max((performance.now() - t0) / 1000, 0.001);
+          fillEl.style.width = `${pct.toFixed(1)}%`;
+          rateEl.textContent = `${mbps.toFixed(1)} MB/s ${DOT} ${pct.toFixed(0)}%`;
+          if (i % 8 === 7) await new Promise((r) => setTimeout(r, 0));
+        }
+      } finally {
+        state.studio.outboundStreams.delete(sid);
+        if (state.apps.vsActiveSid === sid) {
+          state.apps.vsActiveSid = null;
+          wrap.hidden = true;
+        }
+      }
+
+      if (tracker.cancelled) {
+        wsSend({ action: 'stream_close', stream_id: sid, ok: false, err_code: 'STREAM_CANCELLED', err_msg: 'Stopped by user' });
+        toast('Video stream stopped');
+      } else if (!tracker.rejected) {
+        wsSend({ action: 'stream_close', stream_id: sid, ok: true });
+        const mbps = (sent / (1024 * 1024)) / Math.max((performance.now() - t0) / 1000, 0.001);
+        toast(`Streamed ${file.name} (${fmtBytes(sent)}, ${mbps.toFixed(1)} MB/s)`);
+      } else {
+        toast(`Video stream error: ${tracker.errMsg || 'rejected'}`);
+      }
+    }
+
     // ---------- Health & connection ----------
     function fmtUptime(ms) {
       const s = Math.floor(ms / 1000);
@@ -2921,6 +3126,7 @@
         wsSend({ action: 'subscribe', include_traffic: true });
         wsSend({ action: 'register_stream', ch: 'stream_demo' });
         wsSend({ action: 'register_stream', ch: 'file_drop' });
+        wsSend({ action: 'register_stream', ch: 'video_stream' });
         refreshHealth();
       };
       ws.onclose = () => {
@@ -2930,6 +3136,7 @@
         state.studio.inboundStreams.clear();
         state.studio.outboundStreams.clear();
         state.apps.inbound.clear();
+        state.apps.vsInbound.clear();
         setTimeout(connect, 1500);
       };
       ws.onmessage = (e) => {
@@ -2937,6 +3144,28 @@
           const buf = new Uint8Array(e.data);
           if (buf.byteLength >= 4) {
             const sid = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getUint32(0, false);
+            const vsRec = state.apps.vsInbound.get(sid);
+            if (vsRec) {
+              const payload = buf.subarray(4);
+              vsRec.bytes += payload.byteLength;
+              if (vsRec.chunksBuf && vsRec.bytes <= MAX_FILEDROP_BYTES) {
+                vsRec.chunksBuf.push(payload.slice());
+              } else {
+                vsRec.chunksBuf = null;
+              }
+              if (state.apps.vsActiveSid == null) {
+                const wrap = $('vsActiveWrap');
+                if (wrap) {
+                  wrap.hidden = false;
+                  $('vsActiveTitle').textContent = `Receiving ${vsRec.filename} from ${shortSrc(vsRec.src)}`;
+                  const pct = vsRec.expected > 0 ? Math.min(100, (vsRec.bytes / vsRec.expected) * 100) : 100;
+                  const mbps = (vsRec.bytes / (1024 * 1024)) / Math.max((performance.now() - vsRec.t0) / 1000, 0.001);
+                  $('vsActiveFill').style.width = `${pct.toFixed(1)}%`;
+                  $('vsActiveRate').textContent = `${mbps.toFixed(1)} MB/s ${DOT} ${fmtBytes(vsRec.bytes)}`;
+                }
+              }
+              return;
+            }
             const fdRec = state.apps.inbound.get(sid);
             if (fdRec) {
               const payload = buf.subarray(4);
@@ -3015,6 +3244,9 @@
                 if (sc.scene === 'file_drop') {
                   openAppScene('file_drop', false);
                   toast(`Synced with ${shortSrc(msg.src)}: File Drop`);
+                } else if (sc.scene === 'video_stream') {
+                  openAppScene('video_stream', false);
+                  toast(`Synced with ${shortSrc(msg.src)}: Video Stream`);
                 } else if (sc.scene === 'home' && state.apps.topMode === 'apps') {
                   openAppScene('home', false);
                 }
@@ -3032,6 +3264,15 @@
             const ch = msg.ch || 'stream_demo';
             const mime = (msg.meta && msg.meta.mime) || 'application/octet-stream';
             const filename = (msg.meta && msg.meta.filename) || '';
+            if (ch === 'video_stream') {
+              const safeName = filename || `video-${sid}.mp4`;
+              state.apps.vsInbound.set(sid, {
+                sid, src: msg.src, filename: safeName, mime,
+                expected: Number((msg.meta && msg.meta.size) || 0),
+                bytes: 0, chunksBuf: [], t0: performance.now(),
+              });
+              break;
+            }
             if (ch === 'file_drop') {
               const safeName = filename || `file-${sid}.${(mime.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '') || 'bin'}`;
               state.apps.inbound.set(sid, {
@@ -3064,6 +3305,21 @@
           }
           case 'stream_close': {
             const sid = Number(msg.stream_id);
+            const vsIn = state.apps.vsInbound.get(sid);
+            if (vsIn) {
+              state.apps.vsInbound.delete(sid);
+              if (state.apps.vsActiveSid == null) {
+                const wrap = $('vsActiveWrap');
+                if (wrap) wrap.hidden = true;
+              }
+              if (msg.ok && vsIn.chunksBuf) {
+                openAppScene('video_stream', false);
+                const url = URL.createObjectURL(new Blob(vsIn.chunksBuf, { type: vsIn.mime || 'video/mp4' }));
+                setVideoPreviewUrl(url);
+                toast(`Playing ${vsIn.filename} from ${shortSrc(vsIn.src)}`);
+              }
+              break;
+            }
             const fdIn = state.apps.inbound.get(sid);
             if (fdIn) {
               state.apps.inbound.delete(sid);
@@ -3146,6 +3402,37 @@
       });
       $('openFileDropBtn').addEventListener('click', () => openAppScene('file_drop', true));
       $('fdBackBtn').addEventListener('click', () => openAppScene('home', true));
+      $('openVideoStreamBtn').addEventListener('click', () => openAppScene('video_stream', true));
+      $('vsBackBtn').addEventListener('click', () => openAppScene('home', true));
+      $('vsTargetChips').addEventListener('click', (e) => {
+        const c = e.target.closest('[data-vs-dst]');
+        if (c) vsToggleTarget(c.dataset.vsDst);
+      });
+      $('vsDropzone').addEventListener('click', () => $('vsFileInput').click());
+      $('vsFileInput').addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) {
+          streamVideoFile(e.target.files[0]);
+          e.target.value = '';
+        }
+      });
+      $('vsDropzone').addEventListener('dragover', (e) => {
+        e.preventDefault();
+        $('vsDropzone').classList.add('drag');
+      });
+      $('vsDropzone').addEventListener('dragleave', () => $('vsDropzone').classList.remove('drag'));
+      $('vsDropzone').addEventListener('drop', (e) => {
+        e.preventDefault();
+        $('vsDropzone').classList.remove('drag');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+          streamVideoFile(e.dataTransfer.files[0]);
+        }
+      });
+      $('vsStopBtn').addEventListener('click', () => {
+        if (state.apps.vsActiveSid != null) {
+          const t = state.studio.outboundStreams.get(state.apps.vsActiveSid);
+          if (t) t.cancelled = true;
+        }
+      });
       $('fdTargetChips').addEventListener('click', (e) => {
         const c = e.target.closest('[data-fd-dst]');
         if (c) fdToggleTarget(c.dataset.fdDst);

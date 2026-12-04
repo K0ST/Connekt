@@ -102,7 +102,26 @@ enum class BenchmarkMode(val label: String, val channel: String) {
 enum class MiniAppScene(val wireId: String, val label: String) {
     HOME("home", "Apps"),
     FILE_DROP("file_drop", "File Drop"),
+    VIDEO_STREAM("video_stream", "Video Stream"),
 }
+
+data class VideoStreamState(
+    val sessionId: Long = 0L,
+    val filename: String = "",
+    val fromLabel: String = "",
+    val receivedBytes: Long = 0L,
+    val expectedBytes: Long = 0L,
+    val mbps: Double = 0.0,
+    val readyToPlay: Boolean = false,
+    val eof: Boolean = false,
+    val buffer: StreamingVideoBuffer? = null,
+    val playing: Boolean = false,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val positionMs: Int = 0,
+    val durationMs: Int = 0,
+    val sendProgress: FileDropProgress? = null,
+)
 
 data class SceneSyncEvent(
     val scene: MiniAppScene,
@@ -187,6 +206,26 @@ class DemoApp : Application() {
 
     private val _fileDropProgress = MutableStateFlow<FileDropProgress?>(null)
     val fileDropProgress: StateFlow<FileDropProgress?> = _fileDropProgress.asStateFlow()
+
+    private val _videoStreamState = MutableStateFlow(VideoStreamState())
+    val videoStreamState: StateFlow<VideoStreamState> = _videoStreamState.asStateFlow()
+
+    fun reportVideoPlayback(playing: Boolean, width: Int, height: Int, positionMs: Int, durationMs: Int) {
+        _videoStreamState.update { cur ->
+            cur.copy(
+                playing = playing,
+                videoWidth = if (width > 0) width else cur.videoWidth,
+                videoHeight = if (height > 0) height else cur.videoHeight,
+                positionMs = positionMs,
+                durationMs = if (durationMs > 0) durationMs else cur.durationMs,
+            )
+        }
+    }
+
+    fun clearVideoStream() {
+        _videoStreamState.value.buffer?.abort()
+        _videoStreamState.value = VideoStreamState()
+    }
 
     fun broadcastScene(scene: MiniAppScene) {
         val body = JSONObject().put("scene", scene.wireId).toString()
@@ -536,6 +575,42 @@ class DemoApp : Application() {
             val kind = obj.optString("kind", "synthetic")
             val channel = obj.optString("channel", "stream_demo").ifBlank { "stream_demo" }
             val dst = obj.optString("target", "").ifBlank { req.src }
+            if (kind == "cached_video") {
+                val videoFile = File(cacheDir, "adbcom_video").listFiles()
+                    ?.filter { it.isFile && it.length() > 0L }
+                    ?.maxByOrNull { it.lastModified() }
+                    ?: throw IllegalStateException("No cached video available on peer")
+                val vName = obj.optString("filename", videoFile.name).ifBlank { videoFile.name }
+                val meta = mapOf(
+                    "mime" to "video/mp4",
+                    "filename" to vName,
+                    "size" to videoFile.length().toString(),
+                    "source" to BuildConfig.DEMO_LABEL,
+                )
+                var sent = 0L
+                val targets = if (dst.contains(",")) dst.split(",").map { it.trim() }.filter { it.isNotEmpty() } else listOf(dst)
+                withContext(Dispatchers.IO) {
+                    videoFile.inputStream().use { inp ->
+                        Adbcom.channel(channel).openStream(to = targets, meta = meta).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(if (n == buf.size) buf.copyOf() else buf.copyOf(n))
+                                sent += n
+                            }
+                        }
+                    }
+                }
+                val reply = JSONObject().apply {
+                    put("ok", true)
+                    put("bytes", sent)
+                    put("filename", vName)
+                    put("channel", channel)
+                    put("target", dst)
+                }
+                return@onRequest Payload.of(reply.toString())
+            }
             val filename = obj.optString("filename", if (kind == "sample_png") "adbcom-device-sample.png" else "device-stream.bin")
             val mime = obj.optString("mime", if (kind == "sample_png") "image/png" else "application/octet-stream")
             val payloadBytes = if (kind == "sample_png") {
@@ -604,6 +679,106 @@ class DemoApp : Application() {
                 )
             }
             Payload.of(arr.toString())
+        }
+
+        // Demo RPC 11: return live Video Stream playback status (for live E2E verification).
+        Adbcom.channel("video_stream_status").onRequest {
+            val s = _videoStreamState.value
+            val obj = JSONObject().apply {
+                put("session_id", s.sessionId)
+                put("filename", s.filename)
+                put("from", s.fromLabel)
+                put("received_bytes", s.receivedBytes)
+                put("expected_bytes", s.expectedBytes)
+                put("ready_to_play", s.readyToPlay)
+                put("eof", s.eof)
+                put("playing", s.playing)
+                put("video_width", s.videoWidth)
+                put("video_height", s.videoHeight)
+                put("position_ms", s.positionMs)
+                put("duration_ms", s.durationMs)
+            }
+            Payload.of(obj.toString())
+        }
+
+        // Video Stream receiver (`video_stream` channel): progressive MediaDataSource playback.
+        Adbcom.channel("video_stream").onStream { stream ->
+            val rawName = stream.meta["filename"].orEmpty().trim()
+            val safeName = sanitizeFileName(rawName, "video_${stream.streamId}.mp4")
+            val expectedBytes = stream.meta["size"]?.toLongOrNull() ?: 0L
+            val fromLabel = resolvePeerLabel(stream.src)
+            val sid = entryIdSeq.getAndIncrement()
+
+            // Abort previous stream and clean old cached stream files.
+            _videoStreamState.value.buffer?.abort()
+            val videoDir = File(cacheDir, "adbcom_video").apply { mkdirs() }
+            videoDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+            val tempFile = File(videoDir, "live_$sid.mp4")
+            val buf = StreamingVideoBuffer(tempFile, expectedBytes)
+
+            _videoStreamState.value = VideoStreamState(
+                sessionId = sid,
+                filename = safeName,
+                fromLabel = fromLabel,
+                expectedBytes = expectedBytes,
+                buffer = buf,
+            )
+            // Bring user straight into Video Stream scene if not already viewing it.
+            _sceneSync.value = SceneSyncEvent(
+                scene = MiniAppScene.VIDEO_STREAM,
+                from = fromLabel,
+                nonce = entryIdSeq.getAndIncrement(),
+            )
+
+            val startNs = System.nanoTime()
+            var received = 0L
+            var readySent = false
+            val readyThreshold = 256L * 1024L
+            try {
+                stream.chunks.collect { chunk ->
+                    val data = chunk.bytes
+                    withContext(Dispatchers.IO) { buf.append(data) }
+                    received += data.size
+                    val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                    val mbps = (received / (1024.0 * 1024.0)) / elapsedS
+                    if (!readySent && received >= readyThreshold) {
+                        readySent = true
+                    }
+                    _videoStreamState.update { cur ->
+                        if (cur.sessionId != sid) cur else cur.copy(
+                            receivedBytes = received,
+                            mbps = mbps,
+                            readyToPlay = readySent,
+                        )
+                    }
+                }
+                buf.markEof()
+                val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                val mbps = (received / (1024.0 * 1024.0)) / elapsedS
+                _videoStreamState.update { cur ->
+                    if (cur.sessionId != sid) cur else cur.copy(
+                        receivedBytes = received,
+                        mbps = mbps,
+                        readyToPlay = true,
+                        eof = true,
+                    )
+                }
+                recordLog(
+                    direction = LogDirection.IN_DATA,
+                    channel = "video_stream",
+                    peer = stream.src,
+                    summary = "Video stream ready: $safeName (${formatBytes(received.toInt())})",
+                    sizeBytes = received.toInt(),
+                )
+            } catch (t: Throwable) {
+                buf.abort()
+                recordLog(
+                    direction = LogDirection.ERROR,
+                    channel = "video_stream",
+                    peer = stream.src,
+                    summary = "Video stream stopped: ${t.message}",
+                )
+            }
         }
 
         // Cross-device scene sync for Apps showcase (`scene_sync` channel).
@@ -1141,6 +1316,63 @@ class DemoApp : Application() {
                 withContext(Dispatchers.Main) { onDone("Send failed: ${t.message}") }
             } finally {
                 _fileDropProgress.value = null
+            }
+        }
+    }
+
+    fun sendVideoStreamUri(uri: Uri, targets: List<String>, targetLabel: String, onDone: (String) -> Unit) {
+        appScope.launch(Dispatchers.IO) {
+            var filename = "video.mp4"
+            var totalBytes = 0L
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) filename = c.getString(nameIdx)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) totalBytes = c.getLong(sizeIdx)
+                }
+            }
+            val mime = contentResolver.getType(uri).orEmpty().ifBlank { "video/mp4" }
+            val meta = mapOf(
+                "filename" to filename,
+                "mime" to mime,
+                "size" to totalBytes.toString(),
+                "source" to BuildConfig.DEMO_LABEL,
+            )
+            val startNs = System.nanoTime()
+            var sent = 0L
+            try {
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Cannot read selected video")
+                input.use { streamIn ->
+                    Adbcom.channel("video_stream").openStream(to = targets, meta = meta).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = streamIn.read(buf)
+                            if (n <= 0) break
+                            val chunk = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
+                            out.write(chunk)
+                            sent += n
+                            val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                            val mbps = (sent / (1024.0 * 1024.0)) / elapsedS
+                            val frac = if (totalBytes > 0L) (sent.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 1f
+                            _videoStreamState.update { cur ->
+                                cur.copy(
+                                    sendProgress = FileDropProgress(
+                                        title = "$filename -> $targetLabel",
+                                        fraction = frac,
+                                        rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                withContext(Dispatchers.Main) { onDone("Streamed $filename to $targetLabel") }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) { onDone("Video stream failed: ${t.message}") }
+            } finally {
+                _videoStreamState.update { cur -> cur.copy(sendProgress = null) }
             }
         }
     }

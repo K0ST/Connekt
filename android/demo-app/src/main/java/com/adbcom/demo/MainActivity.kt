@@ -129,6 +129,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     val sceneSync by app.sceneSync.collectAsState()
     val fileDropItems by app.fileDropItems.collectAsState()
     val fileDropProgress by app.fileDropProgress.collectAsState()
+    val videoStreamState by app.videoStreamState.collectAsState()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var activeScene by rememberSaveable { mutableStateOf(MiniAppScene.HOME) }
@@ -232,6 +233,7 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         activeScene = activeScene,
                         fileDropItems = fileDropItems,
                         fileDropProgress = fileDropProgress,
+                        videoStreamState = videoStreamState,
                         onOpenScene = { next ->
                             activeScene = next
                             app.broadcastScene(next)
