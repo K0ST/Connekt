@@ -6,6 +6,7 @@ import com.adbcom.sdk.DEFAULT_STREAM_CHUNK_SIZE
 import com.adbcom.sdk.ErrorCode
 import com.adbcom.sdk.InboundStream
 import com.adbcom.sdk.InboundStreamItem
+import com.adbcom.sdk.LanAutoSwitch
 import com.adbcom.sdk.OutboundStream
 import com.adbcom.sdk.Payload
 import com.adbcom.sdk.Subscription
@@ -47,10 +48,14 @@ internal class SessionManager(
     val identity: LocalIdentity,
     private val config: AdbcomConfig,
     initialTransports: List<TransportClient>,
+    private val lanEndpointStore: LanEndpointStore? = null,
+    private val autoLanTransportFactory: (() -> TransportClient)? = null,
 ) {
     private val tag = "AdbcomSDK"
 
     private val running = AtomicBoolean(false)
+    @Volatile
+    private var explicitLanActive: Boolean = config.lanServerUrl != null
     private var scope: CoroutineScope? = null
     private var postQueue: Channel<Frame>? = null
     private val transports = ConcurrentHashMap<TransportKind, TransportClient>().apply {
@@ -101,6 +106,13 @@ internal class SessionManager(
 
     /** Registers or replaces a transport of [transport.kind] at runtime without leaving stale loops. */
     fun replaceTransport(transport: TransportClient) {
+        if (transport.kind == TransportKind.LAN) {
+            explicitLanActive = true
+        }
+        replaceTransportInternal(transport)
+    }
+
+    private fun replaceTransportInternal(transport: TransportClient) {
         val kind = transport.kind
         transports[kind] = transport
         transportJobs.remove(kind)?.cancel()
@@ -115,6 +127,13 @@ internal class SessionManager(
 
     /** Stops and removes any transport matching [kind] at runtime. */
     fun removeTransport(kind: TransportKind) {
+        if (kind == TransportKind.LAN) {
+            explicitLanActive = false
+        }
+        removeTransportInternal(kind)
+    }
+
+    private fun removeTransportInternal(kind: TransportKind) {
         transports.remove(kind)
         transportJobs.remove(kind)?.cancel()
         activeConnections.remove(kind)?.close()
@@ -123,6 +142,38 @@ internal class SessionManager(
             _peers.value = emptyList()
             failAllPending("Transport '${kind.wireName}' removed")
         }
+    }
+
+    internal fun rememberLanUrl(url: String) {
+        lanEndpointStore?.promote(url)
+    }
+
+    internal fun cachedLanUrls(): List<String> = lanEndpointStore?.load().orEmpty()
+
+    internal fun clearLanCache() {
+        lanEndpointStore?.clear()
+    }
+
+    private fun ensureAutoLanRunning(restartIfIdle: Boolean) {
+        if (!running.get() || !config.enableLan || explicitLanActive) return
+        if (activeConnections.containsKey(TransportKind.LAN)) return
+        val activeScope = scope ?: return
+        val existingJob = transportJobs[TransportKind.LAN]
+        if (existingJob != null && existingJob.isActive && !restartIfIdle) return
+        val lanTransport = transports[TransportKind.LAN]
+            ?: autoLanTransportFactory?.invoke()
+            ?: return
+        transports[TransportKind.LAN] = lanTransport
+        existingJob?.cancel()
+        launchTransportJob(activeScope, lanTransport)
+    }
+
+    private fun pauseAutoLanWhileAdbConnected() {
+        if (explicitLanActive) return
+        if (config.lanAutoSwitch != LanAutoSwitch.ON_USB_DISCONNECT) return
+        transportJobs.remove(TransportKind.LAN)?.cancel()
+        activeConnections.remove(TransportKind.LAN)?.close()
+        refreshConnectionState()
     }
 
     /** Backwards-compatible alias for [replaceTransport]. */
@@ -490,6 +541,24 @@ internal class SessionManager(
                     "Connected via ${transport.kind.wireName} as ${ack.acceptedPeerId}",
                 )
 
+                // Handle PC-advertised LAN URLs received during handshake (e.g. over USB ADB).
+                val hintedUpdated = if (ack.lanUrls.isNotEmpty()) {
+                    lanEndpointStore?.remember(ack.lanUrls) == true
+                } else {
+                    false
+                }
+                if (transport.kind == TransportKind.ADB && config.enableLan && !explicitLanActive) {
+                    when (config.lanAutoSwitch) {
+                        LanAutoSwitch.HOT_STANDBY -> {
+                            ensureAutoLanRunning(restartIfIdle = hintedUpdated || ack.lanUrls.isNotEmpty())
+                        }
+                        LanAutoSwitch.ON_USB_DISCONNECT -> {
+                            pauseAutoLanWhileAdbConnected()
+                        }
+                        LanAutoSwitch.OFF -> Unit
+                    }
+                }
+
                 val activeConn = conn
                 pingJob = scope?.launch {
                     val interval = ack.heartbeatIntervalMs.coerceAtLeast(2_000L)
@@ -525,6 +594,15 @@ internal class SessionManager(
                 if (activeConnections.isEmpty()) {
                     _peers.value = emptyList()
                     failAllPending("Disconnected from PC Hub")
+                }
+                if (running.get()
+                    && transport.kind == TransportKind.ADB
+                    && config.enableLan
+                    && config.lanAutoSwitch == LanAutoSwitch.ON_USB_DISCONNECT
+                    && !explicitLanActive
+                    && !activeConnections.containsKey(TransportKind.ADB)
+                ) {
+                    ensureAutoLanRunning(restartIfIdle = true)
                 }
             }
 

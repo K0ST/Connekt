@@ -153,15 +153,24 @@ internal data class HelloAckHeader(
     val hubVersion: String,
     val acceptedPeerId: String,
     val heartbeatIntervalMs: Long,
+    val lanUrls: List<String> = emptyList(),
 ) {
     companion object {
         fun fromJsonString(json: String): HelloAckHeader {
             val obj = JSONObject(json)
+            val urlsArr = obj.optJSONArray("lan_urls")
+            val parsedUrls = if (urlsArr != null && urlsArr.length() > 0) {
+                List(urlsArr.length()) { i -> urlsArr.optString(i, "").trim() }
+                    .filter { it.startsWith("ws://") || it.startsWith("wss://") }
+            } else {
+                emptyList()
+            }
             return HelloAckHeader(
                 hubId = obj.optString("hub_id", ProtocolConstants.PEER_PC),
                 hubVersion = obj.optString("hub_version", ""),
                 acceptedPeerId = obj.getString("accepted_peer_id"),
                 heartbeatIntervalMs = obj.optLong("heartbeat_interval_ms", 10_000L),
+                lanUrls = parsedUrls,
             )
         }
     }

@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.adbcom.sdk.Adbcom
+import com.adbcom.sdk.LanAutoSwitch
 import com.adbcom.sdk.Payload
 import com.adbcom.sdk.Subscription
 import com.adbcom.sdk.Target
@@ -697,6 +698,10 @@ class DemoApp : Application() {
         Adbcom.init(this) {
             enableAdb = true
             adbReversePort = 19527
+            enableLan = true
+            lanAutoSwitch = LanAutoSwitch.HOT_STANDBY
+            enableLanDiscovery = true
+            rememberLastLanUrl = true
             appName = _myName.value
         }
 
@@ -1328,10 +1333,11 @@ class DemoApp : Application() {
             Payload.of(JSONObject().put("running", _continuousBench.value.running).toString())
         }
 
-        // Demo RPC 12: return live UI, theme, name & bench state (for live E2E verification).
+        // Demo RPC 12: return live UI, theme, name, transport & bench state (for live E2E verification).
         Adbcom.channel("theme_state").onRequest {
             val rx = _liveEventsRx.value
             val inBench = _inboundBench.value
+            val conn = Adbcom.state.value as? ConnectionState.Connected
             val obj = JSONObject().apply {
                 put("dark", currentDarkTheme)
                 put("my_name", _myName.value)
@@ -1339,6 +1345,9 @@ class DemoApp : Application() {
                 put("scene", curSceneWire)
                 put("bench_mode", curBenchModeWire)
                 put("api_lang", curApiLangWire)
+                put("active_transport", conn?.activeTransport?.wireName ?: "")
+                put("all_transports", JSONArray(conn?.allTransports?.map { it.wireName }.orEmpty()))
+                put("cached_lan_urls", JSONArray(Adbcom.transports.cachedLanUrls()))
                 put("rx_active", rx.active)
                 put("rx_total", rx.total)
                 put("rx_hz", rx.rateHz)

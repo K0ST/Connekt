@@ -104,6 +104,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(&cli.listen).await?;
     let bound_addr = listener.local_addr()?;
 
+    if lan_enabled {
+        hub.set_lan_ws_endpoint(bound_addr.port(), "/ws").await;
+    }
+    let lan_urls = hub.lan_ws_urls().await;
+
     let local_host = if bound_addr.ip().is_unspecified() {
         "127.0.0.1".to_string()
     } else {
@@ -131,6 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "api_url": format!("http://{local_base}/api/v1"),
             "control_ws_url": format!("ws://{local_base}/api/v1/control"),
             "device_ws_url": format!("ws://{local_base}/ws"),
+            "lan_urls": lan_urls,
             "adb_enabled": !cli.no_adb,
             "lan_ws_enabled": lan_enabled,
         });
@@ -143,6 +149,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         control_api = %format!("http://{local_base}/api/v1"),
         web_ui = %format!("http://{local_base}/"),
         lan_ws = %format!("ws://{local_base}/ws"),
+        lan_urls = ?lan_urls,
         adb_enabled = !cli.no_adb,
         lan_ws_enabled = lan_enabled,
         adb_reverse_port = cli.adb_reverse_port,

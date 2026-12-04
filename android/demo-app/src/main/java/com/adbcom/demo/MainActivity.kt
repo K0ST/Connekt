@@ -3,6 +3,7 @@ package com.adbcom.demo
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.adbcom.demo.ui.API_LANG_WIRES
@@ -60,9 +62,12 @@ import com.adbcom.demo.ui.InspectorTab
 import com.adbcom.demo.ui.LcIcon
 import com.adbcom.demo.ui.OverviewTab
 import com.adbcom.demo.ui.PlaygroundTab
+import com.adbcom.demo.ui.QrConnectDialog
 import com.adbcom.demo.ui.Tag
 import com.adbcom.sdk.Adbcom
 import com.adbcom.sdk.Target
+import com.adbcom.sdk.protocol.ConnectionState
+import com.adbcom.sdk.protocol.TransportKind
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -92,8 +97,12 @@ class MainActivity : ComponentActivity() {
         handleLanIntent(intent, application as DemoApp)
     }
 
-    // Allow passing `--es lan_url ws://10.0.2.2:9527/ws` via `adb shell am start` for automated testing.
+    // Allow passing `--es lan_url ws://...` or `--ez clear_lan_cache true` via `adb shell am start` for testing.
     private fun handleLanIntent(intent: Intent?, app: DemoApp) {
+        if (intent?.getBooleanExtra("clear_lan_cache", false) == true) {
+            Adbcom.transports.clearLanCache()
+            app.recordLog(LogDirection.SYSTEM, "transport", "lan", "Cleared cached LAN URLs")
+        }
         intent?.getStringExtra("lan_url")?.takeIf { it.isNotBlank() }?.let { url ->
             Adbcom.transports.connectLan(url)
             app.recordLog(LogDirection.SYSTEM, "transport", "lan", "connectLan($url)")
@@ -221,8 +230,47 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         }
     }
 
+    // Automatic USB <-> Wi-Fi failover Toast notification (Demo-level UX observing SDK state).
+    val ctx = LocalContext.current
+    var prevActiveTransport by remember { mutableStateOf<TransportKind?>(null) }
+    LaunchedEffect(state) {
+        val active = (state as? ConnectionState.Connected)?.activeTransport
+        val prev = prevActiveTransport
+        if (active != null && active != prev) {
+            when {
+                prev == TransportKind.ADB && active == TransportKind.LAN -> {
+                    Toast.makeText(ctx, "USB disconnected, switched to Wi-Fi", Toast.LENGTH_SHORT).show()
+                    app.recordLog(LogDirection.SYSTEM, "transport", "lan", "USB disconnected -> switched to Wi-Fi")
+                }
+                prev == TransportKind.LAN && active == TransportKind.ADB -> {
+                    Toast.makeText(ctx, "USB connected, switched to USB", Toast.LENGTH_SHORT).show()
+                    app.recordLog(LogDirection.SYSTEM, "transport", "adb", "USB connected -> switched to USB")
+                }
+                prev == null && active == TransportKind.LAN -> {
+                    Toast.makeText(ctx, "Connected to PC over Wi-Fi", Toast.LENGTH_SHORT).show()
+                    app.recordLog(LogDirection.SYSTEM, "transport", "lan", "Connected to PC over Wi-Fi")
+                }
+            }
+            prevActiveTransport = active
+        }
+    }
+
+    var showQrDialog by remember { mutableStateOf(false) }
+
     AdbComDemoTheme(darkTheme = darkTheme) {
         val c = AdbComTheme.colors
+        if (showQrDialog) {
+            QrConnectDialog(
+                initialUrl = Adbcom.transports.cachedLanUrls().firstOrNull().orEmpty(),
+                onDismiss = { showQrDialog = false },
+                onConnectUrl = { url ->
+                    showQrDialog = false
+                    Adbcom.transports.connectLan(url)
+                    app.recordLog(LogDirection.SYSTEM, "transport", "lan", "QR connectLan($url)")
+                    Toast.makeText(ctx, "Connecting over Wi-Fi...", Toast.LENGTH_SHORT).show()
+                },
+            )
+        }
         Scaffold(
             containerColor = c.bg,
             snackbarHost = { SnackbarHost(snackbar) },
@@ -244,6 +292,11 @@ private fun AdbComRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                         Spacer(Modifier.width(10.dp))
                         Tag(myName)
                         Spacer(Modifier.weight(1f))
+                        IconAction(
+                            icon = Icons.QrCode,
+                            contentDescription = "Scan QR to connect over Wi-Fi",
+                            onClick = { showQrDialog = true },
+                        )
                         IconAction(
                             icon = if (darkTheme) Icons.Sun else Icons.Moon,
                             contentDescription = "Toggle theme across all devices",

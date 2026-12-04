@@ -8,12 +8,16 @@ data class AdbcomConfig(
     val enableAdb: Boolean = true,
     /** Loopback port forwarded by PC via `adb reverse`. Must match PC `AdbConfig.device_reverse_port`. */
     val adbReversePort: Int = 19527,
-    /** Enable LAN WebSocket transport (via [lanServerUrl] or UDP discovery). */
+    /** Enable LAN WebSocket transport (via [lanServerUrl], USB-delivered hints, or UDP discovery). */
     val enableLan: Boolean = false,
+    /** Policy controlling automatic USB-to-Wi-Fi failover when [enableLan] is true. */
+    val lanAutoSwitch: LanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
     /** Optional explicit LAN/Relay WebSocket URL (e.g. `ws://192.168.1.10:9527/ws`). */
     val lanServerUrl: String? = null,
-    /** Enable automatic UDP broadcast discovery when [enableLan] is true and [lanServerUrl] is null. */
+    /** Enable automatic UDP probe & broadcast discovery when [enableLan] is true and [lanServerUrl] is null. */
     val enableLanDiscovery: Boolean = true,
+    /** Persist and try the last known PC LAN URLs first on cold start before falling back to UDP discovery. */
+    val rememberLastLanUrl: Boolean = true,
     /** UDP port listened on for PC Hub discovery beacons. */
     val lanDiscoveryPort: Int = 19528,
     /** Optional custom app display name reported in HELLO. Defaults to application label. */

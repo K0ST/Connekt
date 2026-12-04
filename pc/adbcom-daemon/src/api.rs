@@ -79,9 +79,16 @@ pub struct AdbHealth {
 pub struct LanWsHealth {
     pub enabled: bool,
     pub listen: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_urls: Vec<String>,
 }
 
 pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthResponse> {
+    let lan_urls = if state.config.lan_ws_enabled {
+        state.hub.lan_ws_urls().await
+    } else {
+        Vec::new()
+    };
     Json(HealthResponse {
         status: "ok",
         version: DAEMON_VERSION,
@@ -94,6 +101,7 @@ pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthRespons
             lan_ws: LanWsHealth {
                 enabled: state.config.lan_ws_enabled,
                 listen: state.config.listen_addr.clone(),
+                lan_urls,
             },
         },
         online_peers: state.hub.peer_count().await,

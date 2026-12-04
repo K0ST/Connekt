@@ -516,6 +516,7 @@ object Icons {
     val Code = R.drawable.ic_lc_code_xml
     val ArrowLeftRight = R.drawable.ic_lc_arrow_left_right
     val Apps = R.drawable.ic_lc_layout_grid
+    val QrCode = R.drawable.ic_lc_qr_code
 }
 
 fun transportLabel(wire: String): String = when (wire) {

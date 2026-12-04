@@ -149,14 +149,42 @@
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex-shrink: 0; }
     .conn.ok .dot { background: var(--success); }
     .state-on { color: var(--success); }
-    .theme-btn {
+    .theme-btn, .icon-btn {
       width: 32px; height: 32px; padding: 0; border-radius: 8px;
       border: 1px solid var(--border); background: var(--surface-2); color: var(--text-1);
       display: inline-grid; place-items: center; cursor: pointer;
       transition: border-color 120ms var(--ease), background 120ms var(--ease);
     }
     .theme-btn span { display: none; }
-    .theme-btn:hover { border-color: var(--border-strong); background: var(--surface-3); }
+    .theme-btn:hover, .icon-btn:hover { border-color: var(--border-strong); background: var(--surface-3); }
+
+    /* ---------- Wi-Fi QR Pair Modal ---------- */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 80;
+      background: rgba(9, 9, 11, .68); backdrop-filter: blur(4px);
+      display: grid; place-items: center; padding: 20px;
+    }
+    .modal-card {
+      width: 100%; max-width: 380px;
+      background: var(--surface); border: 1px solid var(--border-strong);
+      border-radius: 16px; padding: 20px; box-shadow: var(--shell-shadow);
+      display: grid; gap: 14px;
+    }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .qr-frame {
+      background: #FFFFFF; border-radius: 12px; padding: 14px;
+      display: grid; place-items: center; border: 1px solid var(--border);
+    }
+    .qr-frame svg { width: 216px; height: 216px; display: block; shape-rendering: crispEdges; }
+    .qr-url-row {
+      display: flex; align-items: center; gap: 8px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: var(--r-ctl); padding: 6px 8px 6px 11px;
+    }
+    .qr-url-text {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font: 500 12px/16px var(--font-mono); color: var(--text-1);
+    }
 
     .viewport { padding: 24px; }
     .view { display: grid; gap: 16px; }
@@ -465,7 +493,7 @@
   </style>
 </head>
 <body>
-  <!-- ICONS:BEGIN --><svg xmlns="http://www.w3.org/2000/svg" style="display:none"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0 -1.93 1.46l-2.35 8.36a.25 .25 0 0 1 -.48 0L9.24 2.18a.25 .25 0 0 0 -.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol><symbol id="i-arrow-down-left" viewBox="0 0 24 24"><path d="M17 7 7 17"/><path d="M17 17H7V7"/></symbol><symbol id="i-arrow-left-right" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4 -4 -4 -4"/><path d="M20 17H4"/></symbol><symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7 -7 7"/></symbol><symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol><symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0 -2 2v5a2 2 0 0 1 -2 2 2 2 0 0 1 2 2v5c0 1.1 .9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2 -2v-5c0 -1.1 .9 -2 2 -2a2 2 0 0 1 -2 -2V5a2 2 0 0 0 -2 -2h-1"/></symbol><symbol id="i-cable" viewBox="0 0 24 24"><path d="M17 21v-2a1 1 0 0 1 -1 -1v-1a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v1a1 1 0 0 1 -1 1"/><path d="M19 15V6.5a1 1 0 0 0 -7 0v11a1 1 0 0 1 -7 0V9"/><path d="M21 21v-2h-4"/><path d="M3 5h4V3"/><path d="M7 5a1 1 0 0 1 1 1v1a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V6a1 1 0 0 1 1 -1V3"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5 -5"/></symbol><symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6 -6 -6 -6"/></symbol><symbol id="i-circle-alert" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="M12 8L12 12"/><path d="M12 16L12.01 16"/></symbol><symbol id="i-circle-check" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="m9 12 2 2 4 -4"/></symbol><symbol id="i-code-xml" viewBox="0 0 24 24"><path d="m18 16 4 -4 -4 -4"/><path d="m6 8 -4 4 4 4"/><path d="m14.5 4 -5 16"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8H20A2 2 0 0 1 22 10V20A2 2 0 0 1 20 22H10A2 2 0 0 1 8 20V10A2 2 0 0 1 10 8Z"/><path d="M4 16c-1.1 0 -2 -.9 -2 -2V4c0 -1.1 .9 -2 2 -2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4 -4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol><symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12L16 12L14 15L10 15L8 12L2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2 -2v-6l-3.45 -6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0 -1.79 1.11z"/></symbol><symbol id="i-layout-grid" viewBox="0 0 24 24"><path d="M4 3H9A1 1 0 0 1 10 4V9A1 1 0 0 1 9 10H4A1 1 0 0 1 3 9V4A1 1 0 0 1 4 3Z"/><path d="M15 3H20A1 1 0 0 1 21 4V9A1 1 0 0 1 20 10H15A1 1 0 0 1 14 9V4A1 1 0 0 1 15 3Z"/><path d="M15 14H20A1 1 0 0 1 21 15V20A1 1 0 0 1 20 21H15A1 1 0 0 1 14 20V15A1 1 0 0 1 15 14Z"/><path d="M4 14H9A1 1 0 0 1 10 15V20A1 1 0 0 1 9 21H4A1 1 0 0 1 3 20V15A1 1 0 0 1 4 14Z"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54 .54l3 -3a5 5 0 0 0 -7.07 -7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0 -7.54 -.54l-3 3a5 5 0 0 0 7.07 7.07l1.71 -1.71"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><path d="M4 3H20A2 2 0 0 1 22 5V15A2 2 0 0 1 20 17H4A2 2 0 0 1 2 15V5A2 2 0 0 1 4 3Z"/><path d="M8 21L16 21"/><path d="M12 17L12 21"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1 -9 -9Z"/></symbol><symbol id="i-network" viewBox="0 0 24 24"><path d="M17 16H21A1 1 0 0 1 22 17V21A1 1 0 0 1 21 22H17A1 1 0 0 1 16 21V17A1 1 0 0 1 17 16Z"/><path d="M3 16H7A1 1 0 0 1 8 17V21A1 1 0 0 1 7 22H3A1 1 0 0 1 2 21V17A1 1 0 0 1 3 16Z"/><path d="M10 2H14A1 1 0 0 1 15 3V7A1 1 0 0 1 14 8H10A1 1 0 0 1 9 7V3A1 1 0 0 1 10 2Z"/><path d="M5 16v-3a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><path d="M15 4H17A1 1 0 0 1 18 5V19A1 1 0 0 1 17 20H15A1 1 0 0 1 14 19V5A1 1 0 0 1 15 4Z"/><path d="M7 4H9A1 1 0 0 1 10 5V19A1 1 0 0 1 9 20H7A1 1 0 0 1 6 19V5A1 1 0 0 1 7 4Z"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M6 3L20 12L6 21L6 3Z"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1 -4 4h-4a4 4 0 0 1 -4 -4V8Z"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3 -2.3 -2.3 -6.1 0 -8.5"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol><symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9 -9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1 -9 9 9.75 9.75 0 0 1 -6.74 -2.74L3 16"/><path d="M8 16H3v5"/></symbol><symbol id="i-scroll-text" viewBox="0 0 24 24"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0 -2 -2H4"/><path d="M8 21h12a2 2 0 0 0 2 -2v-1a1 1 0 0 0 -1 -1H11a1 1 0 0 0 -1 1v1a2 2 0 1 1 -4 0V5a2 2 0 1 0 -4 0v2a1 1 0 0 0 1 1h3"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0"/><path d="m21 21 -4.3 -4.3"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5 .5 0 0 0 .937 -.024l6.5 -19a.496 .496 0 0 0 -.635 -.635l-19 6.5a.5 .5 0 0 0 -.024 .937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147 -10.94 10.939"/></symbol><symbol id="i-smartphone" viewBox="0 0 24 24"><path d="M7 2H17A2 2 0 0 1 19 4V20A2 2 0 0 1 17 22H7A2 2 0 0 1 5 20V4A2 2 0 0 1 7 2Z"/><path d="M12 18h.01"/></symbol><symbol id="i-square" viewBox="0 0 24 24"><path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66 -1.41 1.41"/><path d="m19.07 4.93 -1.41 1.41"/></symbol><symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17L10 11L4 5"/><path d="M12 19L20 19"/></symbol><symbol id="i-trash-2" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1 -1 2 -2 2H7c-1 0 -2 -1 -2 -2V6"/><path d="M8 6V4c0 -1 1 -2 2 -2h4c1 0 2 1 2 2v2"/><path d="M10 11L10 17"/><path d="M14 11L14 17"/></symbol><symbol id="i-unlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72 -1.71h-.02a5.004 5.004 0 0 0 -.12 -7.07 5.006 5.006 0 0 0 -6.95 0l-1.72 1.71"/><path d="m5.17 11.75 -1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71 -1.71"/><path d="M8 2L8 5"/><path d="M2 8L5 8"/><path d="M16 19L16 22"/><path d="M19 16L22 16"/></symbol><symbol id="i-usb" viewBox="0 0 24 24"><path d="M9 7a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M3 20a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M4.7 19.3 19 5"/><path d="m21 3 -3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5 -3.5"/><path d="m18 12 1 -1 1 1 -1 1Z"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1 -.78 -1.63l9.9 -10.2a.5 .5 0 0 1 .86 .46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5 .5 0 0 1 -.86 -.46l1.92 -6.02A1 1 0 0 0 11 14z"/></symbol></svg><!-- ICONS:END -->
+  <!-- ICONS:BEGIN --><svg xmlns="http://www.w3.org/2000/svg" style="display:none"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0 -1.93 1.46l-2.35 8.36a.25 .25 0 0 1 -.48 0L9.24 2.18a.25 .25 0 0 0 -.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol><symbol id="i-arrow-down-left" viewBox="0 0 24 24"><path d="M17 7 7 17"/><path d="M17 17H7V7"/></symbol><symbol id="i-arrow-left-right" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4 -4 -4 -4"/><path d="M20 17H4"/></symbol><symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7 -7 7"/></symbol><symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol><symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0 -2 2v5a2 2 0 0 1 -2 2 2 2 0 0 1 2 2v5c0 1.1 .9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2 -2v-5c0 -1.1 .9 -2 2 -2a2 2 0 0 1 -2 -2V5a2 2 0 0 0 -2 -2h-1"/></symbol><symbol id="i-cable" viewBox="0 0 24 24"><path d="M17 21v-2a1 1 0 0 1 -1 -1v-1a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v1a1 1 0 0 1 -1 1"/><path d="M19 15V6.5a1 1 0 0 0 -7 0v11a1 1 0 0 1 -7 0V9"/><path d="M21 21v-2h-4"/><path d="M3 5h4V3"/><path d="M7 5a1 1 0 0 1 1 1v1a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V6a1 1 0 0 1 1 -1V3"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5 -5"/></symbol><symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6 -6 -6 -6"/></symbol><symbol id="i-circle-alert" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="M12 8L12 12"/><path d="M12 16L12.01 16"/></symbol><symbol id="i-circle-check" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="m9 12 2 2 4 -4"/></symbol><symbol id="i-code-xml" viewBox="0 0 24 24"><path d="m18 16 4 -4 -4 -4"/><path d="m6 8 -4 4 4 4"/><path d="m14.5 4 -5 16"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8H20A2 2 0 0 1 22 10V20A2 2 0 0 1 20 22H10A2 2 0 0 1 8 20V10A2 2 0 0 1 10 8Z"/><path d="M4 16c-1.1 0 -2 -.9 -2 -2V4c0 -1.1 .9 -2 2 -2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4 -4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol><symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12L16 12L14 15L10 15L8 12L2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2 -2v-6l-3.45 -6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0 -1.79 1.11z"/></symbol><symbol id="i-layout-grid" viewBox="0 0 24 24"><path d="M4 3H9A1 1 0 0 1 10 4V9A1 1 0 0 1 9 10H4A1 1 0 0 1 3 9V4A1 1 0 0 1 4 3Z"/><path d="M15 3H20A1 1 0 0 1 21 4V9A1 1 0 0 1 20 10H15A1 1 0 0 1 14 9V4A1 1 0 0 1 15 3Z"/><path d="M15 14H20A1 1 0 0 1 21 15V20A1 1 0 0 1 20 21H15A1 1 0 0 1 14 20V15A1 1 0 0 1 15 14Z"/><path d="M4 14H9A1 1 0 0 1 10 15V20A1 1 0 0 1 9 21H4A1 1 0 0 1 3 20V15A1 1 0 0 1 4 14Z"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54 .54l3 -3a5 5 0 0 0 -7.07 -7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0 -7.54 -.54l-3 3a5 5 0 0 0 7.07 7.07l1.71 -1.71"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><path d="M4 3H20A2 2 0 0 1 22 5V15A2 2 0 0 1 20 17H4A2 2 0 0 1 2 15V5A2 2 0 0 1 4 3Z"/><path d="M8 21L16 21"/><path d="M12 17L12 21"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1 -9 -9Z"/></symbol><symbol id="i-network" viewBox="0 0 24 24"><path d="M17 16H21A1 1 0 0 1 22 17V21A1 1 0 0 1 21 22H17A1 1 0 0 1 16 21V17A1 1 0 0 1 17 16Z"/><path d="M3 16H7A1 1 0 0 1 8 17V21A1 1 0 0 1 7 22H3A1 1 0 0 1 2 21V17A1 1 0 0 1 3 16Z"/><path d="M10 2H14A1 1 0 0 1 15 3V7A1 1 0 0 1 14 8H10A1 1 0 0 1 9 7V3A1 1 0 0 1 10 2Z"/><path d="M5 16v-3a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><path d="M15 4H17A1 1 0 0 1 18 5V19A1 1 0 0 1 17 20H15A1 1 0 0 1 14 19V5A1 1 0 0 1 15 4Z"/><path d="M7 4H9A1 1 0 0 1 10 5V19A1 1 0 0 1 9 20H7A1 1 0 0 1 6 19V5A1 1 0 0 1 7 4Z"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M6 3L20 12L6 21L6 3Z"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1 -4 4h-4a4 4 0 0 1 -4 -4V8Z"/></symbol><symbol id="i-qr-code" viewBox="0 0 24 24"><rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3 -2.3 -2.3 -6.1 0 -8.5"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol><symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9 -9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1 -9 9 9.75 9.75 0 0 1 -6.74 -2.74L3 16"/><path d="M8 16H3v5"/></symbol><symbol id="i-scroll-text" viewBox="0 0 24 24"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0 -2 -2H4"/><path d="M8 21h12a2 2 0 0 0 2 -2v-1a1 1 0 0 0 -1 -1H11a1 1 0 0 0 -1 1v1a2 2 0 1 1 -4 0V5a2 2 0 1 0 -4 0v2a1 1 0 0 0 1 1h3"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0"/><path d="m21 21 -4.3 -4.3"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5 .5 0 0 0 .937 -.024l6.5 -19a.496 .496 0 0 0 -.635 -.635l-19 6.5a.5 .5 0 0 0 -.024 .937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147 -10.94 10.939"/></symbol><symbol id="i-smartphone" viewBox="0 0 24 24"><path d="M7 2H17A2 2 0 0 1 19 4V20A2 2 0 0 1 17 22H7A2 2 0 0 1 5 20V4A2 2 0 0 1 7 2Z"/><path d="M12 18h.01"/></symbol><symbol id="i-square" viewBox="0 0 24 24"><path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66 -1.41 1.41"/><path d="m19.07 4.93 -1.41 1.41"/></symbol><symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17L10 11L4 5"/><path d="M12 19L20 19"/></symbol><symbol id="i-trash-2" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1 -1 2 -2 2H7c-1 0 -2 -1 -2 -2V6"/><path d="M8 6V4c0 -1 1 -2 2 -2h4c1 0 2 1 2 2v2"/><path d="M10 11L10 17"/><path d="M14 11L14 17"/></symbol><symbol id="i-unlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72 -1.71h-.02a5.004 5.004 0 0 0 -.12 -7.07 5.006 5.006 0 0 0 -6.95 0l-1.72 1.71"/><path d="m5.17 11.75 -1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71 -1.71"/><path d="M8 2L8 5"/><path d="M2 8L5 8"/><path d="M16 19L16 22"/><path d="M19 16L22 16"/></symbol><symbol id="i-usb" viewBox="0 0 24 24"><path d="M9 7a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M3 20a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M4.7 19.3 19 5"/><path d="m21 3 -3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5 -3.5"/><path d="m18 12 1 -1 1 1 -1 1Z"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1 -.78 -1.63l9.9 -10.2a.5 .5 0 0 1 .86 .46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5 .5 0 0 1 -.86 -.46l1.92 -6.02A1 1 0 0 0 11 14z"/></symbol></svg><!-- ICONS:END -->
 
   <div class="shell">
   <!-- Top Bar: brand / horizontal tabs / status + theme -->
@@ -489,6 +517,7 @@
         <span class="lnk">ADB <span id="footAdb">--</span></span>
         <span class="lnk">LAN <span id="footLan">--</span></span>
       </div>
+      <button id="qrPairBtn" class="icon-btn" title="Connect phone over Wi-Fi (QR code)"><svg class="i"><use href="#i-qr-code"/></svg></button>
       <button id="themeBtn" class="theme-btn" title="Toggle theme across all devices"></button>
     </div>
   </header>
@@ -959,6 +988,25 @@
   </main>
   </div>
 
+  <div id="qrModal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="Connect over Wi-Fi">
+      <div class="modal-head">
+        <div>
+          <div class="card-title">Connect over Wi-Fi</div>
+          <div class="card-desc">Scan with AdbComDemo on your phone</div>
+        </div>
+        <button id="qrCloseBtn" class="icon-btn" title="Close"><svg class="i"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="qrIpChips" class="chips" hidden></div>
+      <div id="qrFrame" class="qr-frame"></div>
+      <div class="qr-url-row">
+        <span id="qrUrlText" class="qr-url-text">--</span>
+        <button id="qrCopyBtn" class="btn btn-sm"><svg class="i" style="width:12px;height:12px"><use href="#i-copy"/></svg>Copy</button>
+      </div>
+      <div class="card-desc" style="margin-top:0">Works across subnets and broadcast-blocked Wi-Fi. USB-connected phones also receive this address automatically.</div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
@@ -1033,6 +1081,8 @@
       theme: localStorage.getItem('adbcom_theme') || 'dark',
       peers: [],
       aliases: {},
+      lanUrls: [],
+      selectedLanUrl: '',
       calls: new Map(),
       hub: {
         target: '*',
@@ -2246,14 +2296,273 @@
       });
     }
 
+    // ---------- Offline ISO/IEC 18004 QR Code SVG Generator (Versions 1..6, ECC-M, Byte Mode) ----------
+    const QR_M_SPEC = [
+      null,
+      { sz: 21, data: 16, ec: 10, blocks: 1, align: [] },
+      { sz: 25, data: 28, ec: 16, blocks: 1, align: [6, 18] },
+      { sz: 29, data: 44, ec: 26, blocks: 1, align: [6, 22] },
+      { sz: 33, data: 64, ec: 18, blocks: 2, align: [6, 26] },
+      { sz: 37, data: 86, ec: 24, blocks: 2, align: [6, 30] },
+      { sz: 41, data: 108, ec: 16, blocks: 4, align: [6, 34] },
+    ];
+    const GF_EXP = new Uint8Array(512);
+    const GF_LOG = new Uint8Array(256);
+    (() => {
+      let x = 1;
+      for (let i = 0; i < 255; i++) {
+        GF_EXP[i] = x;
+        GF_LOG[x] = i;
+        x = (x << 1) ^ (x & 0x80 ? 0x11d : 0);
+      }
+      for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+    })();
+    function gfMul(a, b) { return a && b ? GF_EXP[GF_LOG[a] + GF_LOG[b]] : 0; }
+    function rsEcBytes(data, ecLen) {
+      let gen = [1];
+      for (let i = 0; i < ecLen; i++) {
+        const next = new Array(gen.length + 1).fill(0);
+        const factor = GF_EXP[i];
+        for (let j = 0; j < gen.length; j++) {
+          next[j] ^= gen[j];
+          next[j + 1] ^= gfMul(gen[j], factor);
+        }
+        gen = next;
+      }
+      const rem = new Uint8Array(ecLen);
+      for (let i = 0; i < data.length; i++) {
+        const lead = data[i] ^ rem[0];
+        for (let j = 0; j < ecLen - 1; j++) rem[j] = rem[j + 1] ^ gfMul(gen[j + 1], lead);
+        rem[ecLen - 1] = gfMul(gen[ecLen], lead);
+      }
+      return rem;
+    }
+    function qrFormatBits(mask) {
+      // ECC-M = 00 -> 5-bit value = mask
+      let d = mask << 10;
+      let g = 0x537;
+      for (let i = 14; i >= 10; i--) {
+        if ((d >>> i) & 1) d ^= g << (i - 10);
+      }
+      return ((mask << 10) | d) ^ 0x5412;
+    }
+    function generateQrMatrix(text) {
+      const bytes = new TextEncoder().encode(text);
+      let ver = 1;
+      while (ver <= 6 && bytes.length + 2 > QR_M_SPEC[ver].data) ver++;
+      if (ver > 6) return null;
+      const spec = QR_M_SPEC[ver];
+      const sz = spec.sz;
+
+      // Build Byte-mode bit stream: mode(0100) + len(8 bits) + data + terminator + pad bytes.
+      const bits = [];
+      const pushBits = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+      pushBits(0b0100, 4);
+      pushBits(bytes.length, 8);
+      for (let i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+      const maxBits = spec.data * 8;
+      for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);
+      while (bits.length % 8 !== 0) bits.push(0);
+      const cw = [];
+      for (let i = 0; i < bits.length; i += 8) {
+        let v = 0;
+        for (let b = 0; b < 8; b++) v = (v << 1) | bits[i + b];
+        cw.push(v);
+      }
+      let padToggle = 0;
+      while (cw.length < spec.data) cw.push((padToggle++ & 1) ? 0x11 : 0xec);
+
+      // Split into RS blocks & interleave.
+      const perBlock = spec.data / spec.blocks;
+      const dBlocks = [];
+      const eBlocks = [];
+      for (let b = 0; b < spec.blocks; b++) {
+        const slice = cw.slice(b * perBlock, (b + 1) * perBlock);
+        dBlocks.push(slice);
+        eBlocks.push(rsEcBytes(slice, spec.ec));
+      }
+      const stream = [];
+      for (let i = 0; i < perBlock; i++) for (let b = 0; b < spec.blocks; b++) stream.push(dBlocks[b][i]);
+      for (let i = 0; i < spec.ec; i++) for (let b = 0; b < spec.blocks; b++) stream.push(eBlocks[b][i]);
+
+      // Build function module template.
+      const base = Array.from({ length: sz }, () => new Uint8Array(sz));
+      const func = Array.from({ length: sz }, () => new Uint8Array(sz));
+      const setF = (r, c, v) => { if (r >= 0 && r < sz && c >= 0 && c < sz) { base[r][c] = v ? 1 : 0; func[r][c] = 1; } };
+      const drawFinder = (r0, c0) => {
+        for (let dr = -1; dr <= 7; dr++) {
+          for (let dc = -1; dc <= 7; dc++) {
+            const on = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6 &&
+              (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+            setF(r0 + dr, c0 + dc, on);
+          }
+        }
+      };
+      drawFinder(0, 0);
+      drawFinder(0, sz - 7);
+      drawFinder(sz - 7, 0);
+      for (let i = 8; i < sz - 8; i++) {
+        setF(6, i, (i & 1) === 0);
+        setF(i, 6, (i & 1) === 0);
+      }
+      if (spec.align.length) {
+        const a = spec.align[1];
+        for (let dr = -2; dr <= 2; dr++) {
+          for (let dc = -2; dc <= 2; dc++) {
+            setF(a + dr, a + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+          }
+        }
+      }
+      setF(sz - 8, 8, 1); // Dark module
+      // Reserve format info areas.
+      for (let i = 0; i < 9; i++) { setF(8, i, 0); setF(i, 8, 0); }
+      for (let i = 0; i < 8; i++) { setF(8, sz - 1 - i, 0); setF(sz - 1 - i, 8, 0); }
+      setF(sz - 8, 8, 1);
+
+      // Zig-zag data placement.
+      let bitIdx = 0;
+      const totalBits = stream.length * 8;
+      let up = true;
+      for (let right = sz - 1; right >= 1; right -= 2) {
+        if (right === 6) right = 5;
+        for (let step = 0; step < sz; step++) {
+          const r = up ? (sz - 1 - step) : step;
+          for (let j = 0; j < 2; j++) {
+            const c = right - j;
+            if (func[r][c]) continue;
+            let bit = 0;
+            if (bitIdx < totalBits) bit = (stream[bitIdx >> 3] >>> (7 - (bitIdx & 7))) & 1;
+            bitIdx++;
+            base[r][c] = bit;
+          }
+        }
+        up = !up;
+      }
+
+      const maskFn = [
+        (r, c) => ((r + c) & 1) === 0,
+        (r) => (r & 1) === 0,
+        (_, c) => c % 3 === 0,
+        (r, c) => (r + c) % 3 === 0,
+        (r, c) => (((r >> 1) + Math.floor(c / 3)) & 1) === 0,
+        (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+        (r, c) => ((((r * c) % 2) + ((r * c) % 3)) & 1) === 0,
+        (r, c) => ((((r + c) % 2) + ((r * c) % 3)) & 1) === 0,
+      ];
+      const applyFormat = (m, fmt) => {
+        for (let i = 0; i < 6; i++) m[8][i] = (fmt >>> (14 - i)) & 1;
+        m[8][7] = (fmt >>> 8) & 1;
+        m[8][8] = (fmt >>> 7) & 1;
+        m[7][8] = (fmt >>> 6) & 1;
+        for (let i = 0; i < 6; i++) m[5 - i][8] = (fmt >>> (5 - i)) & 1;
+        for (let i = 0; i < 8; i++) m[8][sz - 1 - i] = (fmt >>> i) & 1;
+        for (let i = 0; i < 7; i++) m[sz - 1 - i][8] = (fmt >>> (14 - i)) & 1;
+        m[sz - 8][8] = 1;
+      };
+      const score = (m) => {
+        let p = 0;
+        for (let r = 0; r < sz; r++) {
+          let run = 1;
+          for (let c = 1; c < sz; c++) {
+            if (m[r][c] === m[r][c - 1]) { run++; if (run === 5) p += 3; else if (run > 5) p++; }
+            else run = 1;
+          }
+        }
+        for (let c = 0; c < sz; c++) {
+          let run = 1;
+          for (let r = 1; r < sz; r++) {
+            if (m[r][c] === m[r - 1][c]) { run++; if (run === 5) p += 3; else if (run > 5) p++; }
+            else run = 1;
+          }
+        }
+        for (let r = 0; r < sz - 1; r++) {
+          for (let c = 0; c < sz - 1; c++) {
+            const v = m[r][c];
+            if (v === m[r][c + 1] && v === m[r + 1][c] && v === m[r + 1][c + 1]) p += 3;
+          }
+        }
+        return p;
+      };
+
+      let best = null;
+      let bestScore = Infinity;
+      for (let k = 0; k < 8; k++) {
+        const m = base.map((row) => row.slice());
+        for (let r = 0; r < sz; r++) {
+          for (let c = 0; c < sz; c++) {
+            if (!func[r][c] && maskFn[k](r, c)) m[r][c] ^= 1;
+          }
+        }
+        applyFormat(m, qrFormatBits(k));
+        const sc = score(m);
+        if (sc < bestScore) { bestScore = sc; best = m; }
+      }
+      return best;
+    }
+
+    function renderQrSvg(text) {
+      const m = generateQrMatrix(text);
+      if (!m) return `<div class="card-desc">URL too long for QR</div>`;
+      const sz = m.length;
+      const q = 4;
+      const vb = sz + q * 2;
+      let d = '';
+      for (let r = 0; r < sz; r++) {
+        for (let c = 0; c < sz; c++) {
+          if (m[r][c]) d += `M${c + q},${r + q}h1v1h-1z`;
+        }
+      }
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vb} ${vb}" role="img" aria-label="Wi-Fi Pairing QR Code"><rect width="${vb}" height="${vb}" fill="#FFFFFF"/><path d="${d}" fill="#0E0E10"/></svg>`;
+    }
+
+    function renderQrModal() {
+      const urls = state.lanUrls.length ? state.lanUrls : [];
+      if (!urls.length) {
+        $('qrIpChips').hidden = true;
+        $('qrFrame').innerHTML = `<div class="card-desc" style="padding:28px 12px; color:#52525C; text-align:center">No active LAN IPv4 detected.<br/>Connect this PC to Wi-Fi or Ethernet and reopen.</div>`;
+        $('qrUrlText').textContent = 'Unavailable';
+        $('qrCopyBtn').disabled = true;
+        return;
+      }
+      if (!state.selectedLanUrl || !urls.includes(state.selectedLanUrl)) state.selectedLanUrl = urls[0];
+      const chips = $('qrIpChips');
+      if (urls.length > 1) {
+        chips.hidden = false;
+        chips.innerHTML = urls.map((u) => {
+          const host = u.replace(/^wss?:\/\//, '').replace(/\/.*$/, '');
+          return `<button class="chip mono ${u === state.selectedLanUrl ? 'on' : ''}" data-qr-url="${esc(u)}">${esc(host)}</button>`;
+        }).join('');
+      } else {
+        chips.hidden = true;
+      }
+      $('qrFrame').innerHTML = renderQrSvg(state.selectedLanUrl);
+      $('qrUrlText').textContent = state.selectedLanUrl;
+      $('qrCopyBtn').disabled = false;
+    }
+
+    async function openQrModal() {
+      await refreshHealth();
+      renderQrModal();
+      $('qrModal').hidden = false;
+    }
+
+    function closeQrModal() {
+      $('qrModal').hidden = true;
+    }
+
     // ---------- Health & Control WebSocket ----------
     async function refreshHealth() {
       try {
         const h = await (await fetch('/api/v1/health')).json();
         const adb = h.transports && h.transports.adb;
         const lan = h.transports && h.transports.lan_ws;
+        state.lanUrls = Array.isArray(lan && lan.lan_urls) ? lan.lan_urls : [];
         $('footAdb').innerHTML = adb && adb.enabled ? `<span class="state-on">:${adb.reverse_port}</span>` : 'off';
-        $('footLan').innerHTML = lan && lan.enabled ? `<span class="state-on">${esc((lan.listen || '').replace('0.0.0.0', '*'))}</span>` : 'off';
+        const lanLbl = state.lanUrls.length
+          ? state.lanUrls[0].replace(/^wss?:\/\//, '').replace(/\/.*$/, '')
+          : (lan && lan.listen ? lan.listen.replace('0.0.0.0', '*') : 'off');
+        $('footLan').innerHTML = lan && lan.enabled ? `<span class="state-on">${esc(lanLbl)}</span>` : 'off';
+        if (!$('qrModal').hidden) renderQrModal();
       } catch (_) {}
     }
 
@@ -2478,6 +2787,18 @@
     // ---------- Event Wiring ----------
     function wire() {
       $('themeBtn').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true));
+      $('qrPairBtn').addEventListener('click', () => openQrModal());
+      $('qrCloseBtn').addEventListener('click', () => closeQrModal());
+      $('qrModal').addEventListener('click', (e) => { if (e.target === $('qrModal')) closeQrModal(); });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('qrModal').hidden) closeQrModal(); });
+      $('qrIpChips').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-qr-url]');
+        if (b) { state.selectedLanUrl = b.dataset.qrUrl; renderQrModal(); }
+      });
+      $('qrCopyBtn').addEventListener('click', () => {
+        if (!state.selectedLanUrl) return;
+        navigator.clipboard.writeText(state.selectedLanUrl).then(() => toast('Copied LAN URL')).catch(() => {});
+      });
       $('sideNav').addEventListener('click', (e) => {
         const b = e.target.closest('[data-tab]');
         if (b) setTab(b.dataset.tab, true);

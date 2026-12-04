@@ -16,8 +16,10 @@ object Adbcom {
         var enableAdb: Boolean = true
         var adbReversePort: Int = 19527
         var enableLan: Boolean = false
+        var lanAutoSwitch: LanAutoSwitch = LanAutoSwitch.HOT_STANDBY
         var lanServerUrl: String? = null
         var enableLanDiscovery: Boolean = true
+        var rememberLastLanUrl: Boolean = true
         var lanDiscoveryPort: Int = 19528
         var appName: String? = null
         var maxReconnectDelayMs: Long = 5_000L

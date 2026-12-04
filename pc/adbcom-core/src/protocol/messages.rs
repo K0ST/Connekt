@@ -91,6 +91,10 @@ pub struct HelloAckHeader {
     pub hub_version: String,
     pub accepted_peer_id: String,
     pub heartbeat_interval_ms: u64,
+    /// Optional ordered candidate LAN WebSocket URLs (`ws://<ip>:<port>/ws`) advertised by PC Hub
+    /// so USB-connected clients can automatically prepare Wi-Fi failover without manual IP entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_urls: Vec<String>,
 }
 
 /// Public snapshot describing an online peer (an Android App instance).

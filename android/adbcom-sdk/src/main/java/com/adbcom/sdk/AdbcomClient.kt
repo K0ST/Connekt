@@ -1,7 +1,9 @@
 package com.adbcom.sdk
 
 import android.content.Context
+import android.net.wifi.WifiManager
 import com.adbcom.sdk.internal.IdentityStore
+import com.adbcom.sdk.internal.LanEndpointStore
 import com.adbcom.sdk.internal.SessionManager
 import com.adbcom.sdk.protocol.ConnectionState
 import com.adbcom.sdk.protocol.IncomingMessage
@@ -43,7 +45,12 @@ class AdbcomClient private constructor(
         readTimeoutMsProvider = { config.readTimeoutMs },
         replaceFn = { session.replaceTransport(it) },
         removeFn = { session.removeTransport(it) },
+        rememberLanUrlFn = { session.rememberLanUrl(it) },
+        cachedLanUrlsFn = { session.cachedLanUrls() },
+        clearLanCacheFn = { session.clearLanCache() },
     )
+
+    internal fun rememberLanUrlInternal(url: String) = session.rememberLanUrl(url)
 
     internal val defaultRequestTimeoutMs: Long
         get() = config.defaultRequestTimeoutMs
@@ -166,7 +173,36 @@ class AdbcomClient private constructor(
             config: AdbcomConfig = AdbcomConfig(),
             extraTransports: List<TransportClient> = emptyList(),
         ): AdbcomClient {
-            val identity = IdentityStore.load(context, config.appName)
+            val appCtx = context.applicationContext
+            val identity = IdentityStore.load(appCtx, config.appName)
+            val lanStore = LanEndpointStore(appCtx, persist = config.rememberLastLanUrl)
+            val multicastLockProvider: () -> WifiManager.MulticastLock? = {
+                runCatching {
+                    val wifi = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    wifi?.createMulticastLock("adbcom-lan-discovery")
+                }.getOrNull()
+            }
+            val autoLanFactory: () -> TransportClient = {
+                LanWsTransportClient(
+                    serverUrl = config.lanServerUrl,
+                    enableUdpDiscovery = config.enableLanDiscovery,
+                    discoveryPort = config.lanDiscoveryPort,
+                    readTimeoutMs = config.readTimeoutMs,
+                    candidateUrlsProvider = { lanStore.load() },
+                    onConnectedUrl = { url -> lanStore.promote(url) },
+                    multicastLockProvider = multicastLockProvider,
+                )
+            }
+
+            val shouldStartLanImmediately = config.lanServerUrl != null || (
+                config.enableLan && (
+                    config.lanAutoSwitch == LanAutoSwitch.HOT_STANDBY ||
+                        !config.enableAdb ||
+                        config.lanAutoSwitch == LanAutoSwitch.ON_USB_DISCONNECT ||
+                        config.enableLanDiscovery
+                    )
+                )
+
             val transports = buildList {
                 if (config.enableAdb) {
                     add(
@@ -176,19 +212,21 @@ class AdbcomClient private constructor(
                         ),
                     )
                 }
-                if (config.enableLan || config.lanServerUrl != null) {
-                    add(
-                        LanWsTransportClient(
-                            serverUrl = config.lanServerUrl,
-                            enableUdpDiscovery = config.enableLanDiscovery,
-                            discoveryPort = config.lanDiscoveryPort,
-                            readTimeoutMs = config.readTimeoutMs,
-                        ),
-                    )
+                if (shouldStartLanImmediately) {
+                    add(autoLanFactory())
                 }
                 addAll(extraTransports)
             }
-            return AdbcomClient(SessionManager(identity, config, transports), config)
+            return AdbcomClient(
+                SessionManager(
+                    identity = identity,
+                    config = config,
+                    initialTransports = transports,
+                    lanEndpointStore = lanStore,
+                    autoLanTransportFactory = if (config.enableLan) autoLanFactory else null,
+                ),
+                config,
+            )
         }
 
         @JvmStatic

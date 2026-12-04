@@ -26,8 +26,10 @@ object Adbcom {
         var enableAdb: Boolean = true
         var adbReversePort: Int = 19527
         var enableLan: Boolean = false
+        var lanAutoSwitch: LanAutoSwitch = LanAutoSwitch.HOT_STANDBY
         var lanServerUrl: String? = null
         var enableLanDiscovery: Boolean = true
+        var rememberLastLanUrl: Boolean = true
         var lanDiscoveryPort: Int = 19528
         var appName: String? = null
         var maxReconnectDelayMs: Long = 5_000L
@@ -40,8 +42,10 @@ object Adbcom {
             enableAdb = enableAdb,
             adbReversePort = adbReversePort,
             enableLan = enableLan,
+            lanAutoSwitch = lanAutoSwitch,
             lanServerUrl = lanServerUrl,
             enableLanDiscovery = enableLanDiscovery,
+            rememberLastLanUrl = rememberLastLanUrl,
             lanDiscoveryPort = lanDiscoveryPort,
             appName = appName,
             maxReconnectDelayMs = maxReconnectDelayMs,
@@ -94,6 +98,9 @@ object Adbcom {
         readTimeoutMsProvider = { 35_000 },
         replaceFn = { AdbcomClient.getInstance()?.transports?.register(it) },
         removeFn = { AdbcomClient.getInstance()?.transports?.remove(it) },
+        rememberLanUrlFn = { AdbcomClient.getInstance()?.rememberLanUrlInternal(it) },
+        cachedLanUrlsFn = { AdbcomClient.getInstance()?.transports?.cachedLanUrls().orEmpty() },
+        clearLanCacheFn = { AdbcomClient.getInstance()?.transports?.clearLanCache() },
     )
 
     /** Returns a modular, channel-scoped handle for sending and handling traffic on [name]. */

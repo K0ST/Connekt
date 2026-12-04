@@ -58,6 +58,7 @@ dependencies {
     releaseImplementation(project(":adbcom-sdk-no-op"))
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.google.zxing:core:3.5.3")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)

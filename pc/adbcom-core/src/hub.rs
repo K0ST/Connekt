@@ -11,7 +11,8 @@ use crate::stream::{
     DEFAULT_STREAM_CHUNK_SIZE,
 };
 use crate::transport::{
-    AdbConfig, AdbTransport, InboundConnection, LanWsConfig, LanWsTransport, Transport,
+    local_lan_ws_urls, AdbConfig, AdbTransport, InboundConnection, LanWsConfig, LanWsTransport,
+    Transport,
 };
 use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
@@ -223,6 +224,7 @@ pub(crate) struct HubInner {
     config: HubConfig,
     started_at: Instant,
     transport_names: Vec<String>,
+    lan_ws_endpoint: RwLock<Option<(u16, String)>>,
     registry: RwLock<PeerRegistry>,
     events_tx: broadcast::Sender<HubEvent>,
     message_handlers: RwLock<HashMap<String, Vec<MessageHandler>>>,
@@ -602,6 +604,7 @@ impl HubInner {
 pub struct AdbcomHubBuilder {
     config: HubConfig,
     transports: Vec<Box<dyn Transport>>,
+    lan_ws_endpoint: Option<(u16, String)>,
 }
 
 impl Default for AdbcomHubBuilder {
@@ -615,6 +618,7 @@ impl AdbcomHubBuilder {
         Self {
             config: HubConfig::default(),
             transports: Vec::new(),
+            lan_ws_endpoint: None,
         }
     }
 
@@ -635,7 +639,12 @@ impl AdbcomHubBuilder {
     }
 
     /// Convenience helper to enable the standalone [`LanWsTransport`].
-    pub fn with_lan_ws(self, config: LanWsConfig) -> Self {
+    pub fn with_lan_ws(mut self, config: LanWsConfig) -> Self {
+        if let Ok(addr) = config.listen_addr.parse::<std::net::SocketAddr>() {
+            if addr.port() != 0 {
+                self.lan_ws_endpoint = Some((addr.port(), config.ws_path.clone()));
+            }
+        }
         self.with_transport(LanWsTransport::new(config))
     }
 
@@ -650,6 +659,7 @@ impl AdbcomHubBuilder {
             config: self.config,
             started_at: Instant::now(),
             transport_names,
+            lan_ws_endpoint: RwLock::new(self.lan_ws_endpoint),
             registry: RwLock::new(PeerRegistry::new()),
             events_tx,
             message_handlers: RwLock::new(HashMap::new()),
@@ -754,6 +764,22 @@ impl AdbcomHub {
     /// Returns the names of transports registered on this hub.
     pub fn transport_names(&self) -> &[String] {
         &self.inner.transport_names
+    }
+
+    /// Configures the LAN WebSocket port and path advertised in `HELLO_ACK.lan_urls`
+    /// so USB-connected clients automatically learn this PC's Wi-Fi endpoints for failover.
+    pub async fn set_lan_ws_endpoint(&self, port: u16, path: impl Into<String>) {
+        *self.inner.lan_ws_endpoint.write().await = Some((port, path.into()));
+    }
+
+    /// Returns freshly detected candidate LAN WebSocket URLs (`ws://<ip>:<port><path>`),
+    /// or empty if LAN WebSocket is not configured.
+    pub async fn lan_ws_urls(&self) -> Vec<String> {
+        let ep = self.inner.lan_ws_endpoint.read().await.clone();
+        match ep {
+            Some((port, path)) => local_lan_ws_urls(port, &path),
+            None => Vec::new(),
+        }
     }
 
     /// Returns `true` if [`AdbcomHub::shutdown`] has been triggered.
@@ -1507,11 +1533,16 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     let link_id = inner.alloc_link_id();
 
     // Send HELLO_ACK before entering the concurrent session loop.
+    let lan_urls = match inner.lan_ws_endpoint.read().await.clone() {
+        Some((port, path)) => local_lan_ws_urls(port, &path),
+        None => Vec::new(),
+    };
     let ack = HelloAckHeader {
         hub_id: PEER_PC.to_string(),
         hub_version: HUB_VERSION.to_string(),
         accepted_peer_id: peer_id.clone(),
         heartbeat_interval_ms: inner.config.heartbeat_interval.as_millis() as u64,
+        lan_urls,
     };
     let ack_frame = match Frame::with_json_header(FrameType::HelloAck, &ack, Bytes::new()) {
         Ok(f) => f,

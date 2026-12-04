@@ -1,5 +1,6 @@
 use crate::error::{AdbcomError, Result};
 use crate::protocol::{Frame, TransportKind, DEFAULT_MAX_PAYLOAD_LEN};
+use crate::transport::net::{local_lan_broadcast_addrs, local_lan_ws_urls};
 use crate::transport::{ConnectionMeta, FrameReader, FrameWriter, InboundConnection, Transport};
 use async_trait::async_trait;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -21,23 +22,43 @@ pub const DEFAULT_LAN_DISCOVERY_PORT: u16 = 19528;
 /// Default LAN WebSocket endpoint path.
 pub const DEFAULT_LAN_WS_PATH: &str = "/ws";
 
-/// JSON beacon broadcast over UDP for zero-config LAN discovery.
+/// JSON beacon broadcast over UDP (and unicast-replied to active probes) for zero-config LAN discovery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveryBeacon {
     pub magic: String,
     pub version: u8,
     pub ws_port: u16,
     pub hub_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_urls: Vec<String>,
 }
 
 impl DiscoveryBeacon {
     pub fn new(ws_port: u16, hub_name: impl Into<String>) -> Self {
+        Self::with_urls(ws_port, hub_name, local_lan_ws_urls(ws_port, DEFAULT_LAN_WS_PATH))
+    }
+
+    pub fn with_urls(ws_port: u16, hub_name: impl Into<String>, lan_urls: Vec<String>) -> Self {
         Self {
             magic: "adbcom".to_string(),
             version: 1,
             ws_port,
             hub_name: hub_name.into(),
+            lan_urls,
         }
+    }
+}
+
+/// JSON probe sent by mobile clients over UDP to trigger an immediate unicast [`DiscoveryBeacon`] reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryProbe {
+    pub magic: String,
+    pub kind: String,
+}
+
+impl DiscoveryProbe {
+    pub fn is_valid(&self) -> bool {
+        self.magic == "adbcom" && self.kind == "discover"
     }
 }
 
@@ -79,7 +100,11 @@ pub fn default_hub_name() -> String {
         .unwrap_or_else(|| "adbcom-hub".to_string())
 }
 
-/// Spawns a background UDP broadcast loop announcing this PC Hub on the local subnet.
+/// Spawns a background bidirectional UDP discovery responder & broadcaster on the local network:
+/// 1. Periodically broadcasts a fresh [`DiscoveryBeacon`] to every real LAN interface's directed
+///    subnet broadcast address (e.g. `192.168.50.255:<port>`) as well as `255.255.255.255:<port>`.
+/// 2. Listens on `0.0.0.0:<discovery_port>` for active [`DiscoveryProbe`] packets from newly
+///    launched mobile clients and immediately replies via unicast for sub-50ms discovery.
 pub fn spawn_udp_discovery_broadcaster(
     ws_port: u16,
     hub_name: String,
@@ -88,11 +113,22 @@ pub fn spawn_udp_discovery_broadcaster(
     shutdown: CancellationToken,
 ) {
     tokio::spawn(async move {
-        let socket = match UdpSocket::bind("0.0.0.0:0").await {
-            Ok(s) => s,
+        let bind_addr: SocketAddr = ([0, 0, 0, 0], discovery_port).into();
+        let (socket, listening_probes) = match UdpSocket::bind(bind_addr).await {
+            Ok(s) => (s, true),
             Err(err) => {
-                warn!(error = %err, "failed to bind UDP socket for LAN discovery");
-                return;
+                debug!(
+                    port = discovery_port,
+                    error = %err,
+                    "UDP discovery port busy; falling back to broadcast-only ephemeral socket"
+                );
+                match UdpSocket::bind("0.0.0.0:0").await {
+                    Ok(s) => (s, false),
+                    Err(err2) => {
+                        warn!(error = %err2, "failed to bind UDP socket for LAN discovery");
+                        return;
+                    }
+                }
             }
         };
         if let Err(err) = socket.set_broadcast(true) {
@@ -100,24 +136,55 @@ pub fn spawn_udp_discovery_broadcaster(
             return;
         }
 
-        let beacon = DiscoveryBeacon::new(ws_port, hub_name);
-        let Ok(payload) = serde_json::to_vec(&beacon) else {
-            return;
-        };
-        let target: SocketAddr = ([255, 255, 255, 255], discovery_port).into();
+        let initial_urls = local_lan_ws_urls(ws_port, DEFAULT_LAN_WS_PATH);
+        let initial_brds = local_lan_broadcast_addrs();
         info!(
-            target = %target,
+            discovery_port,
             ws_port,
+            listening_probes,
+            lan_urls = ?initial_urls,
+            broadcast_targets = ?initial_brds,
             "LAN UDP discovery broadcaster started"
         );
 
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut recv_buf = [0u8; 1024];
+
         loop {
-            if let Err(err) = socket.send_to(&payload, target).await {
-                debug!(error = %err, "UDP discovery broadcast send failed");
-            }
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                _ = tokio::time::sleep(interval) => {}
+                _ = ticker.tick() => {
+                    let beacon = DiscoveryBeacon::new(ws_port, hub_name.clone());
+                    let Ok(payload) = serde_json::to_vec(&beacon) else {
+                        continue;
+                    };
+                    // Send to each physical LAN subnet broadcast first (avoids VPN/TUN routing blackholes).
+                    for brd_ip in local_lan_broadcast_addrs() {
+                        let target: SocketAddr = (brd_ip, discovery_port).into();
+                        if let Err(err) = socket.send_to(&payload, target).await {
+                            debug!(target = %target, error = %err, "directed UDP discovery send failed");
+                        }
+                    }
+                    // Also send global limited broadcast as compatibility fallback.
+                    let global_target: SocketAddr = ([255, 255, 255, 255], discovery_port).into();
+                    if let Err(err) = socket.send_to(&payload, global_target).await {
+                        debug!(target = %global_target, error = %err, "global UDP discovery send failed");
+                    }
+                }
+                recv_res = socket.recv_from(&mut recv_buf), if listening_probes => {
+                    if let Ok((len, src_addr)) = recv_res {
+                        if let Ok(probe) = serde_json::from_slice::<DiscoveryProbe>(&recv_buf[..len]) {
+                            if probe.is_valid() {
+                                let beacon = DiscoveryBeacon::new(ws_port, hub_name.clone());
+                                if let Ok(payload) = serde_json::to_vec(&beacon) {
+                                    let _ = socket.send_to(&payload, src_addr).await;
+                                    debug!(peer = %src_addr, "replied unicast to LAN discovery probe");
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     });
@@ -373,12 +440,58 @@ mod tests {
 
     #[test]
     fn discovery_beacon_serializes_as_expected() {
-        let beacon = DiscoveryBeacon::new(9527, "DevMac");
+        let beacon = DiscoveryBeacon::with_urls(
+            9527,
+            "DevMac",
+            vec!["ws://192.168.50.187:9527/ws".to_string()],
+        );
         let json = serde_json::to_string(&beacon).unwrap();
         let parsed: DiscoveryBeacon = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.magic, "adbcom");
         assert_eq!(parsed.version, 1);
         assert_eq!(parsed.ws_port, 9527);
         assert_eq!(parsed.hub_name, "DevMac");
+        assert_eq!(parsed.lan_urls, vec!["ws://192.168.50.187:9527/ws"]);
+    }
+
+    #[tokio::test]
+    async fn udp_discovery_responds_to_active_probe_with_unicast_beacon() {
+        // Pick an ephemeral UDP port to avoid colliding with a live daemon.
+        let probe_port = {
+            let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            s.local_addr().unwrap().port()
+        };
+        let shutdown = CancellationToken::new();
+        spawn_udp_discovery_broadcaster(
+            9527,
+            "TestMac".to_string(),
+            probe_port,
+            Duration::from_secs(60),
+            shutdown.clone(),
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let req = serde_json::to_vec(&DiscoveryProbe {
+            magic: "adbcom".into(),
+            kind: "discover".into(),
+        })
+        .unwrap();
+        client
+            .send_to(&req, SocketAddr::from(([127, 0, 0, 1], probe_port)))
+            .await
+            .unwrap();
+
+        let mut buf = [0u8; 1024];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let beacon: DiscoveryBeacon = serde_json::from_slice(&buf[..n]).unwrap();
+        assert_eq!(beacon.magic, "adbcom");
+        assert_eq!(beacon.ws_port, 9527);
+        assert_eq!(beacon.hub_name, "TestMac");
+
+        shutdown.cancel();
     }
 }
