@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -262,7 +263,8 @@ fun EmberArenaScreen(
         }
     }
 
-    // 60fps local interpolation + FX decay loop
+    // 60fps local interpolation + FX decay loop (uses rememberUpdatedState so latest 30Hz snapshot is always read!)
+    val latestSnapshot by rememberUpdatedState(snapshot)
     LaunchedEffect(Unit) {
         var lastNs = 0L
         while (true) {
@@ -272,10 +274,10 @@ fun EmberArenaScreen(
                 fpsSmooth = fpsSmooth * 0.9f + (1f / dt) * 0.1f
 
                 val liveIds = HashSet<String>()
-                for (p in snapshot.players) {
+                for (p in latestSnapshot.players) {
                     liveIds.add(p.peerId)
                     val sm = smoothed.getOrPut(p.peerId) { SmoothedPuck(p.x, p.y) }
-                    val alpha = (1f - kotlin.math.exp(-22f * dt)).coerceIn(0.15f, 1f)
+                    val alpha = (1f - kotlin.math.exp(-26f * dt)).coerceIn(0.2f, 1f)
                     sm.x += (p.x - sm.x) * alpha
                     sm.y += (p.y - sm.y) * alpha
                     sm.trail.addLast(sm.x to sm.y)
