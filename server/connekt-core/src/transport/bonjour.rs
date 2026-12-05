@@ -185,12 +185,12 @@ mod tests {
         let cfg = BonjourConfig::new(
             9527,
             "My MacBook",
-            vec!["ws://192.168.50.187:9527/ws".to_string()],
+            vec!["ws://192.168.1.10:9527/ws".to_string()],
         );
         assert_eq!(cfg.reg_type(), "_connekt._tcp");
         let txt = cfg.txt_records();
         assert!(txt.contains(&"ws_port=9527".to_string()));
         assert!(txt.contains(&"ws_path=/ws".to_string()));
-        assert!(txt.contains(&"lan_urls=ws://192.168.50.187:9527/ws".to_string()));
+        assert!(txt.contains(&"lan_urls=ws://192.168.1.10:9527/ws".to_string()));
     }
 }

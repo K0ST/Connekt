@@ -19,7 +19,7 @@ class LanAutoSwitchTest {
               "accepted_peer_id": "dev1/com.example",
               "heartbeat_interval_ms": 10000,
               "lan_urls": [
-                "ws://192.168.50.187:9527/ws",
+                "ws://192.168.1.10:9527/ws",
                 "http://invalid.example",
                 "wss://relay.example/ws"
               ]
@@ -28,7 +28,7 @@ class LanAutoSwitchTest {
 
         val ack = HelloAckHeader.fromJsonString(json)
         assertEquals(
-            listOf("ws://192.168.50.187:9527/ws", "wss://relay.example/ws"),
+            listOf("ws://192.168.1.10:9527/ws", "wss://relay.example/ws"),
             ack.lanUrls,
         )
     }
@@ -41,14 +41,14 @@ class LanAutoSwitchTest {
               "version": 1,
               "ws_port": 9527,
               "hub_name": "DevMac",
-              "lan_urls": ["ws://192.168.50.187:9527/ws", "ws://10.0.0.5:9527/ws"]
+              "lan_urls": ["ws://192.168.1.10:9527/ws", "ws://10.0.0.5:9527/ws"]
             }
         """.trimIndent()
 
-        val hub = DiscoveredHub.parseBeacon(payload, "192.168.50.187")
+        val hub = DiscoveredHub.parseBeacon(payload, "192.168.1.10")
         assertNotNull(hub)
         assertEquals(
-            listOf("ws://192.168.50.187:9527/ws", "ws://10.0.0.5:9527/ws"),
+            listOf("ws://192.168.1.10:9527/ws", "ws://10.0.0.5:9527/ws"),
             hub!!.candidateWsUrls("/ws"),
         )
     }

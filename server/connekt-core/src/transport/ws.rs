@@ -102,7 +102,7 @@ pub fn default_hub_name() -> String {
 
 /// Spawns a background bidirectional UDP discovery responder & broadcaster on the local network:
 /// 1. Periodically broadcasts a fresh [`DiscoveryBeacon`] to every real LAN interface's directed
-///    subnet broadcast address (e.g. `192.168.50.255:<port>`) as well as `255.255.255.255:<port>`.
+///    subnet broadcast address (e.g. `192.168.1.255:<port>`) as well as `255.255.255.255:<port>`.
 /// 2. Listens on `0.0.0.0:<discovery_port>` for active [`DiscoveryProbe`] packets from newly
 ///    launched mobile clients and immediately replies via unicast for sub-50ms discovery.
 pub fn spawn_udp_discovery_broadcaster(
@@ -443,7 +443,7 @@ mod tests {
         let beacon = DiscoveryBeacon::with_urls(
             9527,
             "DevMac",
-            vec!["ws://192.168.50.187:9527/ws".to_string()],
+            vec!["ws://192.168.1.10:9527/ws".to_string()],
         );
         let json = serde_json::to_string(&beacon).unwrap();
         let parsed: DiscoveryBeacon = serde_json::from_str(&json).unwrap();
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(parsed.version, 1);
         assert_eq!(parsed.ws_port, 9527);
         assert_eq!(parsed.hub_name, "DevMac");
-        assert_eq!(parsed.lan_urls, vec!["ws://192.168.50.187:9527/ws"]);
+        assert_eq!(parsed.lan_urls, vec!["ws://192.168.1.10:9527/ws"]);
     }
 
     #[tokio::test]

@@ -102,7 +102,7 @@ pub fn local_lan_ws_urls(ws_port: u16, ws_path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Returns directed subnet broadcast addresses (e.g. `192.168.50.255`) for all real LAN interfaces.
+/// Returns directed subnet broadcast addresses (e.g. `192.168.1.255`) for all real LAN interfaces.
 pub fn local_lan_broadcast_addrs() -> Vec<Ipv4Addr> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
