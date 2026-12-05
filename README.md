@@ -50,6 +50,14 @@ Connekt breaks down communication barriers across PC, Android, iOS, and Web — 
 - **Zero-root, multi-app safe** — Works on unrooted devices without interfering with `adb logcat` or Android Studio; multiple apps connect side-by-side.
 - **Production `no-op` builds** — Pure SDKs with zero demo code; `connekt-sdk-no-op` (Android) and `ConnektNoOp` (iOS) compile out cleanly without `#if DEBUG` guards.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/failover-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/failover-light.svg" />
+    <img alt="Connekt USB to LAN Wi-Fi Hot-Standby Failover Animation" src="docs/assets/failover-light.svg" width="100%" />
+  </picture>
+</p>
+
 ---
 
 ## Primitives
@@ -74,8 +82,8 @@ Every interaction is scoped to a named channel (`channel("...")`) over a compact
   </picture>
 </p>
 
-- **Link priority**: `USB 100` (`adb` / `usbmux`) > `LAN 50` (`ws`) > `Relay 10` — concurrent links deduplicate per peer.
-- **Opt-in LAN privacy**: USB is enabled by default while LAN stays off (`enableLan = false`) until opted in, avoiding unsolicited iOS Local Network prompts.
+- **Multi-app per device**: Multiple apps on the same phone (or multiple browser tabs) connect independently through one shared USB/LAN link without interfering with each other.
+- **Link priority & privacy**: `USB` takes priority over `LAN` with automatic deduplication; LAN stays opt-in (`enableLan = false`) by default to avoid unsolicited iOS Local Network prompts.
 
 ---
 
