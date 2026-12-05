@@ -4,6 +4,7 @@ import json
 import pathlib
 import struct
 import threading
+import time
 import unittest
 
 from connekt import ConnektError, Payload, Target, spawn_daemon
@@ -206,6 +207,41 @@ class PythonClientIntegrationTest(unittest.TestCase):
             up_sub.cancel()
 
             dev_ws.close()
+
+    def test_inbound_stream_cancel_and_reject_never_block_when_queue_full(self) -> None:
+        from connekt.client import InboundStream
+
+        terminated = []
+
+        class _StubClient:
+            def _terminate_inbound_stream(self, stream_id: int, code: str, reason: str) -> None:
+                terminated.append((stream_id, code, reason))
+
+        stream = InboundStream(_StubClient(), stream_id=2, src="dev/app", channel="files", meta={}, max_buffered_chunks=4)
+        # Fill the inbound receive buffer completely.
+        for i in range(4):
+            stream._push_chunk(f"chunk-{i}".encode())
+
+        # Spawn a 5th push that blocks waiting for buffer space.
+        push_done = threading.Event()
+
+        def _blocked_push() -> None:
+            stream._push_chunk(b"chunk-4")
+            push_done.set()
+
+        t = threading.Thread(target=_blocked_push, daemon=True)
+        t.start()
+        time.sleep(0.05)
+        self.assertFalse(push_done.is_set(), "5th chunk should block while queue is full")
+
+        # Calling cancel() MUST NOT deadlock on the full queue and MUST wake the blocked pusher!
+        t0 = time.monotonic()
+        stream.cancel("stop now")
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.5, "cancel() must complete immediately even when queue is full")
+        self.assertTrue(push_done.wait(timeout=1.0), "cancel() must unblock waiting _push_chunk")
+        self.assertEqual(terminated, [(2, "STREAM_CANCELLED", "stop now")])
+        self.assertEqual(list(stream), [])
 
 
 if __name__ == "__main__":

@@ -29,6 +29,61 @@ pub(crate) enum StreamItem {
     Closed(Option<(ErrorCode, String)>),
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum StreamRelayItem {
+    Chunk(Bytes),
+    Closed(Option<(ErrorCode, String)>),
+}
+
+/// Out-of-band terminal error state for a PC [`InboundStream`].
+///
+/// Allows the Hub to abort a stalled PC receiver even when its bounded `mpsc::Sender<StreamItem>`
+/// is completely full, guaranteeing the consumer always observes an explicit error rather than
+/// silently missing chunks or seeing a false EOF.
+#[derive(Debug)]
+pub(crate) struct InboundAbortState {
+    aborted: AtomicBool,
+    error: StdMutex<Option<(ErrorCode, String)>>,
+    notify: Notify,
+}
+
+impl InboundAbortState {
+    pub(crate) fn new() -> Self {
+        Self {
+            aborted: AtomicBool::new(false),
+            error: StdMutex::new(None),
+            notify: Notify::new(),
+        }
+    }
+
+    pub(crate) fn abort(&self, code: ErrorCode, message: String) {
+        if let Ok(mut guard) = self.error.lock() {
+            if guard.is_none() {
+                *guard = Some((code, message));
+            }
+        }
+        self.aborted.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) fn error(&self) -> Option<(ErrorCode, String)> {
+        if !self.aborted.load(Ordering::Acquire) {
+            return None;
+        }
+        self.error.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) async fn wait_aborted(&self) -> (ErrorCode, String) {
+        loop {
+            let notified = self.notify.notified();
+            if let Some(err) = self.error() {
+                return err;
+            }
+            notified.await;
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct OutboundCloseState {
     terminated: AtomicBool,
@@ -95,6 +150,7 @@ pub(crate) enum UpstreamOwner {
     },
     Peer {
         peer_id: String,
+        link_id: u64,
     },
 }
 
@@ -103,23 +159,40 @@ pub(crate) enum DownstreamTarget {
     LocalPc {
         local_stream_id: u32,
         tx: mpsc::Sender<StreamItem>,
+        abort_state: Arc<InboundAbortState>,
+        relay_tx: Option<mpsc::Sender<StreamRelayItem>>,
     },
     Peer {
         peer_id: String,
+        link_id: u64,
         downstream_stream_id: u32,
         tx: LinkTx,
+        relay_tx: Option<mpsc::Sender<StreamRelayItem>>,
     },
 }
 
 impl DownstreamTarget {
     pub(crate) fn dst_key(&self) -> (String, u32) {
         match self {
-            Self::LocalPc { local_stream_id, .. } => (PEER_PC.to_string(), *local_stream_id),
+            Self::LocalPc {
+                local_stream_id, ..
+            } => (PEER_PC.to_string(), *local_stream_id),
             Self::Peer {
                 peer_id,
                 downstream_stream_id,
                 ..
             } => (peer_id.clone(), *downstream_stream_id),
+        }
+    }
+
+    pub(crate) fn matches_peer_link(&self, peer_id: &str, link_id: u64) -> bool {
+        match self {
+            Self::LocalPc { .. } => false,
+            Self::Peer {
+                peer_id: p,
+                link_id: l,
+                ..
+            } => p == peer_id && *l == link_id,
         }
     }
 }
@@ -186,6 +259,71 @@ impl StreamTable {
         } else {
             None
         }
+    }
+
+    /// Removes all streams whose upstream or downstream leg was bound to `(peer_id, link_id)`.
+    ///
+    /// Returns:
+    /// - `upstream_removed`: entire routes originated by `peer_id` on `link_id`
+    /// - `pruned_downstreams`: `(channel, downstream_stream_id)` legs on `(peer_id, link_id)` that
+    ///   were removed so the hub can notify the peer over any surviving failover link
+    /// - `downstream_exhausted`: routes that lost their final downstream target
+    pub(crate) fn remove_streams_for_link(
+        &mut self,
+        peer_id: &str,
+        link_id: u64,
+    ) -> (
+        Vec<StreamRoute>,
+        Vec<(String, u32)>,
+        Vec<(String, u32, StreamRoute)>,
+    ) {
+        let sender_keys: Vec<(String, u32)> = self
+            .routes
+            .iter()
+            .filter_map(|((src, sid), route)| match &route.upstream {
+                UpstreamOwner::Peer {
+                    peer_id: p,
+                    link_id: l,
+                } if p == peer_id && *l == link_id => Some((src.clone(), *sid)),
+                _ => None,
+            })
+            .collect();
+        let mut upstream_removed = Vec::with_capacity(sender_keys.len());
+        for (src, sid) in sender_keys {
+            if let Some(route) = self.remove_upstream(&src, sid) {
+                upstream_removed.push(route);
+            }
+        }
+
+        let mut pruned_downstreams: Vec<(String, u32)> = Vec::new();
+        let receiver_keys: Vec<(String, u32)> = self
+            .downstream_index
+            .iter()
+            .filter_map(|((dst, dsid), upstream_key)| {
+                if dst != peer_id {
+                    return None;
+                }
+                let route = self.routes.get(upstream_key)?;
+                let matches = route
+                    .targets
+                    .iter()
+                    .any(|t| t.dst_key() == (dst.clone(), *dsid) && t.matches_peer_link(peer_id, link_id));
+                if matches {
+                    pruned_downstreams.push((route.channel.clone(), *dsid));
+                    Some((dst.clone(), *dsid))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let mut downstream_exhausted = Vec::new();
+        for (dst, dsid) in receiver_keys {
+            if let Some(item) = self.remove_downstream(&dst, dsid) {
+                downstream_exhausted.push(item);
+            }
+        }
+        (upstream_removed, pruned_downstreams, downstream_exhausted)
     }
 }
 
@@ -310,8 +448,9 @@ impl OutboundStream {
         Ok(())
     }
 
-    /// Non-blocking write mirroring `post()`: drops and returns `Ok(false)` if any target link
-    /// queue is currently full, or returns `Err(...)` if the stream was closed/rejected.
+    /// Non-blocking write mirroring `post()`: atomically reserves capacity across all active
+    /// targets for the entire write before queuing any chunk. Returns `Ok(false)` without sending
+    /// partial data if any target link queue lacks capacity, or `Err(...)` if the stream closed.
     pub async fn try_write(&self, data: impl Into<Bytes>) -> Result<bool> {
         if self.close_state.is_terminated() {
             return Err(self.close_state.current_error());
@@ -321,27 +460,23 @@ impl OutboundStream {
             return Ok(true);
         }
 
+        let chunk_count = bytes.len().div_ceil(self.chunk_size);
+        let mut chunks = Vec::with_capacity(chunk_count);
         let mut offset = 0usize;
         while offset < bytes.len() {
-            if self.close_state.is_terminated() {
-                return Err(self.close_state.current_error());
-            }
             let end = (offset + self.chunk_size).min(bytes.len());
-            let slice = bytes.slice(offset..end);
+            chunks.push(bytes.slice(offset..end));
             offset = end;
-
-            let queued = self
-                .inner
-                .write_pc_stream_chunk(self.stream_id, slice, true)
-                .await?;
-            if !queued {
-                if self.close_state.is_terminated() {
-                    return Err(self.close_state.current_error());
-                }
-                return Ok(false);
-            }
         }
-        Ok(true)
+
+        let queued = self
+            .inner
+            .try_write_pc_stream_chunks(self.stream_id, chunks)
+            .await?;
+        if !queued && self.close_state.is_terminated() {
+            return Err(self.close_state.current_error());
+        }
+        Ok(queued)
     }
 
     /// Cleanly closes the stream, sending EOF (`STREAM_CLOSE`) to all receivers.
@@ -402,6 +537,7 @@ pub struct InboundStream {
     channel: String,
     meta: StreamMeta,
     rx: mpsc::Receiver<StreamItem>,
+    abort_state: Arc<InboundAbortState>,
     finished: bool,
 }
 
@@ -413,6 +549,7 @@ impl InboundStream {
         channel: String,
         meta: StreamMeta,
         rx: mpsc::Receiver<StreamItem>,
+        abort_state: Arc<InboundAbortState>,
     ) -> Self {
         Self {
             inner,
@@ -421,6 +558,7 @@ impl InboundStream {
             channel,
             meta,
             rx,
+            abort_state,
             finished: false,
         }
     }
@@ -444,24 +582,43 @@ impl InboundStream {
     /// Receives the next zero-copy `Bytes` chunk.
     ///
     /// Returns `None` on clean EOF, `Some(Ok(chunk))` on data, or `Some(Err(...))` if the sender
-    /// aborted or disconnected mid-stream.
+    /// aborted/disconnected mid-stream or this consumer timed out.
     pub async fn recv(&mut self) -> Option<Result<Bytes>> {
         if self.finished {
             return None;
         }
-        match self.rx.recv().await {
-            Some(StreamItem::Chunk(bytes)) => Some(Ok(bytes)),
-            Some(StreamItem::Closed(None)) => {
+        if let Some((code, message)) = self.abort_state.error() {
+            self.finished = true;
+            self.rx.close();
+            return Some(Err(ConnektError::Remote { code, message }));
+        }
+        tokio::select! {
+            biased;
+            (code, message) = self.abort_state.wait_aborted() => {
                 self.finished = true;
-                None
-            }
-            Some(StreamItem::Closed(Some((code, message)))) => {
-                self.finished = true;
+                self.rx.close();
                 Some(Err(ConnektError::Remote { code, message }))
             }
-            None => {
-                self.finished = true;
-                None
+            item = self.rx.recv() => {
+                match item {
+                    Some(StreamItem::Chunk(bytes)) => Some(Ok(bytes)),
+                    Some(StreamItem::Closed(None)) => {
+                        self.finished = true;
+                        None
+                    }
+                    Some(StreamItem::Closed(Some((code, message)))) => {
+                        self.finished = true;
+                        Some(Err(ConnektError::Remote { code, message }))
+                    }
+                    None => {
+                        self.finished = true;
+                        if let Some((code, message)) = self.abort_state.error() {
+                            Some(Err(ConnektError::Remote { code, message }))
+                        } else {
+                            None
+                        }
+                    }
+                }
             }
         }
     }
@@ -577,13 +734,17 @@ mod tests {
                 targets: vec![
                     DownstreamTarget::Peer {
                         peer_id: "peerA".to_string(),
-                        downstream_stream_id: 101,
+                        link_id: 1,
+                        downstream_stream_id: 102,
                         tx: tx_a,
+                        relay_tx: None,
                     },
                     DownstreamTarget::Peer {
                         peer_id: "peerB".to_string(),
-                        downstream_stream_id: 102,
+                        link_id: 2,
+                        downstream_stream_id: 104,
                         tx: tx_b,
+                        relay_tx: None,
                     },
                 ],
             },
@@ -592,12 +753,12 @@ mod tests {
         assert_eq!(table.downstream_index.len(), 2);
 
         // Removing peerA must leave the route alive for peerB.
-        assert!(table.remove_downstream("peerA", 101).is_none());
+        assert!(table.remove_downstream("peerA", 102).is_none());
         assert_eq!(table.active_count(), 1);
         assert_eq!(table.downstream_index.len(), 1);
 
         // Removing peerB exhausts the route and notifies upstream.
-        let exhausted = table.remove_downstream("peerB", 102);
+        let exhausted = table.remove_downstream("peerB", 104);
         assert!(exhausted.is_some());
         assert_eq!(table.active_count(), 0);
         assert_eq!(table.downstream_index.len(), 0);

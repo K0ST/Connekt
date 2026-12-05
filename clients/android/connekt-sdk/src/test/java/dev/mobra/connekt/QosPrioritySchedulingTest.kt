@@ -339,4 +339,84 @@ class QosPrioritySchedulingTest {
             session.stop()
         }
     }
+
+    @Test
+    fun requestTimeoutCoversSlowOutboundQueueAndSkipsStaleFrame() = runBlocking {
+        // Stall outbound writes at 250ms/frame and fill highQueue ahead of the request.
+        val (session, conn) = startConnectedSession(writeDelayMs = 250L)
+        try {
+            repeat(4) { i ->
+                assertTrue(session.post("devB/app", "pad", "p-$i".toByteArray()))
+            }
+
+            val t0 = System.currentTimeMillis()
+            var timedOut = false
+            try {
+                session.request("devB/app", "slow_cmd", "once".toByteArray(), timeoutMs = 120L)
+            } catch (e: ConnektException) {
+                if (e.code == ErrorCode.TIMEOUT) timedOut = true else throw e
+            }
+            val elapsed = System.currentTimeMillis() - t0
+            assertTrue("request must time out while queued", timedOut)
+            assertTrue("timeout should cover queueing without waiting for all writes (${elapsed}ms)", elapsed < 600L)
+
+            // Drain all outbound frames written by the writer and assert the stale REQ was NEVER sent.
+            val drainedTypes = mutableListOf<FrameType>()
+            val deadline = System.currentTimeMillis() + 1_600L
+            while (drainedTypes.size < 4 && System.currentTimeMillis() < deadline) {
+                val f = conn.outbound.poll(100, TimeUnit.MILLISECONDS)
+                if (f != null) drainedTypes.add(f.type)
+            }
+            // Wait briefly for any stray REQ frame.
+            val stray = conn.outbound.poll(350, TimeUnit.MILLISECONDS)
+            assertEquals(null, stray)
+            assertTrue("timed-out REQ must never be transmitted after timeout", FrameType.REQ !in drainedTypes)
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun bidirectionalStreamsUseDisjointParityAndCloseDoesNotKillOppositeDirection() = runBlocking {
+        val (session, conn) = startConnectedSession(writeDelayMs = 0L)
+        try {
+            val inboundDone = kotlinx.coroutines.CompletableDeferred<ByteArray>()
+            session.onStream("down") { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                stream.chunks.collect { chunk -> out.write(chunk.bytes) }
+                inboundDone.complete(out.toByteArray())
+            }
+
+            // 1. Client opens outbound stream -> MUST allocate ODD streamId.
+            val outbound = session.openStream("devB/app", "up")
+            assertEquals("client outbound streamId must be ODD", 1, outbound.streamId and 1)
+            val openOut = conn.takeToHub()
+            assertEquals(FrameType.STREAM_OPEN, openOut.type)
+            assertEquals(outbound.streamId, openOut.streamId)
+
+            // 2. Hub opens inbound stream with EVEN streamId = 2 (and also check clean EOF safety).
+            val inboundSid = 2
+            val inHdr = RouteHeader(src = "pc", dst = "devA/app", ch = "down")
+            conn.pushFromHub(Frame.withJsonHeader(FrameType.STREAM_OPEN, inHdr.toJsonString(), streamId = inboundSid))
+            conn.pushFromHub(Frame.streamChunk(inboundSid, "hello-down".toByteArray()))
+            conn.pushFromHub(Frame(type = FrameType.STREAM_CLOSE, streamId = inboundSid))
+
+            val received = withTimeout(3_000L) { inboundDone.await() }
+            assertEquals("hello-down", String(received))
+
+            // Outbound stream must remain 100% open and writable after inbound EOF!
+            assertTrue(!outbound.isClosed)
+            outbound.write("still-alive".toByteArray())
+            outbound.close()
+
+            val chunkFrame = conn.takeToHub()
+            assertEquals(FrameType.STREAM_CHUNK, chunkFrame.type)
+            assertEquals("still-alive", String(chunkFrame.payload))
+            val closeFrame = conn.takeToHub()
+            assertEquals(FrameType.STREAM_CLOSE, closeFrame.type)
+            assertEquals(outbound.streamId, closeFrame.streamId)
+        } finally {
+            session.stop()
+        }
+    }
 }

@@ -4,15 +4,15 @@ use crate::protocol::{
     TransportKind, FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
 };
 use crate::registry::{
-    link_channel, now_ms, LinkTx, PeerRegistry, RegisterOutcome, UnregisterOutcome,
-    DEFAULT_BULK_QUEUE_CAPACITY, DEFAULT_HIGH_PRIORITY_BURST_LIMIT,
+    link_channel_with_byte_limit, now_ms, LinkTx, PeerRegistry, RegisterOutcome, UnregisterOutcome,
+    DEFAULT_BULK_QUEUE_CAPACITY, DEFAULT_BULK_QUEUE_MAX_BYTES, DEFAULT_HIGH_PRIORITY_BURST_LIMIT,
     DEFAULT_PRIORITY_PAYLOAD_THRESHOLD,
 };
 use crate::stream::{
-    build_chunk_frame, build_close_frame, DownstreamTarget, InboundStream, OutboundCloseState,
-    OutboundStream, StreamHandler, StreamItem, StreamMeta, StreamRoute, StreamTable,
-    UpstreamOwner, DEFAULT_MAX_ACTIVE_STREAMS, DEFAULT_STREAM_BUFFER_CHUNKS,
-    DEFAULT_STREAM_CHUNK_SIZE,
+    build_chunk_frame, build_close_frame, DownstreamTarget, InboundAbortState, InboundStream,
+    OutboundCloseState, OutboundStream, StreamHandler, StreamItem, StreamMeta, StreamRelayItem,
+    StreamRoute, StreamTable, UpstreamOwner, DEFAULT_MAX_ACTIVE_STREAMS,
+    DEFAULT_STREAM_BUFFER_CHUNKS, DEFAULT_STREAM_CHUNK_SIZE,
 };
 use crate::transport::{
     local_lan_ws_urls, AdbConfig, AdbTransport, InboundConnection, LanWsConfig, LanWsTransport,
@@ -40,12 +40,16 @@ pub struct HubConfig {
     pub heartbeat_interval: Duration,
     /// Idle timeout after which a silent connection is closed.
     pub idle_timeout: Duration,
+    /// Timeout for a single outbound frame write before treating the physical link as stalled.
+    pub write_timeout: Duration,
     /// Timeout for forwarded `Peer -> Peer` requests before cleaning up pending entries.
     pub forward_request_timeout: Duration,
     /// Capacity of per-link high-priority outbound frame queue (control, RPC, small DATA).
     pub outbound_queue_capacity: usize,
     /// Capacity of per-link bulk outbound frame queue (`STREAM_*` and large DATA/RPC payloads).
     pub bulk_queue_capacity: usize,
+    /// Maximum total queued bytes in per-link bulk outbound queue (default 4 MiB).
+    pub bulk_queue_max_bytes: usize,
     /// Maximum payload bytes for `DATA`/`REQ`/`RESP` to use the high-priority lane (default 16 KiB).
     pub priority_payload_threshold: usize,
     /// Max consecutive high-priority frames sent before yielding 1 slot to waiting bulk traffic.
@@ -68,9 +72,11 @@ impl Default for HubConfig {
             handshake_timeout: Duration::from_secs(5),
             heartbeat_interval: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(30),
+            write_timeout: Duration::from_secs(10),
             forward_request_timeout: Duration::from_secs(30),
             outbound_queue_capacity: 256,
             bulk_queue_capacity: DEFAULT_BULK_QUEUE_CAPACITY,
+            bulk_queue_max_bytes: DEFAULT_BULK_QUEUE_MAX_BYTES,
             priority_payload_threshold: DEFAULT_PRIORITY_PAYLOAD_THRESHOLD,
             high_priority_burst_limit: DEFAULT_HIGH_PRIORITY_BURST_LIMIT,
             slow_consumer_timeout: Duration::from_secs(10),
@@ -267,9 +273,15 @@ impl HubInner {
         }
     }
 
+    /// Allocates an EVEN non-zero `stream_id` (`2, 4, 6, ...`) for Hub-originated streams.
+    ///
+    /// Peers and Control clients allocate ODD stream IDs (`1, 3, 5, ...`), making bidirectional
+    /// stream IDs on any single link mathematically disjoint so `STREAM_CLOSE` can never hit the
+    /// opposite direction.
     pub(crate) fn alloc_stream_id(&self) -> u32 {
         loop {
-            let id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+            let seq = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+            let id = seq.wrapping_mul(2);
             if id != 0 {
                 return id;
             }
@@ -355,32 +367,27 @@ impl HubInner {
         Ok(transport)
     }
 
-    async fn send_frame_to_peer_bounded(
-        &self,
-        peer_id: &str,
-        frame: Frame,
-    ) -> Result<TransportKind> {
+    /// Fast-path non-blocking forward to `peer_id`. If the target queue is temporarily full,
+    /// offloads the bounded wait to a background task so the caller's read loop never stalls.
+    async fn forward_frame_nonblocking(self: &Arc<Self>, peer_id: &str, frame: Frame) {
         let target = {
             let reg = self.registry.read().await;
             reg.active_sender_with_transport(peer_id)
         };
-        let Some((transport, tx)) = target else {
-            return Err(ConnektError::PeerOffline(peer_id.to_string()));
+        let Some((_, tx)) = target else {
+            return;
         };
-        match tx.try_send(frame) {
-            Ok(()) => Ok(transport),
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                Err(ConnektError::PeerOffline(peer_id.to_string()))
-            }
-            Err(mpsc::error::TrySendError::Full(returned)) => {
-                match tokio::time::timeout(self.config.slow_consumer_timeout, tx.send(returned))
+        if let Err(mpsc::error::TrySendError::Full(returned)) = tx.try_send(frame) {
+            let timeout = self.config.slow_consumer_timeout;
+            let dst = peer_id.to_string();
+            tokio::spawn(async move {
+                if tokio::time::timeout(timeout, tx.send(returned))
                     .await
+                    .is_err()
                 {
-                    Ok(Ok(())) => Ok(transport),
-                    Ok(Err(_)) => Err(ConnektError::PeerOffline(peer_id.to_string())),
-                    Err(_) => Err(ConnektError::Timeout(self.config.slow_consumer_timeout)),
+                    warn!(peer_id = %dst, "dropped forwarded frame after slow_consumer_timeout");
                 }
-            }
+            });
         }
     }
 
@@ -392,10 +399,11 @@ impl HubInner {
         let Some((transport, tx)) = target else {
             return Err(ConnektError::PeerOffline(peer_id.to_string()));
         };
-        tx.send_high(frame)
-            .await
-            .map_err(|_| ConnektError::PeerOffline(peer_id.to_string()))?;
-        Ok(transport)
+        match tokio::time::timeout(self.config.slow_consumer_timeout, tx.send_high(frame)).await {
+            Ok(Ok(())) => Ok(transport),
+            Ok(Err(_)) => Err(ConnektError::PeerOffline(peer_id.to_string())),
+            Err(_) => Err(ConnektError::Timeout(self.config.slow_consumer_timeout)),
+        }
     }
 
     async fn send_error_resp(
@@ -469,6 +477,41 @@ impl HubInner {
         }
     }
 
+    async fn prune_stalled_local_pc(
+        &self,
+        local_stream_id: u32,
+        abort_state: &Arc<InboundAbortState>,
+        code: ErrorCode,
+        reason: String,
+    ) {
+        abort_state.abort(code.clone(), reason.clone());
+        let exhausted = {
+            let mut table = self.stream_table.write().await;
+            table.remove_downstream(PEER_PC, local_stream_id)
+        };
+        if let Some((src_id, upstream_stream_id, route)) = exhausted {
+            self.notify_upstream_close(&src_id, upstream_stream_id, route, code, reason)
+                .await;
+        }
+    }
+
+    async fn prune_dead_downstream(&self, peer_id: &str, downstream_stream_id: u32) {
+        let exhausted = {
+            let mut table = self.stream_table.write().await;
+            table.remove_downstream(peer_id, downstream_stream_id)
+        };
+        if let Some((src_id, upstream_stream_id, route)) = exhausted {
+            self.notify_upstream_close(
+                &src_id,
+                upstream_stream_id,
+                route,
+                ErrorCode::PeerOffline,
+                format!("downstream peer '{peer_id}' link closed mid-stream"),
+            )
+            .await;
+        }
+    }
+
     async fn prune_stalled_downstream(&self, peer_id: &str, downstream_stream_id: u32, tx: &LinkTx) {
         let (channel, exhausted) = {
             let mut table = self.stream_table.write().await;
@@ -502,12 +545,103 @@ impl HubInner {
         }
     }
 
+    /// Atomically reserves bulk queue slots and byte budget across ALL live targets of a PC
+    /// outbound stream before committing any chunk, preventing partial multicast / multi-chunk
+    /// duplicates when callers retry after `Ok(false)`.
+    pub(crate) async fn try_write_pc_stream_chunks(
+        &self,
+        pc_stream_id: u32,
+        chunks: Vec<Bytes>,
+    ) -> Result<bool> {
+        let peer_targets: Vec<(String, u32, LinkTx)> = {
+            let table = self.stream_table.read().await;
+            let Some(route) = table.routes.get(&(PEER_PC.to_string(), pc_stream_id)) else {
+                return Ok(false);
+            };
+            route
+                .targets
+                .iter()
+                .filter_map(|t| match t {
+                    DownstreamTarget::Peer {
+                        peer_id,
+                        downstream_stream_id,
+                        tx,
+                        ..
+                    } => Some((peer_id.clone(), *downstream_stream_id, tx.clone())),
+                    DownstreamTarget::LocalPc { .. } => None,
+                })
+                .collect()
+        };
+
+        if peer_targets.is_empty() {
+            return Ok(false);
+        }
+
+        let chunk_sizes: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
+        let mut dead_targets: Vec<(String, u32)> = Vec::new();
+        let mut live_targets: Vec<(u32, LinkTx)> = Vec::with_capacity(peer_targets.len());
+
+        // Phase 1: check & reserve atomically across all live targets.
+        let mut reservations = Vec::with_capacity(peer_targets.len());
+        let mut any_full = false;
+        for (peer_id, downstream_id, tx) in &peer_targets {
+            match tx.try_reserve_bulk_batch(&chunk_sizes) {
+                Ok(res) => {
+                    reservations.push(res);
+                    live_targets.push((*downstream_id, tx.clone()));
+                }
+                Err(mpsc::error::TrySendError::Full(())) => {
+                    any_full = true;
+                    break;
+                }
+                Err(mpsc::error::TrySendError::Closed(())) => {
+                    dead_targets.push((peer_id.clone(), *downstream_id));
+                }
+            }
+        }
+
+        if any_full {
+            // Drop all reservations without sending anything to any target.
+            drop(reservations);
+            for (peer_id, downstream_id) in dead_targets {
+                self.prune_dead_downstream(&peer_id, downstream_id).await;
+            }
+            return Ok(false);
+        }
+
+        if reservations.is_empty() {
+            for (peer_id, downstream_id) in dead_targets {
+                self.prune_dead_downstream(&peer_id, downstream_id).await;
+            }
+            return Ok(false);
+        }
+
+        // Phase 2: commit atomically to every reserved target (cannot fail).
+        for (res, (downstream_id, _)) in reservations.into_iter().zip(live_targets.into_iter()) {
+            let frames: Vec<Frame> = chunks
+                .iter()
+                .map(|c| build_chunk_frame(downstream_id, c.clone()))
+                .collect();
+            res.commit(frames);
+        }
+
+        for (peer_id, downstream_id) in dead_targets {
+            self.prune_dead_downstream(&peer_id, downstream_id).await;
+        }
+        Ok(true)
+    }
+
     pub(crate) async fn write_pc_stream_chunk(
         &self,
         pc_stream_id: u32,
         payload: Bytes,
         non_blocking: bool,
     ) -> Result<bool> {
+        if non_blocking {
+            return self
+                .try_write_pc_stream_chunks(pc_stream_id, vec![payload])
+                .await;
+        }
         // Clone lightweight LinkTx handles under a brief read lock; never hold lock across await.
         let peer_targets: Vec<(String, u32, LinkTx)> = {
             let table = self.stream_table.read().await;
@@ -522,6 +656,7 @@ impl HubInner {
                         peer_id,
                         downstream_stream_id,
                         tx,
+                        ..
                     } => Some((peer_id.clone(), *downstream_stream_id, tx.clone())),
                     DownstreamTarget::LocalPc { .. } => None,
                 })
@@ -535,34 +670,51 @@ impl HubInner {
         // Pass 1: non-blocking fast delivery so ready receivers never wait behind slow peers.
         let mut sent_any = false;
         let mut deferred: Vec<(String, u32, LinkTx, Frame)> = Vec::new();
+        let mut dead: Vec<(String, u32)> = Vec::new();
         for (peer_id, downstream_id, tx) in peer_targets {
             let frame = build_chunk_frame(downstream_id, payload.clone());
             match tx.try_send_bulk(frame) {
                 Ok(()) => sent_any = true,
                 Err(mpsc::error::TrySendError::Full(returned)) => {
-                    if non_blocking {
-                        return Ok(false);
-                    }
                     deferred.push((peer_id, downstream_id, tx, returned));
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    dead.push((peer_id, downstream_id));
+                }
             }
         }
 
-        // Pass 2: bounded backpressure for slower peers; prune only peers that truly stall.
-        for (peer_id, downstream_id, tx, frame) in deferred {
-            match tokio::time::timeout(self.config.slow_consumer_timeout, tx.send_bulk(frame)).await
-            {
-                Ok(Ok(())) => sent_any = true,
-                Ok(Err(_)) => {}
-                Err(_) => {
-                    warn!(
-                        peer_id = %peer_id,
-                        stream_id = downstream_id,
-                        "pruning stalled downstream peer on PC stream"
-                    );
-                    self.prune_stalled_downstream(&peer_id, downstream_id, &tx)
-                        .await;
+        for (peer_id, downstream_id) in dead {
+            self.prune_dead_downstream(&peer_id, downstream_id).await;
+        }
+
+        // Pass 2: wait for all slower peers IN PARALLEL with a shared slow_consumer_timeout bound.
+        if !deferred.is_empty() {
+            let timeout = self.config.slow_consumer_timeout;
+            let mut set = tokio::task::JoinSet::new();
+            for (peer_id, downstream_id, tx, frame) in deferred {
+                set.spawn(async move {
+                    let res = tokio::time::timeout(timeout, tx.send_bulk(frame)).await;
+                    (peer_id, downstream_id, tx, res)
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                if let Ok((peer_id, downstream_id, tx, res)) = joined {
+                    match res {
+                        Ok(Ok(())) => sent_any = true,
+                        Ok(Err(_)) => {
+                            self.prune_dead_downstream(&peer_id, downstream_id).await;
+                        }
+                        Err(_) => {
+                            warn!(
+                                peer_id = %peer_id,
+                                stream_id = downstream_id,
+                                "pruning stalled downstream peer on PC stream"
+                            );
+                            self.prune_stalled_downstream(&peer_id, downstream_id, &tx)
+                                .await;
+                        }
+                    }
                 }
             }
         }
@@ -606,25 +758,68 @@ impl HubInner {
         targets: Vec<DownstreamTarget>,
         error: Option<(ErrorCode, String)>,
     ) {
+        let timeout = self.config.slow_consumer_timeout;
+        let mut set = tokio::task::JoinSet::new();
         for target in targets {
-            match target {
-                DownstreamTarget::LocalPc { tx, .. } => {
-                    let _ = tx.send(StreamItem::Closed(error.clone())).await;
+            let channel = channel.to_string();
+            let error = error.clone();
+            set.spawn(async move {
+                match target {
+                    DownstreamTarget::LocalPc {
+                        tx,
+                        abort_state,
+                        relay_tx,
+                        ..
+                    } => {
+                        if let Some(rtx) = relay_tx {
+                            if tokio::time::timeout(
+                                timeout,
+                                rtx.send(StreamRelayItem::Closed(error.clone())),
+                            )
+                            .await
+                            .is_err()
+                            {
+                                let (code, msg) = error.unwrap_or((
+                                    ErrorCode::Timeout,
+                                    "PC stream receiver timed out waiting for EOF".to_string(),
+                                ));
+                                abort_state.abort(code, msg);
+                            }
+                        } else if let Some((code, msg)) = error.clone() {
+                            if tx.try_send(StreamItem::Closed(Some((code.clone(), msg.clone())))).is_err() {
+                                abort_state.abort(code, msg);
+                            }
+                        } else if tokio::time::timeout(timeout, tx.send(StreamItem::Closed(None)))
+                            .await
+                            .is_err()
+                        {
+                            abort_state.abort(
+                                ErrorCode::Timeout,
+                                "PC stream receiver timed out waiting for EOF".to_string(),
+                            );
+                        }
+                    }
+                    DownstreamTarget::Peer {
+                        downstream_stream_id,
+                        tx,
+                        relay_tx,
+                        ..
+                    } => {
+                        if let Some(rtx) = relay_tx {
+                            let _ = tokio::time::timeout(
+                                timeout,
+                                rtx.send(StreamRelayItem::Closed(error)),
+                            )
+                            .await;
+                        } else {
+                            let frame = build_close_frame(downstream_stream_id, &channel, error);
+                            let _ = tokio::time::timeout(timeout, tx.send_bulk(frame)).await;
+                        }
+                    }
                 }
-                DownstreamTarget::Peer {
-                    downstream_stream_id,
-                    tx,
-                    ..
-                } => {
-                    let frame = build_close_frame(downstream_stream_id, channel, error.clone());
-                    let _ = tokio::time::timeout(
-                        self.config.slow_consumer_timeout,
-                        tx.send_bulk(frame),
-                    )
-                    .await;
-                }
-            }
+            });
         }
+        while set.join_next().await.is_some() {}
     }
 
     async fn notify_upstream_close(
@@ -639,7 +834,7 @@ impl HubInner {
             UpstreamOwner::LocalPc { close_state } => {
                 close_state.terminate_remote(code, reason);
             }
-            UpstreamOwner::Peer { peer_id } => {
+            UpstreamOwner::Peer { peer_id, .. } => {
                 let frame = build_close_frame(
                     upstream_stream_id,
                     &route.channel,
@@ -654,6 +849,48 @@ impl HubInner {
             channel = %route.channel,
             "notified upstream of stream termination"
         );
+    }
+
+    /// Cleans up all streams whose upstream or downstream leg was bound to a closed physical link
+    /// `(peer_id, link_id)` (e.g. USB disconnected while Wi-Fi remained active).
+    async fn fail_streams_for_link(&self, peer_id: &str, link_id: u64) {
+        let (upstream_removed, pruned_downstreams, downstream_exhausted) = {
+            let mut table = self.stream_table.write().await;
+            table.remove_streams_for_link(peer_id, link_id)
+        };
+
+        let link_err = (
+            ErrorCode::PeerOffline,
+            format!("transport link for peer '{peer_id}' disconnected mid-stream"),
+        );
+        for route in upstream_removed {
+            self.deliver_stream_close_to_targets(
+                &route.channel,
+                route.targets,
+                Some(link_err.clone()),
+            )
+            .await;
+        }
+        // Explicitly notify the peer over any surviving failover transport so its InboundStream
+        // receives an error immediately instead of waiting forever on the dead link.
+        for (channel, downstream_stream_id) in pruned_downstreams {
+            let frame = build_close_frame(
+                downstream_stream_id,
+                &channel,
+                Some(link_err.clone()),
+            );
+            let _ = self.send_high_frame_to_peer(peer_id, frame).await;
+        }
+        for (src_id, upstream_stream_id, route) in downstream_exhausted {
+            self.notify_upstream_close(
+                &src_id,
+                upstream_stream_id,
+                route,
+                ErrorCode::PeerOffline,
+                format!("target peer '{peer_id}' transport link disconnected"),
+            )
+            .await;
+        }
     }
 
     /// Cleans up all streams originated by or targeting a peer that just went offline.
@@ -1027,99 +1264,62 @@ impl ConnektHub {
             )));
         }
 
-        // Resolve target peer senders under a single registry read lock.
-        let resolved: Vec<(String, TransportKind, LinkTx)> = {
+        // Resolve target peer links under a single registry read lock.
+        let resolved: Vec<(String, u64, TransportKind, LinkTx)> = {
             let reg = self.inner.registry.read().await;
             match &targets {
-                Targets::One(PEER_BROADCAST) => reg
-                    .all_active_senders(None)
-                    .into_iter()
-                    .filter_map(|(id, tx)| {
-                        reg.active_sender_with_transport(&id)
-                            .map(|(t, _)| (id, t, tx))
-                    })
-                    .collect(),
+                Targets::One(PEER_BROADCAST) => reg.all_active_links(None),
                 Targets::One(single) => {
                     if *single == PEER_PC || single.is_empty() {
                         return Err(ConnektError::InvalidArgument(format!(
                             "invalid stream destination: '{single}'"
                         )));
                     }
-                    match reg.active_sender_with_transport(single) {
-                        Some((t, tx)) => vec![((*single).to_string(), t, tx)],
+                    match reg.active_link_with_transport(single) {
+                        Some((lid, t, tx)) => vec![((*single).to_string(), lid, t, tx)],
                         None => return Err(ConnektError::PeerOffline((*single).to_string())),
                     }
                 }
                 Targets::OneOwned(single) => {
                     if single == PEER_BROADCAST {
-                        reg.all_active_senders(None)
-                            .into_iter()
-                            .filter_map(|(id, tx)| {
-                                reg.active_sender_with_transport(&id)
-                                    .map(|(t, _)| (id, t, tx))
-                            })
-                            .collect()
+                        reg.all_active_links(None)
                     } else if single == PEER_PC || single.is_empty() {
                         return Err(ConnektError::InvalidArgument(format!(
                             "invalid stream destination: '{single}'"
                         )));
                     } else {
-                        match reg.active_sender_with_transport(single) {
-                            Some((t, tx)) => vec![(single.clone(), t, tx)],
+                        match reg.active_link_with_transport(single) {
+                            Some((lid, t, tx)) => vec![(single.clone(), lid, t, tx)],
                             None => return Err(ConnektError::PeerOffline(single.clone())),
                         }
                     }
                 }
                 Targets::ManyRef(slice) => {
                     if slice.contains(&PEER_BROADCAST) {
-                        reg.all_active_senders(None)
-                            .into_iter()
-                            .filter_map(|(id, tx)| {
-                                reg.active_sender_with_transport(&id)
-                                    .map(|(t, _)| (id, t, tx))
-                            })
-                            .collect()
+                        reg.all_active_links(None)
                     } else {
-                        reg.senders_for_peers(slice.iter().copied(), None)
+                        reg.links_for_peers(slice.iter().copied(), None)
                     }
                 }
                 Targets::ManyBorrowed(vec) => {
                     if vec.contains(&PEER_BROADCAST) {
-                        reg.all_active_senders(None)
-                            .into_iter()
-                            .filter_map(|(id, tx)| {
-                                reg.active_sender_with_transport(&id)
-                                    .map(|(t, _)| (id, t, tx))
-                            })
-                            .collect()
+                        reg.all_active_links(None)
                     } else {
-                        reg.senders_for_peers(vec.iter().copied(), None)
+                        reg.links_for_peers(vec.iter().copied(), None)
                     }
                 }
                 Targets::ManyStrings(slice) => {
                     if slice.iter().any(|s| s == PEER_BROADCAST) {
-                        reg.all_active_senders(None)
-                            .into_iter()
-                            .filter_map(|(id, tx)| {
-                                reg.active_sender_with_transport(&id)
-                                    .map(|(t, _)| (id, t, tx))
-                            })
-                            .collect()
+                        reg.all_active_links(None)
                     } else {
-                        reg.senders_for_peers(slice.iter().map(String::as_str), None)
+                        reg.links_for_peers(slice.iter().map(String::as_str), None)
                     }
                 }
                 Targets::ManyOwned(vec) => {
                     if vec.iter().any(|s| s == PEER_BROADCAST) {
-                        reg.all_active_senders(None)
-                            .into_iter()
-                            .filter_map(|(id, tx)| {
-                                reg.active_sender_with_transport(&id)
-                                    .map(|(t, _)| (id, t, tx))
-                            })
-                            .collect()
+                        reg.all_active_links(None)
                     } else {
-                        reg.senders_for_peers(vec.iter().map(String::as_str), None)
+                        reg.links_for_peers(vec.iter().map(String::as_str), None)
                     }
                 }
             }
@@ -1134,14 +1334,14 @@ impl ConnektHub {
         let pc_stream_id = self.inner.alloc_stream_id();
         let close_state = Arc::new(OutboundCloseState::new());
         let mut downstream_targets = Vec::with_capacity(resolved.len());
-        let mut opened_peer_ids = Vec::with_capacity(resolved.len());
-        let single_transport = if resolved.iter().all(|(_, t, _)| *t == resolved[0].1) {
-            Some(resolved[0].1.clone())
+        let mut pending_opens: Vec<(String, u32, LinkTx, Frame)> = Vec::with_capacity(resolved.len());
+        let single_transport = if resolved.iter().all(|(_, _, t, _)| *t == resolved[0].2) {
+            Some(resolved[0].2.clone())
         } else {
             None
         };
 
-        for (peer_id, _, tx) in resolved {
+        for (peer_id, link_id, _, tx) in resolved {
             let downstream_stream_id = self.inner.alloc_stream_id();
             let header = RouteHeader {
                 src: PEER_PC.to_string(),
@@ -1154,22 +1354,18 @@ impl ConnektHub {
             };
             let open_frame = Frame::with_json_header(FrameType::StreamOpen, &header, Bytes::new())?
                 .with_stream_id(downstream_stream_id);
-            if tx.send_bulk(open_frame).await.is_ok() {
-                opened_peer_ids.push(peer_id.clone());
-                downstream_targets.push(DownstreamTarget::Peer {
-                    peer_id,
-                    downstream_stream_id,
-                    tx,
-                });
-            }
+            downstream_targets.push(DownstreamTarget::Peer {
+                peer_id: peer_id.clone(),
+                link_id,
+                downstream_stream_id,
+                tx: tx.clone(),
+                relay_tx: None,
+            });
+            pending_opens.push((peer_id, downstream_stream_id, tx, open_frame));
         }
 
-        if downstream_targets.is_empty() {
-            return Err(ConnektError::PeerOffline(
-                "failed to open stream on target peers".to_string(),
-            ));
-        }
-
+        // Register route BEFORE emitting any STREAM_OPEN so an immediate receiver `reject()`
+        // always matches `stream_table` without racing.
         self.inner.stream_table.write().await.insert_route(
             PEER_PC.to_string(),
             pc_stream_id,
@@ -1181,6 +1377,32 @@ impl ConnektHub {
                 targets: downstream_targets,
             },
         );
+
+        let mut opened_peer_ids = Vec::with_capacity(pending_opens.len());
+        let open_timeout = self.inner.config.slow_consumer_timeout;
+        for (peer_id, downstream_stream_id, tx, open_frame) in pending_opens {
+            match tokio::time::timeout(open_timeout, tx.send_bulk(open_frame)).await {
+                Ok(Ok(())) => {
+                    opened_peer_ids.push(peer_id);
+                }
+                _ => {
+                    let mut table = self.inner.stream_table.write().await;
+                    let _ = table.remove_downstream(&peer_id, downstream_stream_id);
+                }
+            }
+        }
+
+        if opened_peer_ids.is_empty() {
+            let _ = self
+                .inner
+                .stream_table
+                .write()
+                .await
+                .remove_upstream(PEER_PC, pc_stream_id);
+            return Err(ConnektError::PeerOffline(
+                "failed to open stream on target peers".to_string(),
+            ));
+        }
 
         if opened_peer_ids.len() == 1 {
             self.inner.emit_traffic(
@@ -1679,15 +1901,17 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     }
 
     // Spawn dedicated dual-lane prioritized writer task for this link.
-    let (out_tx, mut out_rx) = link_channel(
+    let (out_tx, mut out_rx) = link_channel_with_byte_limit(
         inner.config.outbound_queue_capacity,
         inner.config.bulk_queue_capacity,
+        inner.config.bulk_queue_max_bytes,
         inner.config.priority_payload_threshold,
         inner.config.high_priority_burst_limit,
     );
     let link_cancel = inner.shutdown.child_token();
     let writer_cancel = link_cancel.clone();
     let transport_disconnect = conn.disconnect.clone();
+    let write_timeout = inner.config.write_timeout;
     let mut writer = conn.writer;
 
     let writer_task = tokio::spawn(async move {
@@ -1697,14 +1921,28 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
                 _ = transport_disconnect.cancelled() => break,
                 maybe_frame = out_rx.recv() => {
                     let Some(frame) = maybe_frame else { break; };
-                    if let Err(err) = writer.write_frame(&frame).await {
-                        debug!(error = %err, "frame write failed; closing link writer");
-                        break;
+                    let write_res = tokio::select! {
+                        _ = writer_cancel.cancelled() => break,
+                        _ = transport_disconnect.cancelled() => break,
+                        res = tokio::time::timeout(write_timeout, writer.write_frame(&frame)) => res,
+                    };
+                    match write_res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => {
+                            debug!(error = %err, "frame write failed; closing link writer");
+                            writer_cancel.cancel();
+                            break;
+                        }
+                        Err(_) => {
+                            warn!(?write_timeout, "frame write timed out; tearing down stalled link");
+                            writer_cancel.cancel();
+                            break;
+                        }
                     }
                 }
             }
         }
-        let _ = writer.close().await;
+        let _ = tokio::time::timeout(Duration::from_millis(500), writer.close()).await;
     });
 
     // Register link in PeerRegistry.
@@ -1772,13 +2010,12 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
             }
         };
 
-        handle_inbound_frame(&inner, &peer_id, &transport_kind, &out_tx, next_frame).await;
+        handle_inbound_frame(&inner, &peer_id, link_id, &transport_kind, &out_tx, next_frame).await;
     }
 
-    // 3. Cleanup link & update registry.
+    // 3. Cleanup link & update registry IMMEDIATELY without blocking on a wedged socket writer.
     link_cancel.cancel();
     drop(out_tx);
-    let _ = writer_task.await;
 
     let unregister_outcome = inner
         .registry
@@ -1786,14 +2023,28 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
         .await
         .unregister_link(&peer_id, &transport_kind, link_id);
 
+    // Give the writer task a brief window to close cleanly, then abort if still stuck in write().
+    let writer_abort = writer_task.abort_handle();
+    tokio::spawn(async move {
+        if tokio::time::timeout(Duration::from_millis(200), writer_task)
+            .await
+            .is_err()
+        {
+            writer_abort.abort();
+        }
+    });
+
     match unregister_outcome {
-        UnregisterOutcome::Noop => {}
+        UnregisterOutcome::Noop => {
+            inner.fail_streams_for_link(&peer_id, link_id).await;
+        }
         UnregisterOutcome::Updated(info) => {
             info!(
                 peer_id = %info.peer_id,
                 active = %info.active_transport.as_str(),
                 "peer link closed; failed over to remaining transport"
             );
+            inner.fail_streams_for_link(&peer_id, link_id).await;
             let _ = inner.events_tx.send(HubEvent::PeerUpdated(info));
             inner.broadcast_peer_list().await;
         }
@@ -1837,6 +2088,7 @@ async fn deliver_pc_message(
 async fn handle_inbound_frame(
     inner: &Arc<HubInner>,
     src_peer_id: &str,
+    link_id: u64,
     transport_kind: &TransportKind,
     link_tx: &LinkTx,
     frame: Frame,
@@ -1995,7 +2247,7 @@ async fn handle_inbound_frame(
                 }
             } else if route.dst != PEER_PC {
                 if let Ok(fwd) = Frame::with_json_header(FrameType::Data, &route, frame.payload) {
-                    let _ = inner.send_frame_to_peer_bounded(&route.dst, fwd).await;
+                    inner.forward_frame_nonblocking(&route.dst, fwd).await;
                 }
             }
         }
@@ -2129,25 +2381,11 @@ async fn handle_inbound_frame(
                 }
             } else {
                 // Forward Peer A -> Peer B using a unique hub-allocated req_id to prevent collisions.
-                let hub_req_id = inner.alloc_req_id();
-                let fwd_frame =
-                    match Frame::with_json_header(FrameType::Req, &route, frame.payload) {
-                        Ok(f) => f.with_req_id(hub_req_id),
-                        Err(_) => return,
-                    };
-
-                inner.forward_pending.lock().await.insert(
-                    hub_req_id,
-                    ForwardPending {
-                        orig_src: src_peer_id.to_string(),
-                        dst_peer_id: route.dst.clone(),
-                        orig_req_id,
-                        channel: route.ch.clone(),
-                    },
-                );
-
-                if let Err(_) = inner.send_frame_to_peer(&route.dst, fwd_frame).await {
-                    inner.forward_pending.lock().await.remove(&hub_req_id);
+                let dst_tx = {
+                    let reg = inner.registry.read().await;
+                    reg.active_sender(&route.dst)
+                };
+                let Some(dst_tx) = dst_tx else {
                     inner
                         .send_error_resp(
                             src_peer_id,
@@ -2158,6 +2396,94 @@ async fn handle_inbound_frame(
                         )
                         .await;
                     return;
+                };
+
+                let hub_req_id = inner.alloc_req_id();
+                let fwd_frame =
+                    match Frame::with_json_header(FrameType::Req, &route, frame.payload) {
+                        Ok(f) => f.with_req_id(hub_req_id),
+                        Err(_) => return,
+                    };
+
+                {
+                    inner.forward_pending.lock().await.insert(
+                        hub_req_id,
+                        ForwardPending {
+                            orig_src: src_peer_id.to_string(),
+                            dst_peer_id: route.dst.clone(),
+                            orig_req_id,
+                            channel: route.ch.clone(),
+                        },
+                    );
+                }
+
+                // Fast path: non-blocking enqueue; if target is temporarily full, offload bounded
+                // send to a background task so the sender's read loop never stalls.
+                match dst_tx.try_send(fwd_frame) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        let _ = inner.forward_pending.lock().await.remove(&hub_req_id);
+                        inner
+                            .send_error_resp(
+                                src_peer_id,
+                                orig_req_id,
+                                &route.ch,
+                                ErrorCode::PeerOffline,
+                                format!("target peer '{}' is offline", route.dst),
+                            )
+                            .await;
+                        return;
+                    }
+                    Err(mpsc::error::TrySendError::Full(returned)) => {
+                        let send_inner = inner.clone();
+                        let src_owned = src_peer_id.to_string();
+                        let dst_owned = route.dst.clone();
+                        let ch_owned = route.ch.clone();
+                        let send_timeout = inner.config.slow_consumer_timeout;
+                        tokio::spawn(async move {
+                            match tokio::time::timeout(send_timeout, dst_tx.send(returned)).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(_)) => {
+                                    let removed = send_inner
+                                        .forward_pending
+                                        .lock()
+                                        .await
+                                        .remove(&hub_req_id);
+                                    if removed.is_some() {
+                                        send_inner
+                                            .send_error_resp(
+                                                &src_owned,
+                                                orig_req_id,
+                                                &ch_owned,
+                                                ErrorCode::PeerOffline,
+                                                format!("target peer '{dst_owned}' is offline"),
+                                            )
+                                            .await;
+                                    }
+                                }
+                                Err(_) => {
+                                    let removed = send_inner
+                                        .forward_pending
+                                        .lock()
+                                        .await
+                                        .remove(&hub_req_id);
+                                    if removed.is_some() {
+                                        send_inner
+                                            .send_error_resp(
+                                                &src_owned,
+                                                orig_req_id,
+                                                &ch_owned,
+                                                ErrorCode::Timeout,
+                                                format!(
+                                                    "target peer '{dst_owned}' outbound queue timed out"
+                                                ),
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
+                        });
+                    }
                 }
 
                 // Spawn bounded timeout cleanup for forwarded requests so abandoned entries never leak.
@@ -2165,9 +2491,12 @@ async fn handle_inbound_frame(
                 let timeout = inner.config.forward_request_timeout;
                 tokio::spawn(async move {
                     tokio::time::sleep(timeout).await;
-                    if let Some(pending) =
-                        cleanup_inner.forward_pending.lock().await.remove(&hub_req_id)
-                    {
+                    let pending = cleanup_inner
+                        .forward_pending
+                        .lock()
+                        .await
+                        .remove(&hub_req_id);
+                    if let Some(pending) = pending {
                         cleanup_inner
                             .send_error_resp(
                                 &pending.orig_src,
@@ -2192,7 +2521,9 @@ async fn handle_inbound_frame(
             };
 
             // 1. Check if this RESP belongs to a PC-initiated `hub.request(...)`.
-            if let Some(pending) = inner.pc_pending.lock().await.remove(&req_id) {
+            // Drop lock before completing the oneshot / emitting telemetry.
+            let pc_pending = inner.pc_pending.lock().await.remove(&req_id);
+            if let Some(pending) = pc_pending {
                 let ok = !frame.is_error();
                 inner.emit_traffic(
                     TrafficKind::Resp,
@@ -2216,7 +2547,9 @@ async fn handle_inbound_frame(
             }
 
             // 2. Otherwise check if this RESP belongs to a forwarded Peer -> Peer request.
-            if let Some(pending) = inner.forward_pending.lock().await.remove(&req_id) {
+            // Drop `forward_pending` lock BEFORE awaiting outbound forwarding!
+            let fwd_pending = inner.forward_pending.lock().await.remove(&req_id);
+            if let Some(pending) = fwd_pending {
                 let ok = !frame.is_error();
                 inner.emit_traffic(
                     TrafficKind::Resp,
@@ -2236,12 +2569,14 @@ async fn handle_inbound_frame(
                     let fwd_frame = fwd_frame
                         .with_req_id(pending.orig_req_id)
                         .with_flags(frame.flags);
-                    let _ = inner.send_frame_to_peer(&pending.orig_src, fwd_frame).await;
+                    inner
+                        .forward_frame_nonblocking(&pending.orig_src, fwd_frame)
+                        .await;
                 }
             }
         }
         FrameType::StreamOpen => {
-            handle_stream_open(inner, src_peer_id, transport_kind, link_tx, frame).await;
+            handle_stream_open(inner, src_peer_id, link_id, transport_kind, link_tx, frame).await;
         }
         FrameType::StreamChunk => {
             handle_stream_chunk(inner, src_peer_id, frame).await;
@@ -2255,9 +2590,135 @@ async fn handle_inbound_frame(
     }
 }
 
+fn spawn_local_pc_relay(
+    inner: Arc<HubInner>,
+    local_stream_id: u32,
+    pc_tx: mpsc::Sender<StreamItem>,
+    abort_state: Arc<InboundAbortState>,
+    mut relay_rx: mpsc::Receiver<StreamRelayItem>,
+) {
+    let timeout = inner.config.slow_consumer_timeout;
+    tokio::spawn(async move {
+        while let Some(item) = relay_rx.recv().await {
+            match item {
+                StreamRelayItem::Chunk(bytes) => {
+                    match tokio::time::timeout(timeout, pc_tx.send(StreamItem::Chunk(bytes))).await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => break,
+                        Err(_) => {
+                            warn!(
+                                stream_id = local_stream_id,
+                                "pruning stalled PC inbound stream receiver"
+                            );
+                            inner
+                                .prune_stalled_local_pc(
+                                    local_stream_id,
+                                    &abort_state,
+                                    ErrorCode::Timeout,
+                                    "PC stream receiver timed out; consumer too slow".to_string(),
+                                )
+                                .await;
+                            break;
+                        }
+                    }
+                }
+                StreamRelayItem::Closed(err) => {
+                    if let Some((code, msg)) = err {
+                        if pc_tx
+                            .try_send(StreamItem::Closed(Some((code.clone(), msg.clone()))))
+                            .is_err()
+                        {
+                            abort_state.abort(code, msg);
+                        }
+                    } else if tokio::time::timeout(timeout, pc_tx.send(StreamItem::Closed(None)))
+                        .await
+                        .is_err()
+                    {
+                        abort_state.abort(
+                            ErrorCode::Timeout,
+                            "PC stream receiver timed out waiting for EOF".to_string(),
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+    });
+}
+
+fn spawn_peer_relay(
+    inner: Arc<HubInner>,
+    peer_id: String,
+    downstream_stream_id: u32,
+    channel: String,
+    tx: LinkTx,
+    initial_open: Option<Frame>,
+    mut relay_rx: mpsc::Receiver<StreamRelayItem>,
+) {
+    let timeout = inner.config.slow_consumer_timeout;
+    tokio::spawn(async move {
+        if let Some(open_frame) = initial_open {
+            match tokio::time::timeout(timeout, tx.send_bulk(open_frame)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    inner
+                        .prune_dead_downstream(&peer_id, downstream_stream_id)
+                        .await;
+                    return;
+                }
+                Err(_) => {
+                    warn!(
+                        peer_id = %peer_id,
+                        stream_id = downstream_stream_id,
+                        "pruning stalled downstream peer on STREAM_OPEN"
+                    );
+                    inner
+                        .prune_stalled_downstream(&peer_id, downstream_stream_id, &tx)
+                        .await;
+                    return;
+                }
+            }
+        }
+        while let Some(item) = relay_rx.recv().await {
+            match item {
+                StreamRelayItem::Chunk(bytes) => {
+                    let frame = build_chunk_frame(downstream_stream_id, bytes);
+                    match tokio::time::timeout(timeout, tx.send_bulk(frame)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => {
+                            inner
+                                .prune_dead_downstream(&peer_id, downstream_stream_id)
+                                .await;
+                            break;
+                        }
+                        Err(_) => {
+                            warn!(
+                                peer_id = %peer_id,
+                                stream_id = downstream_stream_id,
+                                "pruning stalled downstream peer on relayed stream"
+                            );
+                            inner
+                                .prune_stalled_downstream(&peer_id, downstream_stream_id, &tx)
+                                .await;
+                            break;
+                        }
+                    }
+                }
+                StreamRelayItem::Closed(err) => {
+                    let frame = build_close_frame(downstream_stream_id, &channel, err);
+                    let _ = tokio::time::timeout(timeout, tx.send_bulk(frame)).await;
+                    break;
+                }
+            }
+        }
+    });
+}
+
 async fn handle_stream_open(
     inner: &Arc<HubInner>,
     src_peer_id: &str,
+    link_id: u64,
     transport_kind: &TransportKind,
     link_tx: &LinkTx,
     frame: Frame,
@@ -2328,12 +2789,20 @@ async fn handle_stream_open(
         deliver_to_pc = true;
     }
 
+    let relay_cap = inner.config.stream_buffer_chunks.clamp(4, 16);
     let mut downstream_targets: Vec<DownstreamTarget> = Vec::new();
     let mut telemetry_dsts: Vec<String> = Vec::new();
     let mut pc_no_handler = false;
 
     // 1. Local PC target (if requested).
-    let mut pending_pc_dispatch: Option<(StreamHandler, InboundStream)> = None;
+    let mut pending_pc_dispatch: Option<(
+        StreamHandler,
+        InboundStream,
+        u32,
+        mpsc::Sender<StreamItem>,
+        Arc<InboundAbortState>,
+        mpsc::Receiver<StreamRelayItem>,
+    )> = None;
     if deliver_to_pc {
         let handler = {
             let map = inner.stream_handlers.read().await;
@@ -2347,6 +2816,8 @@ async fn handle_stream_open(
         if let Some(h) = handler {
             let local_stream_id = inner.alloc_stream_id();
             let (tx, rx) = mpsc::channel::<StreamItem>(inner.config.stream_buffer_chunks);
+            let abort_state = Arc::new(InboundAbortState::new());
+            let (relay_tx, relay_rx) = mpsc::channel::<StreamRelayItem>(relay_cap);
             let inbound = InboundStream::new(
                 inner.clone(),
                 local_stream_id,
@@ -2354,39 +2825,53 @@ async fn handle_stream_open(
                 route.ch.clone(),
                 route.meta.clone(),
                 rx,
+                abort_state.clone(),
             );
             downstream_targets.push(DownstreamTarget::LocalPc {
                 local_stream_id,
-                tx,
+                tx: tx.clone(),
+                abort_state: abort_state.clone(),
+                relay_tx: Some(relay_tx),
             });
             telemetry_dsts.push(PEER_PC.to_string());
-            pending_pc_dispatch = Some((h, inbound));
+            pending_pc_dispatch = Some((h, inbound, local_stream_id, tx, abort_state, relay_rx));
         } else {
             pc_no_handler = true;
         }
     }
 
     // 2. Remote peer targets (single, multicast subset, or broadcast).
-    let resolved_peers = if is_broadcast {
+    let resolved_peers: Vec<(String, u64, LinkTx)> = if is_broadcast {
         inner
             .registry
             .read()
             .await
-            .all_active_senders(Some(src_peer_id))
+            .all_active_links(Some(src_peer_id))
+            .into_iter()
+            .map(|(pid, lid, _, tx)| (pid, lid, tx))
+            .collect()
     } else if !peer_targets.is_empty() {
         inner
             .registry
             .read()
             .await
-            .senders_for_peers(peer_targets.iter().copied(), Some(src_peer_id))
+            .links_for_peers(peer_targets.iter().copied(), Some(src_peer_id))
             .into_iter()
-            .map(|(pid, _, tx)| (pid, tx))
+            .map(|(pid, lid, _, tx)| (pid, lid, tx))
             .collect()
     } else {
         Vec::new()
     };
 
-    for (target_peer_id, tx) in resolved_peers {
+    let mut pending_peer_opens: Vec<(
+        String,
+        u32,
+        LinkTx,
+        Frame,
+        mpsc::Receiver<StreamRelayItem>,
+    )> = Vec::with_capacity(resolved_peers.len());
+
+    for (target_peer_id, target_link_id, tx) in resolved_peers {
         let downstream_stream_id = inner.alloc_stream_id();
         let fwd_hdr = RouteHeader {
             src: src_peer_id.to_string(),
@@ -2400,18 +2885,21 @@ async fn handle_stream_open(
         if let Ok(open_frame) =
             Frame::with_json_header(FrameType::StreamOpen, &fwd_hdr, Bytes::new())
         {
-            if tx
-                .send_bulk(open_frame.with_stream_id(downstream_stream_id))
-                .await
-                .is_ok()
-            {
-                telemetry_dsts.push(target_peer_id.clone());
-                downstream_targets.push(DownstreamTarget::Peer {
-                    peer_id: target_peer_id,
-                    downstream_stream_id,
-                    tx,
-                });
-            }
+            let (relay_tx, relay_rx) = mpsc::channel::<StreamRelayItem>(relay_cap);
+            downstream_targets.push(DownstreamTarget::Peer {
+                peer_id: target_peer_id.clone(),
+                link_id: target_link_id,
+                downstream_stream_id,
+                tx: tx.clone(),
+                relay_tx: Some(relay_tx),
+            });
+            pending_peer_opens.push((
+                target_peer_id,
+                downstream_stream_id,
+                tx,
+                open_frame.with_stream_id(downstream_stream_id),
+                relay_rx,
+            ));
         }
     }
 
@@ -2432,7 +2920,8 @@ async fn handle_stream_open(
         return;
     }
 
-    // Register route BEFORE spawning the PC handler so an immediate `reject()` always finds it.
+    // Register route BEFORE sending any STREAM_OPEN or spawning handlers so an immediate
+    // receiver `reject()` always finds this route in `stream_table`.
     inner.stream_table.write().await.insert_route(
         src_peer_id.to_string(),
         upstream_stream_id,
@@ -2440,15 +2929,59 @@ async fn handle_stream_open(
             channel: route.ch.clone(),
             upstream: UpstreamOwner::Peer {
                 peer_id: src_peer_id.to_string(),
+                link_id,
             },
             targets: downstream_targets,
         },
     );
 
-    if let Some((handler, inbound)) = pending_pc_dispatch {
+    if let Some((handler, inbound, local_stream_id, pc_tx, abort_state, relay_rx)) =
+        pending_pc_dispatch
+    {
+        spawn_local_pc_relay(
+            inner.clone(),
+            local_stream_id,
+            pc_tx,
+            abort_state,
+            relay_rx,
+        );
         tokio::spawn(async move {
             handler(inbound).await;
         });
+    }
+
+    for (target_peer_id, downstream_stream_id, tx, open_frame, relay_rx) in pending_peer_opens {
+        match tx.try_send_bulk(open_frame) {
+            Ok(()) => {
+                telemetry_dsts.push(target_peer_id.clone());
+                spawn_peer_relay(
+                    inner.clone(),
+                    target_peer_id,
+                    downstream_stream_id,
+                    route.ch.clone(),
+                    tx,
+                    None,
+                    relay_rx,
+                );
+            }
+            Err(mpsc::error::TrySendError::Full(returned_open)) => {
+                telemetry_dsts.push(target_peer_id.clone());
+                spawn_peer_relay(
+                    inner.clone(),
+                    target_peer_id,
+                    downstream_stream_id,
+                    route.ch.clone(),
+                    tx,
+                    Some(returned_open),
+                    relay_rx,
+                );
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                inner
+                    .prune_dead_downstream(&target_peer_id, downstream_stream_id)
+                    .await;
+            }
+        }
     }
 
     if telemetry_dsts.len() == 1 {
@@ -2461,7 +2994,7 @@ async fn handle_stream_open(
             true,
             Some(transport_kind.clone()),
         );
-    } else {
+    } else if !telemetry_dsts.is_empty() {
         inner.emit_traffic_with_dsts(
             TrafficKind::Stream,
             src_peer_id,
@@ -2487,72 +3020,173 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
         }
     };
 
-    // Hot path: ZERO JSON serialization, ZERO payload memcpy (Bytes::clone bumps refcount).
-    // Pass 1: non-blocking fast delivery so ready peers/PC never wait behind a slower multicast sibling.
-    let mut deferred_pc: Vec<(u32, mpsc::Sender<StreamItem>, Bytes)> = Vec::new();
-    let mut deferred_peers: Vec<(String, u32, LinkTx, Frame)> = Vec::new();
+    enum DeferredTarget {
+        LocalPc {
+            local_stream_id: u32,
+            abort_state: Arc<InboundAbortState>,
+            relay_tx: mpsc::Sender<StreamRelayItem>,
+            bytes: Bytes,
+        },
+        Peer {
+            peer_id: String,
+            downstream_stream_id: u32,
+            tx: LinkTx,
+            relay_tx: mpsc::Sender<StreamRelayItem>,
+            bytes: Bytes,
+        },
+    }
 
+    // Hot path: ZERO JSON serialization, ZERO payload memcpy (Bytes::clone bumps refcount).
+    // Pass 1: non-blocking fast delivery into each target's independent ordered relay queue.
+    let mut deferred: Vec<DeferredTarget> = Vec::new();
     for target in targets {
         match target {
             DownstreamTarget::LocalPc {
                 local_stream_id,
+                abort_state,
+                relay_tx: Some(rtx),
+                ..
+            } => match rtx.try_send(StreamRelayItem::Chunk(frame.payload.clone())) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(StreamRelayItem::Chunk(bytes))) => {
+                    deferred.push(DeferredTarget::LocalPc {
+                        local_stream_id,
+                        abort_state,
+                        relay_tx: rtx,
+                        bytes,
+                    });
+                }
+                Err(_) => {}
+            },
+            DownstreamTarget::Peer {
+                peer_id,
+                downstream_stream_id,
                 tx,
+                relay_tx: Some(rtx),
+                ..
+            } => match rtx.try_send(StreamRelayItem::Chunk(frame.payload.clone())) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(StreamRelayItem::Chunk(bytes))) => {
+                    deferred.push(DeferredTarget::Peer {
+                        peer_id,
+                        downstream_stream_id,
+                        tx,
+                        relay_tx: rtx,
+                        bytes,
+                    });
+                }
+                Err(_) => {}
+            },
+            DownstreamTarget::LocalPc {
+                local_stream_id,
+                tx,
+                abort_state,
+                relay_tx: None,
             } => {
-                match tx.try_send(StreamItem::Chunk(frame.payload.clone())) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(StreamItem::Chunk(bytes))) => {
-                        deferred_pc.push((local_stream_id, tx, bytes));
-                    }
-                    Err(_) => {}
+                if tx
+                    .try_send(StreamItem::Chunk(frame.payload.clone()))
+                    .is_err()
+                {
+                    inner
+                        .prune_stalled_local_pc(
+                            local_stream_id,
+                            &abort_state,
+                            ErrorCode::Timeout,
+                            "PC stream receiver queue full".to_string(),
+                        )
+                        .await;
                 }
             }
             DownstreamTarget::Peer {
                 peer_id,
                 downstream_stream_id,
                 tx,
+                relay_tx: None,
+                ..
             } => {
                 let fwd = build_chunk_frame(downstream_stream_id, frame.payload.clone());
-                match tx.try_send_bulk(fwd) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(returned)) => {
-                        deferred_peers.push((peer_id, downstream_stream_id, tx, returned));
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send_bulk(fwd) {
+                    inner
+                        .prune_dead_downstream(&peer_id, downstream_stream_id)
+                        .await;
                 }
             }
         }
     }
 
-    // Pass 2: bounded backpressure for slower receivers; prune only peers that stall past timeout.
-    for (_, tx, bytes) in deferred_pc {
-        let _ = tokio::time::timeout(
-            inner.config.slow_consumer_timeout,
-            tx.send(StreamItem::Chunk(bytes)),
-        )
-        .await;
-    }
-
-    for (peer_id, downstream_stream_id, tx, fwd) in deferred_peers {
-        match tokio::time::timeout(inner.config.slow_consumer_timeout, tx.send_bulk(fwd)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => {}
-            Err(_) => {
-                warn!(
-                    src = %src_peer_id,
-                    dst = %peer_id,
-                    stream_id = downstream_stream_id,
-                    "pruning stalled downstream peer on relayed stream"
-                );
-                inner
-                    .prune_stalled_downstream(&peer_id, downstream_stream_id, &tx)
-                    .await;
-            }
+    // Pass 2: wait for all slower targets IN PARALLEL bounded by `slow_consumer_timeout`.
+    // Any target that times out is explicitly pruned with an error so chunks are NEVER silently dropped.
+    if !deferred.is_empty() {
+        let timeout = inner.config.slow_consumer_timeout;
+        let mut set = tokio::task::JoinSet::new();
+        for item in deferred {
+            let inner = inner.clone();
+            let src = src_peer_id.to_string();
+            set.spawn(async move {
+                match item {
+                    DeferredTarget::LocalPc {
+                        local_stream_id,
+                        abort_state,
+                        relay_tx,
+                        bytes,
+                    } => {
+                        if tokio::time::timeout(
+                            timeout,
+                            relay_tx.send(StreamRelayItem::Chunk(bytes)),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            warn!(
+                                src = %src,
+                                stream_id = local_stream_id,
+                                "pruning stalled PC inbound stream receiver"
+                            );
+                            inner
+                                .prune_stalled_local_pc(
+                                    local_stream_id,
+                                    &abort_state,
+                                    ErrorCode::Timeout,
+                                    "PC stream receiver timed out; consumer too slow".to_string(),
+                                )
+                                .await;
+                        }
+                    }
+                    DeferredTarget::Peer {
+                        peer_id,
+                        downstream_stream_id,
+                        tx,
+                        relay_tx,
+                        bytes,
+                    } => {
+                        if tokio::time::timeout(
+                            timeout,
+                            relay_tx.send(StreamRelayItem::Chunk(bytes)),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            warn!(
+                                src = %src,
+                                dst = %peer_id,
+                                stream_id = downstream_stream_id,
+                                "pruning stalled downstream peer on relayed stream"
+                            );
+                            inner
+                                .prune_stalled_downstream(&peer_id, downstream_stream_id, &tx)
+                                .await;
+                        }
+                    }
+                }
+            });
         }
+        while set.join_next().await.is_some() {}
     }
 }
 
 async fn handle_stream_close(inner: &Arc<HubInner>, src_peer_id: &str, frame: Frame) {
-    let error: Option<(ErrorCode, String)> = if frame.is_error() {
+    let is_error = frame.is_error();
+    let error: Option<(ErrorCode, String)> = if is_error {
         let parsed = frame.parse_header::<RouteHeader>().ok();
         let code = parsed
             .as_ref()
@@ -2566,31 +3200,72 @@ async fn handle_stream_close(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
         None
     };
 
-    // Case 1: Sender closed or aborted its upstream stream.
-    let upstream_removed = {
-        let mut table = inner.stream_table.write().await;
-        table.remove_upstream(src_peer_id, frame.stream_id)
-    };
-    if let Some(route) = upstream_removed {
-        inner
-            .deliver_stream_close_to_targets(&route.channel, route.targets, error)
-            .await;
+    // Clean EOF (`!is_error`) can ONLY come from the upstream sender; downstream reject/cancel
+    // always sets `FLAG_IS_ERROR`. This prevents an EOF from ever matching a downstream route.
+    if !is_error {
+        let upstream_removed = {
+            let mut table = inner.stream_table.write().await;
+            table.remove_upstream(src_peer_id, frame.stream_id)
+        };
+        if let Some(route) = upstream_removed {
+            inner
+                .deliver_stream_close_to_targets(&route.channel, route.targets, None)
+                .await;
+        }
         return;
     }
 
-    // Case 2: Receiver rejected or cancelled a downstream stream.
-    // On multicast streams, only this receiver is pruned; upstream is notified only when no receivers remain.
-    let downstream_exhausted = {
-        let mut table = inner.stream_table.write().await;
-        table.remove_downstream(src_peer_id, frame.stream_id)
-    };
-    if let Some((orig_src, upstream_stream_id, route)) = downstream_exhausted {
-        let (code, msg) = error.unwrap_or((
-            ErrorCode::StreamCancelled,
-            "receiver closed stream".to_string(),
-        ));
-        inner
-            .notify_upstream_close(&orig_src, upstream_stream_id, route, code, msg)
-            .await;
+    // For error closes, use stream_id parity (EVEN = Hub-allocated downstream, ODD = Peer-allocated
+    // upstream) with fallback to the other table for backwards compatibility with legacy peers.
+    let prefer_downstream = (frame.stream_id & 1) == 0;
+
+    if prefer_downstream {
+        let downstream_exhausted = {
+            let mut table = inner.stream_table.write().await;
+            table.remove_downstream(src_peer_id, frame.stream_id)
+        };
+        if let Some((orig_src, upstream_stream_id, route)) = downstream_exhausted {
+            let (code, msg) = error.unwrap_or((
+                ErrorCode::StreamCancelled,
+                "receiver closed stream".to_string(),
+            ));
+            inner
+                .notify_upstream_close(&orig_src, upstream_stream_id, route, code, msg)
+                .await;
+            return;
+        }
+        let upstream_removed = {
+            let mut table = inner.stream_table.write().await;
+            table.remove_upstream(src_peer_id, frame.stream_id)
+        };
+        if let Some(route) = upstream_removed {
+            inner
+                .deliver_stream_close_to_targets(&route.channel, route.targets, error)
+                .await;
+        }
+    } else {
+        let upstream_removed = {
+            let mut table = inner.stream_table.write().await;
+            table.remove_upstream(src_peer_id, frame.stream_id)
+        };
+        if let Some(route) = upstream_removed {
+            inner
+                .deliver_stream_close_to_targets(&route.channel, route.targets, error)
+                .await;
+            return;
+        }
+        let downstream_exhausted = {
+            let mut table = inner.stream_table.write().await;
+            table.remove_downstream(src_peer_id, frame.stream_id)
+        };
+        if let Some((orig_src, upstream_stream_id, route)) = downstream_exhausted {
+            let (code, msg) = error.unwrap_or((
+                ErrorCode::StreamCancelled,
+                "receiver closed stream".to_string(),
+            ));
+            inner
+                .notify_upstream_close(&orig_src, upstream_stream_id, route, code, msg)
+                .await;
+        }
     }
 }

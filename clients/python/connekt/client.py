@@ -7,14 +7,14 @@
 """
 
 import base64
+from collections import deque
 import json
-import queue
 import struct
 import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 from ._ws import OPCODE_BINARY, OPCODE_TEXT, SimpleWebSocket
 
@@ -270,63 +270,80 @@ class InboundStream:
         src: str,
         channel: str,
         meta: Dict[str, str],
+        max_buffered_chunks: int = 64,
     ) -> None:
         self._client = client
         self.stream_id = stream_id
         self.src = src
         self.channel = channel
         self.meta = dict(meta)
-        self._q: "queue.Queue[Tuple[str, Any]]" = queue.Queue(maxsize=64)
-        self._finished = False
+        self._max_buffered = max(1, max_buffered_chunks)
+        self._chunks: Deque[Payload] = deque()
+        self._closed = False
+        self._cancelled = False
+        self._error: Optional[ConnektError] = None
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
 
     @property
     def is_finished(self) -> bool:
         with self._lock:
-            return self._finished
+            return self._closed
 
     def _push_chunk(self, data: bytes) -> None:
-        with self._lock:
-            if self._finished:
+        with self._cond:
+            while len(self._chunks) >= self._max_buffered and not self._closed:
+                self._cond.wait()
+            if self._closed:
                 return
-        self._q.put(("chunk", Payload(data, encoding="base64")))
+            self._chunks.append(Payload(data, encoding="base64"))
+            self._cond.notify_all()
 
     def _push_close(self, ok: bool, err_code: Optional[str] = None, err_msg: Optional[str] = None) -> None:
-        with self._lock:
-            if self._finished:
+        with self._cond:
+            if self._closed:
                 return
-            self._finished = True
-        if ok:
-            self._q.put(("eof", None))
-        else:
-            self._q.put(("error", ConnektError(err_code or "INTERNAL_ERROR", err_msg or "stream error")))
+            self._closed = True
+            if not ok:
+                self._error = ConnektError(err_code or "INTERNAL_ERROR", err_msg or "stream error")
+            self._cond.notify_all()
 
     def reject(self, reason: str = "rejected") -> None:
-        with self._lock:
-            if self._finished:
+        with self._cond:
+            if self._closed:
                 return
-            self._finished = True
-        self._q.put(("eof", None))
+            self._closed = True
+            self._cancelled = True
+            self._chunks.clear()
+            self._cond.notify_all()
         self._client._terminate_inbound_stream(self.stream_id, "STREAM_REJECTED", reason)
 
     def cancel(self, reason: str = "cancelled") -> None:
-        with self._lock:
-            if self._finished:
+        with self._cond:
+            if self._closed:
                 return
-            self._finished = True
-        self._q.put(("eof", None))
+            self._closed = True
+            self._cancelled = True
+            self._chunks.clear()
+            self._cond.notify_all()
         self._client._terminate_inbound_stream(self.stream_id, "STREAM_CANCELLED", reason)
 
     def __iter__(self) -> Iterator[Payload]:
         try:
             while True:
-                kind, val = self._q.get()
-                if kind == "chunk":
-                    yield val
-                elif kind == "eof":
-                    return
-                else:
-                    raise val
+                with self._cond:
+                    while not self._chunks and not self._closed:
+                        self._cond.wait()
+                    if self._cancelled:
+                        return
+                    if self._chunks:
+                        item = self._chunks.popleft()
+                        self._cond.notify_all()
+                    elif self._error is not None:
+                        raise self._error
+                    else:
+                        return
+                yield item
         finally:
             if not self.is_finished:
                 self.cancel("iterator exited before EOF")
@@ -592,8 +609,8 @@ class ConnektClient:
             ws = self._ws
             if ws is None:
                 raise ConnektError("PEER_OFFLINE", "Control WebSocket is not connected")
-            sid = self._stream_seq
-            self._stream_seq += 1
+            sid = self._stream_seq | 1
+            self._stream_seq = ((sid + 2) & 0x7FFFFFFF) | 1
             stream = OutboundStream(self, sid, ch)
             self._outbound_streams[sid] = stream
         ws.send_text(
@@ -781,8 +798,15 @@ class ConnektClient:
             err_code = msg.get("err_code")
             err_msg = msg.get("err_msg")
             with self._lock:
-                inbound = self._inbound_streams.pop(sid, None)
-                outbound = self._outbound_streams.pop(sid, None) if (inbound is None and not ok) else None
+                if ok:
+                    inbound = self._inbound_streams.pop(sid, None)
+                    outbound = None
+                elif (sid & 1) == 1:
+                    outbound = self._outbound_streams.pop(sid, None)
+                    inbound = self._inbound_streams.pop(sid, None) if outbound is None else None
+                else:
+                    inbound = self._inbound_streams.pop(sid, None)
+                    outbound = self._outbound_streams.pop(sid, None) if inbound is None else None
             if inbound is not None:
                 inbound._push_close(ok, err_code, err_msg)
             elif outbound is not None:

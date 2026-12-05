@@ -199,30 +199,94 @@ impl AdbClient {
         }
     }
 
-    /// Sets up `reverse:forward:tcp:<device_port>;tcp:<local_port>` on a specific device.
+    /// Sets up `reverse:forward:tcp:<device_port>;tcp:<local_port>` on a specific device,
+    /// reading BOTH the host-side `OKAY/FAIL` and the device-side `adbd` `OKAY/FAIL` status.
     pub async fn setup_reverse(
         &self,
         serial: &str,
         device_port: u16,
         local_port: u16,
     ) -> Result<()> {
-        let mut stream = TcpStream::connect(&self.server_addr).await?;
-        Self::send_command(&mut stream, &format!("host:transport:{serial}")).await?;
-        Self::send_command(
-            &mut stream,
+        self.send_reverse_command(
+            serial,
             &format!("reverse:forward:tcp:{device_port};tcp:{local_port}"),
+            true,
         )
-        .await?;
-        // Some adbd builds send a second OKAY/length-prefixed port reply for reverse:forward;
-        // we ignore EOF/extra bytes cleanly since the primary status already returned OKAY.
-        Ok(())
+        .await
     }
 
-    /// Removes `reverse:killforward:tcp:<device_port>` on a specific device.
+    /// Sets up `reverse:forward:norebind:tcp:<device_port>;tcp:<local_port>` on a specific device,
+    /// failing with an ADB error if another mapping already owns `device_port`.
+    pub async fn setup_reverse_norebind(
+        &self,
+        serial: &str,
+        device_port: u16,
+        local_port: u16,
+    ) -> Result<()> {
+        self.send_reverse_command(
+            serial,
+            &format!("reverse:forward:norebind:tcp:{device_port};tcp:{local_port}"),
+            true,
+        )
+        .await
+    }
+
+    /// Removes `reverse:killforward:tcp:<device_port>` on a specific device, checking both
+    /// host-side and device-side status responses.
     pub async fn remove_reverse(&self, serial: &str, device_port: u16) -> Result<()> {
+        self.send_reverse_command(
+            serial,
+            &format!("reverse:killforward:tcp:{device_port}"),
+            false,
+        )
+        .await
+    }
+
+    /// Lists active reverse port mappings on `serial` as `(remote_spec, local_spec)` pairs
+    /// (e.g. `("tcp:19527", "tcp:55085")`).
+    pub async fn list_reverses(&self, serial: &str) -> Result<Vec<(String, String)>> {
         let mut stream = TcpStream::connect(&self.server_addr).await?;
         Self::send_command(&mut stream, &format!("host:transport:{serial}")).await?;
-        Self::send_command(&mut stream, &format!("reverse:killforward:tcp:{device_port}")).await?;
+        Self::send_command(&mut stream, "reverse:list-forward").await?;
+        let payload = Self::read_length_prefixed(&mut stream)
+            .await?
+            .unwrap_or_default();
+        Ok(Self::parse_reverse_list(&payload))
+    }
+
+    /// Parses the output of `reverse:list-forward` (`<transport> <remote> <local>` per line).
+    pub fn parse_reverse_list(payload: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for raw_line in payload.lines() {
+            let mut parts = raw_line.split_whitespace();
+            let _transport = parts.next();
+            if let (Some(remote), Some(local)) = (parts.next(), parts.next()) {
+                out.push((remote.to_string(), local.to_string()));
+            }
+        }
+        out
+    }
+
+    async fn send_reverse_command(
+        &self,
+        serial: &str,
+        cmd: &str,
+        read_optional_port_reply: bool,
+    ) -> Result<()> {
+        let mut stream = TcpStream::connect(&self.server_addr).await?;
+        Self::send_command(&mut stream, &format!("host:transport:{serial}")).await?;
+        // 1st status: host ADB server accepted forwarding the command to `adbd`.
+        Self::send_command(&mut stream, cmd).await?;
+        // 2nd status: device-side `adbd` reports actual bind / killforward result (`OKAY` or `FAIL`).
+        Self::read_status(&mut stream).await?;
+        if read_optional_port_reply {
+            // Modern adbd optionally sends a length-prefixed bound port string after 2nd OKAY.
+            let _ = tokio::time::timeout(
+                Duration::from_millis(50),
+                Self::read_length_prefixed(&mut stream),
+            )
+            .await;
+        }
         Ok(())
     }
 }
@@ -340,10 +404,58 @@ impl AdbTransport {
     ) -> Result<DeviceBridge> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local_port = listener.local_addr()?.port();
+        let device_port = self.config.device_reverse_port;
 
-        client
-            .setup_reverse(serial, self.config.device_reverse_port, local_port)
-            .await?;
+        // First attempt `norebind` so we never silently hijack another live Hub instance's port.
+        if let Err(norebind_err) = client
+            .setup_reverse_norebind(serial, device_port, local_port)
+            .await
+        {
+            let remote_spec = format!("tcp:{device_port}");
+            let existing_local = client
+                .list_reverses(serial)
+                .await
+                .ok()
+                .and_then(|list| {
+                    list.into_iter()
+                        .find(|(remote, _)| remote == &remote_spec)
+                        .map(|(_, local)| local)
+                });
+
+            match existing_local {
+                Some(local_spec) => {
+                    let existing_port = local_spec
+                        .strip_prefix("tcp:")
+                        .and_then(|p| p.parse::<u16>().ok());
+                    if let Some(port) = existing_port {
+                        let owner_alive = tokio::time::timeout(
+                            Duration::from_millis(150),
+                            TcpStream::connect(("127.0.0.1", port)),
+                        )
+                        .await
+                        .map(|r| r.is_ok())
+                        .unwrap_or(false);
+                        if owner_alive {
+                            return Err(ConnektError::Adb(format!(
+                                "device reverse port {remote_spec} on {serial} is already owned by an active listener on 127.0.0.1:{port}"
+                            )));
+                        }
+                    }
+                    // Previous owner is gone (stale mapping after crash); safely rebind to us.
+                    debug!(
+                        serial = %serial,
+                        device_port,
+                        stale_local = %local_spec,
+                        "reclaiming stale ADB reverse mapping"
+                    );
+                    client.setup_reverse(serial, device_port, local_port).await?;
+                }
+                None => {
+                    // Genuine device bind failure (no conflicting reverse entry); surface error.
+                    return Err(norebind_err);
+                }
+            }
+        }
 
         let cancel = shutdown.child_token();
         let task_cancel = cancel.clone();
@@ -389,14 +501,32 @@ impl AdbTransport {
         remove_remote_reverse: bool,
     ) {
         let bridges: Vec<(String, DeviceBridge)> = active.drain().collect();
+        let remote_spec = format!("tcp:{}", self.config.device_reverse_port);
         for (serial, bridge) in bridges {
             bridge.cancel.cancel();
             if remove_remote_reverse {
-                let _ = tokio::time::timeout(
+                let expected_local = format!("tcp:{}", bridge.local_port);
+                // Only remove the device-side reverse mapping if it still points to OUR local_port,
+                // preventing one Hub shutdown from tearing down another instance's live bridge.
+                let still_owned = tokio::time::timeout(
                     Duration::from_millis(500),
-                    client.remove_reverse(&serial, self.config.device_reverse_port),
+                    client.list_reverses(&serial),
                 )
-                .await;
+                .await
+                .ok()
+                .and_then(|res| res.ok())
+                .map(|list| {
+                    list.iter()
+                        .any(|(remote, local)| remote == &remote_spec && local == &expected_local)
+                })
+                .unwrap_or(false);
+                if still_owned {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(500),
+                        client.remove_reverse(&serial, self.config.device_reverse_port),
+                    )
+                    .await;
+                }
             }
         }
     }
@@ -584,13 +714,22 @@ R5CT1234567            unauthorized transport_id:2\n";
                         else {
                             return;
                         };
-                        sock.write_all(b"OKAY").await.unwrap();
-                        if let Some(rest) = next_cmd.strip_prefix("reverse:forward:tcp:19527;tcp:")
+                        if let Some(rest) = next_cmd
+                            .strip_prefix("reverse:forward:norebind:tcp:19527;tcp:")
+                            .or_else(|| next_cmd.strip_prefix("reverse:forward:tcp:19527;tcp:"))
                         {
+                            // Real ADB replies host OKAY + device OKAY + length-prefixed bound port.
+                            sock.write_all(b"OKAYOKAY000519527").await.unwrap();
                             let pc_port: u16 = rest.parse().unwrap();
                             if let Some(tx) = reverse_port_tx.lock().await.take() {
                                 let _ = tx.send((serial.to_string(), pc_port));
                             }
+                        } else if next_cmd == "reverse:list-forward" {
+                            sock.write_all(b"OKAY0000").await.unwrap();
+                        } else if next_cmd.starts_with("reverse:killforward:") {
+                            sock.write_all(b"OKAYOKAY").await.unwrap();
+                        } else {
+                            sock.write_all(b"OKAY").await.unwrap();
                         }
                     }
                 });
@@ -701,11 +840,19 @@ R5CT1234567            unauthorized transport_id:2\n";
                         else {
                             return;
                         };
-                        sock.write_all(b"OKAY").await.unwrap();
-                        if let Some(rest) = next_cmd.strip_prefix("reverse:forward:tcp:19527;tcp:")
+                        if let Some(rest) = next_cmd
+                            .strip_prefix("reverse:forward:norebind:tcp:19527;tcp:")
+                            .or_else(|| next_cmd.strip_prefix("reverse:forward:tcp:19527;tcp:"))
                         {
+                            sock.write_all(b"OKAYOKAY000519527").await.unwrap();
                             let pc_port: u16 = rest.parse().unwrap();
                             let _ = ports_tx.send((serial.to_string(), pc_port)).await;
+                        } else if next_cmd == "reverse:list-forward" {
+                            sock.write_all(b"OKAY0000").await.unwrap();
+                        } else if next_cmd.starts_with("reverse:killforward:") {
+                            sock.write_all(b"OKAYOKAY").await.unwrap();
+                        } else {
+                            sock.write_all(b"OKAY").await.unwrap();
                         }
                     }
                 });
@@ -760,5 +907,235 @@ R5CT1234567            unauthorized transport_id:2\n";
 
         shutdown.cancel();
         let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn reverse_setup_and_remove_surface_device_side_second_status_failure() {
+        let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = mock.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = mock.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let Some(cmd) = AdbClient::read_length_prefixed(&mut sock).await.unwrap() else {
+                        return;
+                    };
+                    if cmd.starts_with("host:transport:") {
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let Some(next_cmd) =
+                            AdbClient::read_length_prefixed(&mut sock).await.unwrap()
+                        else {
+                            return;
+                        };
+                        // 1st status OKAY (host), 2nd status FAIL (device adbd rejected).
+                        let reason = if next_cmd.contains("killforward") {
+                            "listener not found"
+                        } else {
+                            "cannot bind listener: address in use"
+                        };
+                        let resp = format!("OKAYFAIL{:04x}{}", reason.len(), reason);
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let client = AdbClient::new(addr.to_string());
+        let err = client
+            .setup_reverse("SER-FAIL", 19527, 50001)
+            .await
+            .expect_err("device-side 2nd FAIL must return error");
+        assert!(err.to_string().contains("cannot bind listener"));
+
+        let err2 = client
+            .setup_reverse_norebind("SER-FAIL", 19527, 50002)
+            .await
+            .expect_err("norebind device-side 2nd FAIL must return error");
+        assert!(err2.to_string().contains("cannot bind listener"));
+
+        let err3 = client
+            .remove_reverse("SER-FAIL", 19527)
+            .await
+            .expect_err("killforward device-side 2nd FAIL must return error");
+        assert!(err3.to_string().contains("listener not found"));
+    }
+
+    #[tokio::test]
+    async fn adb_transport_respects_live_owner_reclaims_stale_and_cleans_only_own_mapping() {
+        let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = mock.local_addr().unwrap();
+
+        // Simulate a stateful ADB server tracking `(serial, remote_spec) -> local_spec`.
+        let mappings = std::sync::Arc::new(tokio::sync::Mutex::new(
+            HashMap::<(String, String), String>::new(),
+        ));
+        let kill_calls = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+
+        // Pre-populate a LIVE owner listener on an active local port.
+        let live_owner_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_owner_port = live_owner_listener.local_addr().unwrap().port();
+        mappings.lock().await.insert(
+            ("SER-LIVE".to_string(), "tcp:19527".to_string()),
+            format!("tcp:{live_owner_port}"),
+        );
+
+        // Pre-populate a STALE dead port (bind then drop immediately so connect fails).
+        let stale_port = {
+            let tmp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tmp.local_addr().unwrap().port()
+        };
+        mappings.lock().await.insert(
+            ("SER-STALE".to_string(), "tcp:19527".to_string()),
+            format!("tcp:{stale_port}"),
+        );
+
+        let mappings_srv = mappings.clone();
+        let kill_srv = kill_calls.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = mock.accept().await else {
+                    break;
+                };
+                let mappings_srv = mappings_srv.clone();
+                let kill_srv = kill_srv.clone();
+                tokio::spawn(async move {
+                    let Some(cmd) = AdbClient::read_length_prefixed(&mut sock).await.unwrap() else {
+                        return;
+                    };
+                    if let Some(serial) = cmd.strip_prefix("host:transport:") {
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let Some(next) =
+                            AdbClient::read_length_prefixed(&mut sock).await.unwrap()
+                        else {
+                            return;
+                        };
+                        if let Some(rest) = next.strip_prefix("reverse:forward:norebind:") {
+                            let (remote, local) = rest.split_once(';').unwrap();
+                            let mut map = mappings_srv.lock().await;
+                            let key = (serial.to_string(), remote.to_string());
+                            if map.contains_key(&key) {
+                                let msg = "cannot rebind existing socket";
+                                let out = format!("OKAYFAIL{:04x}{}", msg.len(), msg);
+                                let _ = sock.write_all(out.as_bytes()).await;
+                            } else {
+                                map.insert(key, local.to_string());
+                                let _ = sock.write_all(b"OKAYOKAY000519527").await;
+                            }
+                        } else if let Some(rest) = next.strip_prefix("reverse:forward:") {
+                            let (remote, local) = rest.split_once(';').unwrap();
+                            mappings_srv
+                                .lock()
+                                .await
+                                .insert((serial.to_string(), remote.to_string()), local.to_string());
+                            let _ = sock.write_all(b"OKAYOKAY000519527").await;
+                        } else if next == "reverse:list-forward" {
+                            let map = mappings_srv.lock().await;
+                            let mut body = String::new();
+                            for ((s, r), l) in map.iter() {
+                                if s == serial {
+                                    body.push_str(&format!("UsbFfs {r} {l}\n"));
+                                }
+                            }
+                            let out = format!("OKAY{:04x}{}", body.len(), body);
+                            let _ = sock.write_all(out.as_bytes()).await;
+                        } else if let Some(remote) = next.strip_prefix("reverse:killforward:") {
+                            kill_srv.lock().await.push(format!("{serial}:{remote}"));
+                            mappings_srv
+                                .lock()
+                                .await
+                                .remove(&(serial.to_string(), remote.to_string()));
+                            let _ = sock.write_all(b"OKAYOKAY").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let transport = AdbTransport::new(AdbConfig {
+            adb_server_addr: addr.to_string(),
+            device_reverse_port: 19527,
+            auto_start_server: false,
+            adb_binary: "adb".into(),
+            reconnect_interval: Duration::from_millis(100),
+        });
+        let client = AdbClient::new(addr.to_string());
+        let (inbound_tx, _inbound_rx) = mpsc::channel(8);
+        let shutdown = CancellationToken::new();
+
+        // 1. Live owner MUST NOT be overwritten.
+        let err = transport
+            .provision_device_bridge(&client, "SER-LIVE", inbound_tx.clone(), &shutdown)
+            .await
+            .err()
+            .expect("must refuse to hijack live owner reverse mapping");
+        assert!(err.to_string().contains("already owned"));
+        assert_eq!(
+            mappings
+                .lock()
+                .await
+                .get(&("SER-LIVE".to_string(), "tcp:19527".to_string()))
+                .map(String::as_str),
+            Some(format!("tcp:{live_owner_port}").as_str()),
+            "live owner mapping must remain intact"
+        );
+
+        // 2. Stale (unlistening) mapping MUST be cleanly reclaimed.
+        let bridge = transport
+            .provision_device_bridge(&client, "SER-STALE", inbound_tx, &shutdown)
+            .await
+            .expect("stale reverse mapping should be reclaimed");
+        let new_local = format!("tcp:{}", bridge.local_port);
+        assert_eq!(
+            mappings
+                .lock()
+                .await
+                .get(&("SER-STALE".to_string(), "tcp:19527".to_string()))
+                .map(String::as_str),
+            Some(new_local.as_str())
+        );
+
+        // 3. If another hub replaces SER-STALE before cleanup, cleanup must NOT killforward it.
+        mappings.lock().await.insert(
+            ("SER-STALE".to_string(), "tcp:19527".to_string()),
+            "tcp:61111".to_string(),
+        );
+        let mut active = HashMap::new();
+        active.insert("SER-STALE".to_string(), bridge);
+        transport
+            .cleanup_all_bridges(&client, &mut active, true)
+            .await;
+        assert!(
+            kill_calls.lock().await.is_empty(),
+            "must NOT remove reverse mapping owned by another local_port"
+        );
+        assert_eq!(
+            mappings
+                .lock()
+                .await
+                .get(&("SER-STALE".to_string(), "tcp:19527".to_string()))
+                .map(String::as_str),
+            Some("tcp:61111")
+        );
+
+        // 4. When cleanup STILL owns the mapping, it MUST remove it cleanly.
+        let owned_bridge = DeviceBridge {
+            local_port: 61111,
+            cancel: CancellationToken::new(),
+        };
+        let mut active2 = HashMap::new();
+        active2.insert("SER-STALE".to_string(), owned_bridge);
+        transport
+            .cleanup_all_bridges(&client, &mut active2, true)
+            .await;
+        assert_eq!(*kill_calls.lock().await, vec!["SER-STALE:tcp:19527"]);
+        assert!(!mappings
+            .lock()
+            .await
+            .contains_key(&("SER-STALE".to_string(), "tcp:19527".to_string())));
+
+        drop(live_owner_listener);
     }
 }

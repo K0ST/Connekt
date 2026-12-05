@@ -58,6 +58,7 @@ internal class SessionManager(
         val frame: Frame,
         val ack: CompletableDeferred<Unit>? = null,
         val explicitConn: FrameConnection? = null,
+        val shouldSend: (() -> Boolean)? = null,
     )
 
     private val running = AtomicBoolean(false)
@@ -183,6 +184,10 @@ internal class SessionManager(
     }
 
     private fun writeQueuedFrame(item: QueuedFrame) {
+        if (item.shouldSend?.invoke() == false) {
+            item.ack?.cancel()
+            return
+        }
         val conn = item.explicitConn ?: selectActiveConnection()
         if (conn == null) {
             item.ack?.completeExceptionally(
@@ -214,7 +219,14 @@ internal class SessionManager(
         FrameType.RESP -> frame.payload.size <= PRIORITY_PAYLOAD_THRESHOLD
     }
 
-    private suspend fun enqueueReliable(frame: Frame, forceBulk: Boolean = false) {
+    private suspend fun enqueueReliable(
+        frame: Frame,
+        forceBulk: Boolean = false,
+        shouldSend: (() -> Boolean)? = null,
+    ) {
+        if (shouldSend?.invoke() == false) {
+            return
+        }
         if (!running.get() || activeConnections.isEmpty()) {
             throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
         }
@@ -224,8 +236,9 @@ internal class SessionManager(
         }
         val ack = CompletableDeferred<Unit>()
         try {
-            queue.send(QueuedFrame(frame = frame, ack = ack))
+            queue.send(QueuedFrame(frame = frame, ack = ack, shouldSend = shouldSend))
         } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
             throw ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Outbound queue closed", t)
         }
         ack.await()
@@ -507,9 +520,10 @@ internal class SessionManager(
         )
     }
 
+    /** Allocates an ODD positive stream ID (`1, 3, 5, ...`), disjoint from Hub-allocated EVEN IDs. */
     private fun allocStreamId(): Int {
         while (true) {
-            val id = nextStreamId.getAndIncrement() and 0x7FFF_FFFF
+            val id = (nextStreamId.getAndAdd(2) and 0x7FFF_FFFF) or 1
             if (id != 0) return id
         }
     }
@@ -603,6 +617,7 @@ internal class SessionManager(
 
         val reqId = allocReqId()
         val deferred = CompletableDeferred<Payload>()
+        val active = AtomicBoolean(true)
         pendingRequests[reqId] = deferred
 
         val header = RouteHeader(src = identity.peerId, dst = dst, ch = channel)
@@ -614,13 +629,16 @@ internal class SessionManager(
         )
 
         try {
-            enqueueReliable(frame)
+            // Apply timeout across queueing, transport write, and waiting for RESP so slow
+            // outbound queues cannot stall past the caller's deadline.
             return withTimeout(timeoutMs) {
+                enqueueReliable(frame, shouldSend = { active.get() })
                 deferred.await()
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             throw ConnektException(ErrorCode.TIMEOUT, "Request timed out after ${timeoutMs}ms", e)
         } finally {
+            active.set(false)
             pendingRequests.remove(reqId)
         }
     }
@@ -938,18 +956,45 @@ internal class SessionManager(
                 val errCode = parsed?.errCode ?: ErrorCode.INTERNAL_ERROR
                 val errMsg = parsed?.errMsg ?: "Stream closed with error"
 
-                val outbound = outboundStreams.remove(sid)
-                if (outbound != null) {
-                    outbound.onRemoteTerminated(errCode, errMsg)
+                // Clean EOF (`!isError`) can ONLY close an inbound stream from the Hub/sender.
+                if (!frame.isError) {
+                    val inbound = inboundStreams.remove(sid)
+                    if (inbound != null) {
+                        runCatching {
+                            inbound.itemChannel.send(InboundStreamItem.Closed(null))
+                        }
+                        inbound.itemChannel.close()
+                    }
                     return
                 }
-                val inbound = inboundStreams.remove(sid)
-                if (inbound != null) {
-                    val err = if (frame.isError) ConnektException(errCode, errMsg) else null
-                    runCatching {
-                        inbound.itemChannel.send(InboundStreamItem.Closed(err))
+
+                // Error closes disambiguate direction by stream_id parity (ODD = client outbound,
+                // EVEN = hub inbound), falling back to the opposite map for legacy hubs.
+                val preferOutbound = (sid and 1) == 1
+                if (preferOutbound) {
+                    val outbound = outboundStreams.remove(sid)
+                    if (outbound != null) {
+                        outbound.onRemoteTerminated(errCode, errMsg)
+                        return
                     }
-                    inbound.itemChannel.close()
+                    val inbound = inboundStreams.remove(sid)
+                    if (inbound != null) {
+                        val err = ConnektException(errCode, errMsg)
+                        runCatching { inbound.itemChannel.send(InboundStreamItem.Closed(err)) }
+                        inbound.itemChannel.close()
+                    }
+                } else {
+                    val inbound = inboundStreams.remove(sid)
+                    if (inbound != null) {
+                        val err = ConnektException(errCode, errMsg)
+                        runCatching { inbound.itemChannel.send(InboundStreamItem.Closed(err)) }
+                        inbound.itemChannel.close()
+                        return
+                    }
+                    val outbound = outboundStreams.remove(sid)
+                    if (outbound != null) {
+                        outbound.onRemoteTerminated(errCode, errMsg)
+                    }
                 }
             }
             else -> Unit

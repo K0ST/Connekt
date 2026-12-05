@@ -1,15 +1,31 @@
 use crate::protocol::{Frame, FrameType, HelloHeader, PeerInfo, TransportKind};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 /// Default maximum payload bytes for `DATA`/`REQ`/`RESP` frames to use the high-priority lane.
 pub const DEFAULT_PRIORITY_PAYLOAD_THRESHOLD: usize = 16 * 1024;
 /// Default capacity of the per-link bulk outbound lane (`STREAM_*` and large frames).
 pub const DEFAULT_BULK_QUEUE_CAPACITY: usize = 32;
+/// Default maximum queued bytes in the per-link bulk lane (4 MiB) to prevent unbounded RAM growth
+/// from large frames (e.g. 32 x 16 MiB = 512 MiB) on slow connections.
+pub const DEFAULT_BULK_QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Default maximum consecutive high-priority frames sent before yielding 1 slot to waiting bulk traffic.
 pub const DEFAULT_HIGH_PRIORITY_BURST_LIMIT: usize = 8;
+
+/// Computes the byte-budget cost (in KiB, at least 1, clamped to `max_kb`) for a queued bulk frame.
+#[inline]
+fn bulk_cost_kb(frame_bytes: usize, max_kb: u32) -> u32 {
+    let kb = frame_bytes.div_ceil(1024).max(1);
+    kb.min(max_kb as usize) as u32
+}
+
+#[inline]
+fn frame_wire_bytes(frame: &Frame) -> usize {
+    frame.payload.len().saturating_add(frame.header.len())
+}
 
 /// Returns `true` when `frame` should be routed through the high-priority express lane.
 ///
@@ -32,15 +48,43 @@ pub fn is_high_priority_frame(frame: &Frame, payload_threshold: usize) -> bool {
     }
 }
 
+/// Atomic multi-frame reservation on a link's bulk lane (holds both channel slots and byte permits).
+///
+/// Dropping without calling [`BulkReservation::commit`] releases all reserved slots and byte budget
+/// cleanly without sending any frame, enabling all-or-nothing non-blocking multicast writes.
+pub struct BulkReservation<'a> {
+    slots: Vec<mpsc::Permit<'a, (Frame, OwnedSemaphorePermit)>>,
+    byte_permits: Vec<OwnedSemaphorePermit>,
+}
+
+impl<'a> BulkReservation<'a> {
+    /// Commits all reserved frames atomically. Caller must pass `frames.len() == reserved_count`.
+    pub fn commit(self, frames: Vec<Frame>) {
+        debug_assert_eq!(self.slots.len(), frames.len());
+        debug_assert_eq!(self.byte_permits.len(), frames.len());
+        for ((slot, permit), frame) in self
+            .slots
+            .into_iter()
+            .zip(self.byte_permits.into_iter())
+            .zip(frames.into_iter())
+        {
+            slot.send((frame, permit));
+        }
+    }
+}
+
 /// Dual-lane outbound sender for one physical transport link.
 ///
 /// Isolates latency-sensitive control/RPC/small-message traffic (`high`) from bulk streams and
 /// large blobs (`bulk`). Paired with [`LinkRx`], which drains with burst-capped priority so small
 /// messages jump ahead immediately while bulk transfers are guaranteed against starvation.
+/// The bulk lane is bounded by both frame count and total queued bytes.
 #[derive(Clone)]
 pub struct LinkTx {
     high: mpsc::Sender<Frame>,
-    bulk: mpsc::Sender<Frame>,
+    bulk: mpsc::Sender<(Frame, OwnedSemaphorePermit)>,
+    bulk_bytes_sem: Arc<Semaphore>,
+    bulk_max_kb: u32,
     priority_payload_threshold: usize,
 }
 
@@ -50,7 +94,7 @@ impl LinkTx {
         if is_high_priority_frame(&frame, self.priority_payload_threshold) {
             self.high.send(frame).await
         } else {
-            self.bulk.send(frame).await
+            self.send_bulk(frame).await
         }
     }
 
@@ -59,7 +103,7 @@ impl LinkTx {
         if is_high_priority_frame(&frame, self.priority_payload_threshold) {
             self.high.try_send(frame)
         } else {
-            self.bulk.try_send(frame)
+            self.try_send_bulk(frame)
         }
     }
 
@@ -75,19 +119,68 @@ impl LinkTx {
 
     /// Explicitly queues `frame` on the bulk lane (preserves strict FIFO ordering for streams).
     pub async fn send_bulk(&self, frame: Frame) -> Result<(), mpsc::error::SendError<Frame>> {
-        self.bulk.send(frame).await
+        if self.bulk.is_closed() {
+            return Err(mpsc::error::SendError(frame));
+        }
+        let cost = bulk_cost_kb(frame_wire_bytes(&frame), self.bulk_max_kb);
+        let permit = match self.bulk_bytes_sem.clone().acquire_many_owned(cost).await {
+            Ok(p) => p,
+            Err(_) => return Err(mpsc::error::SendError(frame)),
+        };
+        self.bulk
+            .send((frame, permit))
+            .await
+            .map_err(|err| mpsc::error::SendError(err.0 .0))
     }
 
     /// Explicitly queues `frame` non-blockingly on the bulk lane.
     pub fn try_send_bulk(&self, frame: Frame) -> Result<(), mpsc::error::TrySendError<Frame>> {
-        self.bulk.try_send(frame)
+        let slot = match self.bulk.try_reserve() {
+            Ok(s) => s,
+            Err(mpsc::error::TrySendError::Full(())) => {
+                return Err(mpsc::error::TrySendError::Full(frame));
+            }
+            Err(mpsc::error::TrySendError::Closed(())) => {
+                return Err(mpsc::error::TrySendError::Closed(frame));
+            }
+        };
+        let cost = bulk_cost_kb(frame_wire_bytes(&frame), self.bulk_max_kb);
+        let Ok(byte_permit) = self.bulk_bytes_sem.clone().try_acquire_many_owned(cost) else {
+            return Err(mpsc::error::TrySendError::Full(frame));
+        };
+        slot.send((frame, byte_permit));
+        Ok(())
+    }
+
+    /// Atomically reserves channel slots and byte permits for a batch of bulk frames without
+    /// enqueuing anything yet. Returns `Err(Full(()))` or `Err(Closed(()))` if capacity is
+    /// insufficient, releasing any partial reservations automatically.
+    pub fn try_reserve_bulk_batch(
+        &self,
+        frame_sizes: &[usize],
+    ) -> Result<BulkReservation<'_>, mpsc::error::TrySendError<()>> {
+        let mut slots = Vec::with_capacity(frame_sizes.len());
+        let mut byte_permits = Vec::with_capacity(frame_sizes.len());
+        for &size in frame_sizes {
+            let slot = self.bulk.try_reserve()?;
+            let cost = bulk_cost_kb(size, self.bulk_max_kb);
+            let Ok(permit) = self.bulk_bytes_sem.clone().try_acquire_many_owned(cost) else {
+                return Err(mpsc::error::TrySendError::Full(()));
+            };
+            slots.push(slot);
+            byte_permits.push(permit);
+        }
+        Ok(BulkReservation {
+            slots,
+            byte_permits,
+        })
     }
 }
 
 /// Starvation-free weighted priority receiver paired with [`LinkTx`].
 pub struct LinkRx {
     high: mpsc::Receiver<Frame>,
-    bulk: mpsc::Receiver<Frame>,
+    bulk: mpsc::Receiver<(Frame, OwnedSemaphorePermit)>,
     burst_limit: usize,
     high_streak: usize,
     high_closed: bool,
@@ -104,7 +197,7 @@ impl LinkRx {
         // 1. Anti-starvation check: yield 1 slot to bulk after `burst_limit` consecutive high frames.
         if self.burst_limit > 0 && self.high_streak >= self.burst_limit && !self.bulk_closed {
             match self.bulk.try_recv() {
-                Ok(frame) => {
+                Ok((frame, _permit)) => {
                     self.high_streak = 0;
                     return Some(frame);
                 }
@@ -135,7 +228,7 @@ impl LinkRx {
         // 3. Bulk fast path: if high is empty, serve bulk immediately without parking.
         if !self.bulk_closed {
             match self.bulk.try_recv() {
-                Ok(frame) => {
+                Ok((frame, _permit)) => {
                     self.high_streak = 0;
                     return Some(frame);
                 }
@@ -166,7 +259,7 @@ impl LinkRx {
                 }
                 maybe_bulk = self.bulk.recv(), if !self.bulk_closed => {
                     match maybe_bulk {
-                        Some(frame) => {
+                        Some((frame, _permit)) => {
                             self.high_streak = 0;
                             return Some(frame);
                         }
@@ -180,19 +273,41 @@ impl LinkRx {
     }
 }
 
-/// Creates a paired dual-lane prioritized outbound channel (`LinkTx`, `LinkRx`).
+/// Creates a paired dual-lane prioritized outbound channel (`LinkTx`, `LinkRx`) with the default
+/// bulk byte cap (`DEFAULT_BULK_QUEUE_MAX_BYTES`).
 pub fn link_channel(
     high_capacity: usize,
     bulk_capacity: usize,
     priority_payload_threshold: usize,
     high_priority_burst_limit: usize,
 ) -> (LinkTx, LinkRx) {
+    link_channel_with_byte_limit(
+        high_capacity,
+        bulk_capacity,
+        DEFAULT_BULK_QUEUE_MAX_BYTES,
+        priority_payload_threshold,
+        high_priority_burst_limit,
+    )
+}
+
+/// Creates a paired dual-lane prioritized outbound channel (`LinkTx`, `LinkRx`) with an explicit
+/// bulk byte budget.
+pub fn link_channel_with_byte_limit(
+    high_capacity: usize,
+    bulk_capacity: usize,
+    bulk_max_bytes: usize,
+    priority_payload_threshold: usize,
+    high_priority_burst_limit: usize,
+) -> (LinkTx, LinkRx) {
     let (high_tx, high_rx) = mpsc::channel(high_capacity.max(1));
     let (bulk_tx, bulk_rx) = mpsc::channel(bulk_capacity.max(1));
+    let bulk_max_kb = bulk_max_bytes.div_ceil(1024).clamp(1, u32::MAX as usize) as u32;
     (
         LinkTx {
             high: high_tx,
             bulk: bulk_tx,
+            bulk_bytes_sem: Arc::new(Semaphore::new(bulk_max_kb as usize)),
+            bulk_max_kb,
             priority_payload_threshold,
         },
         LinkRx {
@@ -392,15 +507,35 @@ impl PeerRegistry {
 
     /// Returns both the active transport kind and outbound sender for `peer_id`.
     pub fn active_sender_with_transport(&self, peer_id: &str) -> Option<(TransportKind, LinkTx)> {
+        self.active_link_with_transport(peer_id)
+            .map(|(_, t, tx)| (t, tx))
+    }
+
+    /// Returns `(link_id, transport, tx)` for the highest-priority active transport of `peer_id`.
+    pub fn active_link_with_transport(
+        &self,
+        peer_id: &str,
+    ) -> Option<(u64, TransportKind, LinkTx)> {
         let entry = self.peers.get(peer_id)?;
         entry
             .links
             .get(&entry.info.active_transport)
-            .map(|h| (h.transport.clone(), h.tx.clone()))
+            .map(|h| (h.link_id, h.transport.clone(), h.tx.clone()))
     }
 
     /// Returns outbound senders for all online peers, optionally excluding one `peer_id`.
     pub fn all_active_senders(&self, exclude: Option<&str>) -> Vec<(String, LinkTx)> {
+        self.all_active_links(exclude)
+            .into_iter()
+            .map(|(id, _, _, tx)| (id, tx))
+            .collect()
+    }
+
+    /// Returns `(peer_id, link_id, transport, tx)` for all online peers, optionally excluding one.
+    pub fn all_active_links(
+        &self,
+        exclude: Option<&str>,
+    ) -> Vec<(String, u64, TransportKind, LinkTx)> {
         self.peers
             .iter()
             .filter(|(id, _)| exclude.map(|ex| ex != id.as_str()).unwrap_or(true))
@@ -408,7 +543,7 @@ impl PeerRegistry {
                 entry
                     .links
                     .get(&entry.info.active_transport)
-                    .map(|h| (id.clone(), h.tx.clone()))
+                    .map(|h| (id.clone(), h.link_id, h.transport.clone(), h.tx.clone()))
             })
             .collect()
     }
@@ -423,9 +558,26 @@ impl PeerRegistry {
     where
         I: IntoIterator<Item = &'a str>,
     {
+        self.links_for_peers(targets, exclude)
+            .into_iter()
+            .map(|(id, _, t, tx)| (id, t, tx))
+            .collect()
+    }
+
+    /// Collects deduplicated active `(peer_id, link_id, transport, sender)` handles for a subset
+    /// of peers in a single registry read.
+    pub fn links_for_peers<'a, I>(
+        &self,
+        targets: I,
+        exclude: Option<&str>,
+    ) -> Vec<(String, u64, TransportKind, LinkTx)>
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
         let iter = targets.into_iter();
         let (lower, _) = iter.size_hint();
-        let mut out: Vec<(String, TransportKind, LinkTx)> = Vec::with_capacity(lower.min(32));
+        let mut out: Vec<(String, u64, TransportKind, LinkTx)> =
+            Vec::with_capacity(lower.min(32));
         let mut seen_large: Option<std::collections::HashSet<String>> = None;
 
         for raw in iter {
@@ -438,12 +590,12 @@ impl PeerRegistry {
                     continue;
                 }
             } else {
-                if out.iter().any(|(existing, _, _)| existing == id) {
+                if out.iter().any(|(existing, _, _, _)| existing == id) {
                     continue;
                 }
                 if out.len() >= 8 {
                     let mut set = std::collections::HashSet::with_capacity(out.len() * 2);
-                    for (existing, _, _) in &out {
+                    for (existing, _, _, _) in &out {
                         set.insert(existing.clone());
                     }
                     set.insert(id.to_string());
@@ -453,7 +605,7 @@ impl PeerRegistry {
 
             if let Some(entry) = self.peers.get(id) {
                 if let Some(h) = entry.links.get(&entry.info.active_transport) {
-                    out.push((id.to_string(), h.transport.clone(), h.tx.clone()));
+                    out.push((id.to_string(), h.link_id, h.transport.clone(), h.tx.clone()));
                 }
             }
         }
@@ -668,5 +820,39 @@ mod tests {
                 FrameType::StreamClose,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn link_channel_enforces_bulk_byte_budget_and_atomic_batch_reservation() {
+        // 32 slots available, but only 256 KiB total bulk byte budget.
+        let (tx, mut rx) = link_channel_with_byte_limit(8, 32, 256 * 1024, 16 * 1024, 8);
+
+        let mut big1 = Frame::new(FrameType::Data);
+        big1.payload = Bytes::from(vec![0xAA; 128 * 1024]);
+        let mut big2 = Frame::new(FrameType::Data);
+        big2.payload = Bytes::from(vec![0xBB; 128 * 1024]);
+        let mut big3 = Frame::new(FrameType::Data);
+        big3.payload = Bytes::from(vec![0xCC; 128 * 1024]);
+
+        assert!(tx.try_send(big1).is_ok());
+        assert!(tx.try_send(big2).is_ok());
+        // 3rd 128 KiB frame exceeds the 256 KiB byte budget even though 30 slots remain.
+        assert!(matches!(
+            tx.try_send(big3.clone()),
+            Err(mpsc::error::TrySendError::Full(_))
+        ));
+
+        // Draining 1 frame releases 128 KiB of budget immediately.
+        let popped = rx.recv().await.unwrap();
+        assert_eq!(popped.payload.len(), 128 * 1024);
+
+        // Atomic batch reservation for 2 x 128 KiB must fail cleanly without leaking permits.
+        assert!(matches!(
+            tx.try_reserve_bulk_batch(&[128 * 1024, 128 * 1024]),
+            Err(mpsc::error::TrySendError::Full(()))
+        ));
+        // A single 128 KiB reservation still succeeds because the failed batch released permits.
+        let res = tx.try_reserve_bulk_batch(&[128 * 1024]).expect("reserve 128 KiB");
+        res.commit(vec![big3]);
     }
 }

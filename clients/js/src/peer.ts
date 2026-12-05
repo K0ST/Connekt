@@ -1265,16 +1265,41 @@ export class ConnektPeer {
           }
         }
 
-        const outbound = this.outboundStreams.get(sid);
-        if (outbound) {
-          this.outboundStreams.delete(sid);
-          outbound._onRemoteClose(errCode ?? "STREAM_CANCELLED", errMsg ?? "Stream closed by remote");
+        // Clean EOF (`!isErr`) can only close an inbound stream from the Hub/sender.
+        if (!isErr) {
+          const inbound = this.inboundStreams.get(sid);
+          if (inbound) {
+            this.inboundStreams.delete(sid);
+            inbound._pushClose(true, undefined, undefined);
+          }
           break;
         }
-        const inbound = this.inboundStreams.get(sid);
-        if (inbound) {
-          this.inboundStreams.delete(sid);
-          inbound._pushClose(!isErr, errCode, errMsg);
+
+        const preferOutbound = (sid & 1) === 1;
+        if (preferOutbound) {
+          const outbound = this.outboundStreams.get(sid);
+          if (outbound) {
+            this.outboundStreams.delete(sid);
+            outbound._onRemoteClose(errCode ?? "STREAM_CANCELLED", errMsg ?? "Stream closed by remote");
+            break;
+          }
+          const inbound = this.inboundStreams.get(sid);
+          if (inbound) {
+            this.inboundStreams.delete(sid);
+            inbound._pushClose(false, errCode, errMsg);
+          }
+        } else {
+          const inbound = this.inboundStreams.get(sid);
+          if (inbound) {
+            this.inboundStreams.delete(sid);
+            inbound._pushClose(false, errCode, errMsg);
+            break;
+          }
+          const outbound = this.outboundStreams.get(sid);
+          if (outbound) {
+            this.outboundStreams.delete(sid);
+            outbound._onRemoteClose(errCode ?? "STREAM_CANCELLED", errMsg ?? "Stream closed by remote");
+          }
         }
         break;
       }
@@ -1345,10 +1370,10 @@ export class ConnektPeer {
     return id;
   }
 
+  /** Allocates ODD non-zero stream IDs (1, 3, 5, ...), disjoint from Hub-allocated EVEN IDs. */
   private allocStreamId(): number {
-    const id = this.streamSeq;
-    this.streamSeq = (this.streamSeq + 1) & 0x7fffffff;
-    if (this.streamSeq === 0) this.streamSeq = 1;
+    const id = (this.streamSeq & 0x7fffffff) | 1;
+    this.streamSeq = ((id + 2) & 0x7fffffff) | 1;
     return id;
   }
 

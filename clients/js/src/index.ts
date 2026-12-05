@@ -594,7 +594,8 @@ export class ConnektClient {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new ConnektError("PEER_OFFLINE", "Control WebSocket is not connected");
     }
-    const streamId = this.streamSeq++;
+    const streamId = (this.streamSeq & 0x7fffffff) | 1;
+    this.streamSeq = ((streamId + 2) & 0x7fffffff) | 1;
     const stream = new OutboundStream(this, streamId, ch);
     this.outboundStreams.set(streamId, stream);
     this.ws.send(JSON.stringify({ action: "stream_open", stream_id: streamId, dst, ch, meta }));
@@ -775,16 +776,39 @@ export class ConnektClient {
         const ok = Boolean(msg.ok);
         const errCode = msg.err_code ? String(msg.err_code) : undefined;
         const errMsg = msg.err_msg ? String(msg.err_msg) : undefined;
-        const inbound = this.inboundStreams.get(sid);
-        if (inbound) {
-          this.inboundStreams.delete(sid);
-          inbound._pushClose(ok, errCode, errMsg);
+        if (ok) {
+          const inbound = this.inboundStreams.get(sid);
+          if (inbound) {
+            this.inboundStreams.delete(sid);
+            inbound._pushClose(true, undefined, undefined);
+          }
           break;
         }
-        const outbound = this.outboundStreams.get(sid);
-        if (outbound && !ok) {
-          this.outboundStreams.delete(sid);
-          outbound._onRemoteClose(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error");
+        const preferOutbound = (sid & 1) === 1;
+        if (preferOutbound) {
+          const outbound = this.outboundStreams.get(sid);
+          if (outbound) {
+            this.outboundStreams.delete(sid);
+            outbound._onRemoteClose(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error");
+            break;
+          }
+          const inbound = this.inboundStreams.get(sid);
+          if (inbound) {
+            this.inboundStreams.delete(sid);
+            inbound._pushClose(false, errCode, errMsg);
+          }
+        } else {
+          const inbound = this.inboundStreams.get(sid);
+          if (inbound) {
+            this.inboundStreams.delete(sid);
+            inbound._pushClose(false, errCode, errMsg);
+            break;
+          }
+          const outbound = this.outboundStreams.get(sid);
+          if (outbound) {
+            this.outboundStreams.delete(sid);
+            outbound._onRemoteClose(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error");
+          }
         }
         break;
       }

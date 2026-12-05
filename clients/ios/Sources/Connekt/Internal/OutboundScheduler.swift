@@ -13,14 +13,24 @@ internal final class OutboundScheduler: @unchecked Sendable {
     static let defaultHighPriorityBurstLimit = 8
 
     private final class Entry: @unchecked Sendable {
+        let entryId: UInt64
         let frame: Frame
         let explicitLink: FrameLink?
         let completion: CheckedContinuation<Void, Error>?
+        let shouldSend: (@Sendable () -> Bool)?
 
-        init(frame: Frame, explicitLink: FrameLink?, completion: CheckedContinuation<Void, Error>?) {
+        init(
+            entryId: UInt64,
+            frame: Frame,
+            explicitLink: FrameLink?,
+            completion: CheckedContinuation<Void, Error>?,
+            shouldSend: (@Sendable () -> Bool)? = nil
+        ) {
+            self.entryId = entryId
             self.frame = frame
             self.explicitLink = explicitLink
             self.completion = completion
+            self.shouldSend = shouldSend
         }
     }
 
@@ -34,10 +44,11 @@ internal final class OutboundScheduler: @unchecked Sendable {
     private var running = false
     private var pumping = false
     private var highStreak = 0
+    private var nextId: UInt64 = 1
     private var highQueue: [Entry] = []
     private var bulkQueue: [Entry] = []
-    private var highSpaceWaiters: [CheckedContinuation<Void, Error>] = []
-    private var bulkSpaceWaiters: [CheckedContinuation<Void, Error>] = []
+    private var highSpaceWaiters: [(UInt64, CheckedContinuation<Void, Error>)] = []
+    private var bulkSpaceWaiters: [(UInt64, CheckedContinuation<Void, Error>)] = []
 
     init(
         highCapacity: Int = defaultHighCapacity,
@@ -62,7 +73,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
     func stop(reason: String = "ConnektClient stopped") {
         let err = ConnektError(.peerOffline, reason)
         let pendingEntries: [Entry]
-        let waiters: [CheckedContinuation<Void, Error>]
+        let waiters: [(UInt64, CheckedContinuation<Void, Error>)]
 
         lock.lock()
         running = false
@@ -75,7 +86,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
         bulkSpaceWaiters.removeAll()
         lock.unlock()
 
-        for waiter in waiters {
+        for (_, waiter) in waiters {
             waiter.resume(throwing: err)
         }
         for entry in pendingEntries {
@@ -110,18 +121,20 @@ internal final class OutboundScheduler: @unchecked Sendable {
             lock.unlock()
             return false
         }
+        let id = nextId
+        nextId &+= 1
         if useHigh {
             guard highQueue.count < highCapacity else {
                 lock.unlock()
                 return false
             }
-            highQueue.append(Entry(frame: frame, explicitLink: explicitLink, completion: nil))
+            highQueue.append(Entry(entryId: id, frame: frame, explicitLink: explicitLink, completion: nil))
         } else {
             guard bulkQueue.count < bulkCapacity else {
                 lock.unlock()
                 return false
             }
-            bulkQueue.append(Entry(frame: frame, explicitLink: explicitLink, completion: nil))
+            bulkQueue.append(Entry(entryId: id, frame: frame, explicitLink: explicitLink, completion: nil))
         }
         if !pumping {
             pumping = true
@@ -135,75 +148,158 @@ internal final class OutboundScheduler: @unchecked Sendable {
         return true
     }
 
-    /// Reliable suspending enqueue with lane-specific backpressure and write error propagation.
+    /// Reliable suspending enqueue with lane-specific backpressure, cancellation support,
+    /// optional pre-send validity guard, and write error propagation.
     func enqueueReliable(
         _ frame: Frame,
         forceHigh: Bool = false,
         forceBulk: Bool = false,
-        explicitLink: FrameLink? = nil
+        explicitLink: FrameLink? = nil,
+        shouldSend: (@Sendable () -> Bool)? = nil
     ) async throws {
         let useHigh = forceHigh || (!forceBulk && isHighPriority(frame))
 
         // Wait until the chosen lane has free capacity.
         while true {
-            let needsWait: Bool = try lock.withLock {
+            try Task.checkCancellation()
+            if let check = shouldSend, !check() {
+                throw CancellationError()
+            }
+            let (needsWait, waiterId): (Bool, UInt64) = try lock.withLock {
                 guard running else {
                     throw ConnektError(.peerOffline, "ConnektClient is not started")
                 }
                 let count = useHigh ? highQueue.count : bulkQueue.count
                 let cap = useHigh ? highCapacity : bulkCapacity
-                return count >= cap
+                let id = nextId
+                nextId &+= 1
+                return (count >= cap, id)
             }
             if !needsWait {
                 break
             }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    lock.lock()
+                    if Task.isCancelled || (shouldSend != nil && !shouldSend!()) {
+                        lock.unlock()
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    if !running {
+                        lock.unlock()
+                        cont.resume(throwing: ConnektError(.peerOffline, "ConnektClient is not started"))
+                        return
+                    }
+                    let count = useHigh ? highQueue.count : bulkQueue.count
+                    let cap = useHigh ? highCapacity : bulkCapacity
+                    if count < cap {
+                        lock.unlock()
+                        cont.resume()
+                        return
+                    }
+                    if useHigh {
+                        highSpaceWaiters.append((waiterId, cont))
+                    } else {
+                        bulkSpaceWaiters.append((waiterId, cont))
+                    }
+                    lock.unlock()
+                }
+            } onCancel: { [weak self] in
+                guard let self else { return }
+                let cancelled: CheckedContinuation<Void, Error>?
+                self.lock.lock()
+                if useHigh {
+                    if let idx = self.highSpaceWaiters.firstIndex(where: { $0.0 == waiterId }) {
+                        cancelled = self.highSpaceWaiters.remove(at: idx).1
+                    } else {
+                        cancelled = nil
+                    }
+                } else {
+                    if let idx = self.bulkSpaceWaiters.firstIndex(where: { $0.0 == waiterId }) {
+                        cancelled = self.bulkSpaceWaiters.remove(at: idx).1
+                    } else {
+                        cancelled = nil
+                    }
+                }
+                self.lock.unlock()
+                cancelled?.resume(throwing: CancellationError())
+            }
+        }
+
+        try Task.checkCancellation()
+        if let check = shouldSend, !check() {
+            throw CancellationError()
+        }
+
+        let entryId: UInt64 = lock.withLock {
+            let id = nextId
+            nextId &+= 1
+            return id
+        }
+
+        // Enqueue and await completion of the actual transport write (cancellable while queued).
+        try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                var shouldStartPump = false
                 lock.lock()
+                if Task.isCancelled || (shouldSend != nil && !shouldSend!()) {
+                    lock.unlock()
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
                 if !running {
                     lock.unlock()
                     cont.resume(throwing: ConnektError(.peerOffline, "ConnektClient is not started"))
                     return
                 }
-                let count = useHigh ? highQueue.count : bulkQueue.count
-                let cap = useHigh ? highCapacity : bulkCapacity
-                if count < cap {
-                    lock.unlock()
-                    cont.resume()
-                    return
-                }
+                let entry = Entry(
+                    entryId: entryId,
+                    frame: frame,
+                    explicitLink: explicitLink,
+                    completion: cont,
+                    shouldSend: shouldSend
+                )
                 if useHigh {
-                    highSpaceWaiters.append(cont)
+                    highQueue.append(entry)
                 } else {
-                    bulkSpaceWaiters.append(cont)
+                    bulkQueue.append(entry)
+                }
+                if !pumping {
+                    pumping = true
+                    shouldStartPump = true
                 }
                 lock.unlock()
-            }
-        }
 
-        // Enqueue and await completion of the actual transport write.
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            var shouldStartPump = false
-            lock.lock()
-            if !running {
-                lock.unlock()
-                cont.resume(throwing: ConnektError(.peerOffline, "ConnektClient is not started"))
-                return
+                if shouldStartPump {
+                    spawnPump()
+                }
             }
-            let entry = Entry(frame: frame, explicitLink: explicitLink, completion: cont)
+        } onCancel: { [weak self] in
+            guard let self else { return }
+            let removed: Entry?
+            let spaceWaiter: CheckedContinuation<Void, Error>?
+            self.lock.lock()
             if useHigh {
-                highQueue.append(entry)
+                if let idx = self.highQueue.firstIndex(where: { $0.entryId == entryId }) {
+                    removed = self.highQueue.remove(at: idx)
+                    spaceWaiter = self.highSpaceWaiters.isEmpty ? nil : self.highSpaceWaiters.removeFirst().1
+                } else {
+                    removed = nil
+                    spaceWaiter = nil
+                }
             } else {
-                bulkQueue.append(entry)
+                if let idx = self.bulkQueue.firstIndex(where: { $0.entryId == entryId }) {
+                    removed = self.bulkQueue.remove(at: idx)
+                    spaceWaiter = self.bulkSpaceWaiters.isEmpty ? nil : self.bulkSpaceWaiters.removeFirst().1
+                } else {
+                    removed = nil
+                    spaceWaiter = nil
+                }
             }
-            if !pumping {
-                pumping = true
-                shouldStartPump = true
-            }
-            lock.unlock()
-
-            if shouldStartPump {
-                spawnPump()
-            }
+            self.lock.unlock()
+            spaceWaiter?.resume()
+            removed?.completion?.resume(throwing: CancellationError())
         }
     }
 
@@ -221,6 +317,11 @@ internal final class OutboundScheduler: @unchecked Sendable {
             }
             guard let entry else {
                 return
+            }
+
+            if let check = entry.shouldSend, !check() {
+                entry.completion?.resume(throwing: CancellationError())
+                continue
             }
 
             let target = entry.explicitLink ?? selectLink()
@@ -251,7 +352,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
         if highPriorityBurstLimit > 0 && highStreak >= highPriorityBurstLimit && !bulkQueue.isEmpty {
             let entry = bulkQueue.removeFirst()
             highStreak = 0
-            let waiter = bulkSpaceWaiters.isEmpty ? nil : bulkSpaceWaiters.removeFirst()
+            let waiter = bulkSpaceWaiters.isEmpty ? nil : bulkSpaceWaiters.removeFirst().1
             return (entry, waiter)
         }
 
@@ -259,7 +360,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
         if !highQueue.isEmpty {
             let entry = highQueue.removeFirst()
             highStreak += 1
-            let waiter = highSpaceWaiters.isEmpty ? nil : highSpaceWaiters.removeFirst()
+            let waiter = highSpaceWaiters.isEmpty ? nil : highSpaceWaiters.removeFirst().1
             return (entry, waiter)
         }
 
@@ -267,7 +368,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
         if !bulkQueue.isEmpty {
             let entry = bulkQueue.removeFirst()
             highStreak = 0
-            let waiter = bulkSpaceWaiters.isEmpty ? nil : bulkSpaceWaiters.removeFirst()
+            let waiter = bulkSpaceWaiters.isEmpty ? nil : bulkSpaceWaiters.removeFirst().1
             return (entry, waiter)
         }
 

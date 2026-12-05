@@ -159,4 +159,37 @@ final class QosSchedulingTests: XCTestCase {
             )
         }
     }
+
+    func testCancelledOrExpiredReliableEnqueueNeverTransmitsStaleRequestFrame() async throws {
+        let link = ThrottledMockLink(delayMs: 120)
+        let scheduler = OutboundScheduler(
+            highCapacity: 4,
+            bulkCapacity: 4,
+            priorityPayloadThreshold: 16 * 1024,
+            highPriorityBurstLimit: 8,
+            selectLink: { link }
+        )
+        scheduler.start()
+        defer { scheduler.stop() }
+
+        // Put 2 slow high-priority frames ahead of our request so it waits in queue.
+        XCTAssertTrue(scheduler.enqueueBestEffort(Frame(type: .data, payload: Data("pad-1".utf8))))
+        XCTAssertTrue(scheduler.enqueueBestEffort(Frame(type: .data, payload: Data("pad-2".utf8))))
+
+        let sendTask = Task {
+            let reqFrame = Frame(type: .req, reqId: 77, payload: Data("do-once".utf8))
+            try await scheduler.enqueueReliable(reqFrame, shouldSend: { !Task.isCancelled })
+        }
+
+        // Cancel before the 2 padding frames finish writing (simulating request timeout).
+        try await Task.sleep(nanoseconds: 30_000_000)
+        sendTask.cancel()
+        _ = await sendTask.result
+
+        // Wait for padding frames to finish draining; verify the cancelled REQ was NEVER sent.
+        try await Task.sleep(nanoseconds: 380_000_000)
+        let sent = link.frames
+        XCTAssertEqual(sent.count, 2, "only the 2 padding frames should be sent, never the cancelled REQ")
+        XCTAssertFalse(sent.contains(where: { $0.type == .req && $0.reqId == 77 }))
+    }
 }

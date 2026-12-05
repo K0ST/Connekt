@@ -676,23 +676,46 @@ async fn handle_client_action(
             err_code,
             err_msg,
         } => {
-            // Case 1: Closing/aborting a PC-originated outbound stream.
-            if let Some(outbound) = session.outbound_streams.lock().await.remove(&stream_id) {
-                if ok {
+            // Clean EOF (`ok == true`) can only close a PC-originated outbound stream.
+            if ok {
+                let outbound = session.outbound_streams.lock().await.remove(&stream_id);
+                if let Some(outbound) = outbound {
                     let _ = outbound.close().await;
-                } else {
-                    let _ = outbound
-                        .abort(err_msg.unwrap_or_else(|| "aborted by control client".to_string()))
-                        .await;
                 }
                 return;
             }
 
-            // Case 2: Rejecting/cancelling a Peer-originated inbound stream.
-            if let Some(cancel_tx) = session.inbound_cancels.lock().await.remove(&stream_id) {
-                let code = err_code.unwrap_or(ErrorCode::StreamCancelled);
-                let msg = err_msg.unwrap_or_else(|| "cancelled by control client".to_string());
-                let _ = cancel_tx.send((code, msg));
+            // For error/cancel closes, prefer direction by stream_id parity (EVEN = Hub inbound,
+            // ODD = Control client outbound) with fallback for legacy control clients.
+            let prefer_inbound = (stream_id & 1) == 0;
+            if prefer_inbound {
+                let cancel_tx = session.inbound_cancels.lock().await.remove(&stream_id);
+                if let Some(cancel_tx) = cancel_tx {
+                    let code = err_code.unwrap_or(ErrorCode::StreamCancelled);
+                    let msg = err_msg.unwrap_or_else(|| "cancelled by control client".to_string());
+                    let _ = cancel_tx.send((code, msg));
+                    return;
+                }
+                let outbound = session.outbound_streams.lock().await.remove(&stream_id);
+                if let Some(outbound) = outbound {
+                    let _ = outbound
+                        .abort(err_msg.unwrap_or_else(|| "aborted by control client".to_string()))
+                        .await;
+                }
+            } else {
+                let outbound = session.outbound_streams.lock().await.remove(&stream_id);
+                if let Some(outbound) = outbound {
+                    let _ = outbound
+                        .abort(err_msg.unwrap_or_else(|| "aborted by control client".to_string()))
+                        .await;
+                    return;
+                }
+                let cancel_tx = session.inbound_cancels.lock().await.remove(&stream_id);
+                if let Some(cancel_tx) = cancel_tx {
+                    let code = err_code.unwrap_or(ErrorCode::StreamCancelled);
+                    let msg = err_msg.unwrap_or_else(|| "cancelled by control client".to_string());
+                    let _ = cancel_tx.send((code, msg));
+                }
             }
         }
         ClientAction::RegisterStream { ch } => {

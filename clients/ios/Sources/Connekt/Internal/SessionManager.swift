@@ -37,22 +37,49 @@ internal final class SessionManager: @unchecked Sendable {
     private final class PendingRequestBox: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<Payload, Error>?
-        var timeoutTask: Task<Void, Never>?
+        private var resolved = false
+        private var timeoutTask: Task<Void, Never>?
+        private var sendTask: Task<Void, Never>?
 
         init(_ continuation: CheckedContinuation<Payload, Error>) {
             self.continuation = continuation
         }
 
+        var isResolved: Bool {
+            lock.withLock { resolved }
+        }
+
+        func attach(timeoutTask: Task<Void, Never>, sendTask: Task<Void, Never>) {
+            var cancelBoth = false
+            lock.lock()
+            if resolved {
+                cancelBoth = true
+            } else {
+                self.timeoutTask = timeoutTask
+                self.sendTask = sendTask
+            }
+            lock.unlock()
+            if cancelBoth {
+                timeoutTask.cancel()
+                sendTask.cancel()
+            }
+        }
+
         func resume(with result: Result<Payload, Error>) {
             let cont: CheckedContinuation<Payload, Error>?
             let timer: Task<Void, Never>?
+            let sender: Task<Void, Never>?
             lock.lock()
+            resolved = true
             cont = continuation
             continuation = nil
             timer = timeoutTask
             timeoutTask = nil
+            sender = sendTask
+            sendTask = nil
             lock.unlock()
             timer?.cancel()
+            sender?.cancel()
             cont?.resume(with: result)
         }
     }
@@ -313,27 +340,40 @@ internal final class SessionManager: @unchecked Sendable {
         let hdr = RouteHeader(src: peerId, dst: to, ch: channel)
         let frame = try Frame.withJsonHeader(type: .req, headerObj: hdr, payload: data, reqId: reqId)
 
-        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Payload, Error>) in
-            let box = PendingRequestBox(cont)
-            lock.withLock { pendingRequests[reqId] = box }
-
-            let nsTimeout = UInt64(max(100, effectiveTimeoutMs)) * 1_000_000
-            box.timeoutTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: nsTimeout)
-                guard !Task.isCancelled, let self else { return }
-                let expired = self.lock.withLock { self.pendingRequests.removeValue(forKey: reqId) }
-                expired?.resume(with: .failure(ConnektError(.timeout, "Request timed out after \(effectiveTimeoutMs)ms")))
-            }
-
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    try await self.scheduler.enqueueReliable(frame)
-                } catch {
-                    let removed = self.lock.withLock { self.pendingRequests.removeValue(forKey: reqId) }
-                    removed?.resume(with: .failure(error))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Payload, Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
                 }
+                let box = PendingRequestBox(cont)
+                lock.withLock { pendingRequests[reqId] = box }
+
+                let nsTimeout = UInt64(max(1, effectiveTimeoutMs)) * 1_000_000
+                let timerTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: nsTimeout)
+                    guard !Task.isCancelled, let self else { return }
+                    let expired = self.lock.withLock { self.pendingRequests.removeValue(forKey: reqId) }
+                    expired?.resume(with: .failure(ConnektError(.timeout, "Request timed out after \(effectiveTimeoutMs)ms")))
+                }
+
+                let sendTask = Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try await self.scheduler.enqueueReliable(frame, shouldSend: { !box.isResolved })
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        let removed = self.lock.withLock { self.pendingRequests.removeValue(forKey: reqId) }
+                        removed?.resume(with: .failure(error))
+                    }
+                }
+                box.attach(timeoutTask: timerTask, sendTask: sendTask)
             }
+        } onCancel: { [weak self] in
+            guard let self else { return }
+            let cancelled = self.lock.withLock { self.pendingRequests.removeValue(forKey: reqId) }
+            cancelled?.resume(with: .failure(CancellationError()))
         }
     }
 
@@ -728,18 +768,32 @@ internal final class SessionManager: @unchecked Sendable {
             let errCode = ErrorCode.fromWire(hdr?.errCode)
             let errMsg = hdr?.errMsg ?? "Stream closed with error"
 
+            // Clean EOF (`!isError`) can ONLY close an inbound stream from the Hub/sender.
+            if !frame.isError {
+                let inbound: InboundStream? = lock.withLock { inboundStreams.removeValue(forKey: sid) }
+                inbound?.finish(error: nil)
+                return
+            }
+
+            // Error close disambiguates direction by stream_id parity (ODD = client outbound,
+            // EVEN = hub inbound), with fallback to the opposite table for legacy hubs.
+            let preferOutbound = (sid & 1) == 1
             let outbound: OutboundStream?
             let inbound: InboundStream?
             lock.lock()
-            outbound = outboundStreams.removeValue(forKey: sid)
-            inbound = inboundStreams.removeValue(forKey: sid)
+            if preferOutbound {
+                outbound = outboundStreams.removeValue(forKey: sid)
+                inbound = outbound == nil ? inboundStreams.removeValue(forKey: sid) : nil
+            } else {
+                inbound = inboundStreams.removeValue(forKey: sid)
+                outbound = inbound == nil ? outboundStreams.removeValue(forKey: sid) : nil
+            }
             lock.unlock()
 
             if let outbound {
                 outbound.onRemoteTerminated(code: errCode, message: errMsg)
-            }
-            if let inbound {
-                inbound.finish(error: frame.isError ? ConnektError(errCode, errMsg) : nil)
+            } else if let inbound {
+                inbound.finish(error: ConnektError(errCode, errMsg))
             }
 
         case .hello:
@@ -1076,10 +1130,10 @@ internal final class SessionManager: @unchecked Sendable {
         return id
     }
 
+    /// Allocates an ODD non-zero stream ID (`1, 3, 5, ...`), disjoint from Hub-allocated EVEN IDs.
     private func allocStreamIdLocked() -> UInt32 {
-        let id = nextStreamId
-        nextStreamId = (nextStreamId &+ 1) & 0x7FFF_FFFF
-        if nextStreamId == 0 { nextStreamId = 1 }
+        let id = nextStreamId | 1
+        nextStreamId = ((id &+ 2) & 0x7FFF_FFFF) | 1
         return id
     }
 }
