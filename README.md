@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Zero-config USB + LAN cross-device communication SDK for PC, Android, iOS, and Web.</strong>
+  <strong>High-efficiency, zero-config USB + LAN cross-device communication SDK for PC, Android, iOS, and Web.</strong>
 </p>
 
 <p align="center">
@@ -42,11 +42,11 @@
 
 ## Why Connekt
 
-Replace ad-hoc `adb forward` scripts, flaky LAN discovery, and mismatched framing with one binary wire protocol (`CK v1`), a Rust Hub, and thin native SDKs.
+Connekt breaks down communication barriers across PC, Android, iOS, and Web — letting your devices exchange messages, requests, and binary streams through one unified SDK. Built for **debugging, development, and production** workflows alike.
 
 - **USB + LAN hot-standby failover** — Bridges Android (`ADB reverse`) and iOS (`usbmuxd`) over USB, merges optional LAN WebSockets (`UDP` / `Bonjour`), and fails over seamlessly on unplug.
-- **Three orthogonal primitives** — Uniform channel-scoped `Messages`, `Request / Reply`, and `Binary Streams` across Rust, Kotlin, Swift, TypeScript, and Python.
-- **Zero-copy multicast & P2P relay** — Address a peer, subset `[peerA, peerB]`, or `*`; the Rust Hub fans out via `Bytes` clones and relays Peer-to-Peer across Android, iOS, and Web.
+- **Three orthogonal primitives** — Uniform channel-scoped `Messages`, `Request / Response`, and `Binary Streams` across Rust, Kotlin, Swift, TypeScript, and Python.
+- **Zero-copy multicast & P2P relay** — Address a single peer, a subset `[peerA, peerB]`, or `*`; the Hub fans out with zero payload copies and relays Peer-to-Peer across Android, iOS, and Web.
 - **Zero-root, multi-app safe** — Works on unrooted devices without interfering with `adb logcat` or Android Studio; multiple apps connect side-by-side.
 - **Production `no-op` builds** — Pure SDKs with zero demo code; `connekt-sdk-no-op` (Android) and `ConnektNoOp` (iOS) compile out cleanly without `#if DEBUG` guards.
 
@@ -54,13 +54,13 @@ Replace ad-hoc `adb forward` scripts, flaky LAN discovery, and mismatched framin
 
 ## Primitives
 
-Channel-scoped (`channel("...")`) over a 19-byte big-endian binary header (`CK v1`, up to 16 MiB/frame):
+Every interaction is scoped to a named channel (`channel("...")`) over a compact binary wire protocol (see [Wire Protocol](docs/protocol.md) for framing details):
 
-| Primitive | API | Targeting | Wire Semantics | Typical Use Cases |
+| Primitive | API | Targeting | Delivery Semantics | Typical Use Cases |
 | :--- | :--- | :--- | :--- | :--- |
-| **Messages** | `post` / `send` / `onMessage` | Peer, subset, or `*` | Single `DATA` frame; zero-copy Hub `Bytes` fan-out | Telemetry, logs, state sync, 60fps input |
-| **Request / Reply** | `request` / `onRequest` | Single peer (bidirectional) | Correlated `REQ`/`RESP`, deadline timeout, structured `ErrorCode` | Remote commands, queries, device control |
-| **Binary Streams** | `openStream` / `onStream` | Peer, subset, or `*` | 0-RTT `STREAM_OPEN` with `meta`, 64 KiB `STREAM_CHUNK`, early `reject()` / `cancel()` | File transfers, live video/audio, large dumps |
+| **Messages** | `post` / `send` / `onMessage` | Peer, subset, or `*` | Fire-and-forget; zero-copy Hub fan-out | Telemetry, logs, state sync, 60fps input |
+| **Request / Response** | `request` / `onRequest` | Single peer (bidirectional) | Correlated async RPC with timeout & typed errors | Remote commands, queries, device control |
+| **Binary Streams** | `openStream` / `onStream` | Peer, subset, or `*` | Chunked transfer with metadata, backpressure & early `reject()` / `cancel()` | File transfers, live video/audio, large dumps |
 
 ---
 
@@ -125,7 +125,7 @@ Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png")).use {
 
 ### 3. TypeScript (`@connekt/client`)
 
-Zero dependencies (Node 22.6+ and modern browsers), with subpaths for Control, Sidecar, Browser Peer, and `CK v1` Protocol:
+Zero dependencies (Node 22.6+ and modern browsers), with subpaths for Control, Sidecar, Browser Peer, and Wire Protocol:
 
 ```ts
 import { spawnDaemon } from "@connekt/client/sidecar";
@@ -197,7 +197,7 @@ s.write(png_bytes).await?; s.close().await?;
 | [`connekt-hub`](server/connekt-hub/) | Rust | Full or `--no-default-features` headless binary | Axum, Clap | — | [Control API](docs/control-api.md) |
 | [`connekt-sdk`](clients/android/) | Kotlin (API 21+) | ADB Reverse + LAN WS + UDP discovery | Coroutines | `connekt-sdk-no-op` | [API Contract](docs/api.md) |
 | [`Connekt`](clients/ios/) | Swift (iOS 15+ / macOS 13+) | usbmuxd USB + LAN WS + Bonjour | **0** | `ConnektNoOp` | [API Contract](docs/api.md) |
-| [`@connekt/client`](clients/js/) | TypeScript (Node 22.6+ / Web) | Control, Sidecar, Browser Peer, `CK v1` | **0** | — | [JS / TS Guide](clients/js/README.md) |
+| [`@connekt/client`](clients/js/) | TypeScript (Node 22.6+ / Web) | Control, Sidecar, Browser Peer, Protocol | **0** | — | [JS / TS Guide](clients/js/README.md) |
 | [`connekt`](clients/python/) | Python 3.9+ | Control API + Sidecar | **0** (stdlib) | — | [Python Guide](clients/python/README.md) |
 
 ---
@@ -254,7 +254,7 @@ connekt/
 ## Documentation
 
 - **[Unified API Contract](docs/api.md)** — Cross-platform API across all 6 targets.
-- **[Wire Protocol (`CK v1`)](docs/protocol.md)** — Binary framing, multicast `DATA`, `REQ`/`RESP`, and `STREAM_*`.
+- **[Wire Protocol Specification](docs/protocol.md)** — Compact binary framing, header layout, and stream lifecycle.
 - **[PC Control API](docs/control-api.md)** — REST endpoints, `/api/v1/control` WS events, and binary streams.
 - **[Releasing Guide](docs/releasing.md)** — Local staging, consumer tests, and registry publishing.
 - **[JS / TS SDK Guide](clients/js/README.md)** · **[Python SDK Guide](clients/python/README.md)** · **[Design System](docs/design-system.md)**
@@ -263,7 +263,7 @@ connekt/
 
 ## Roadmap
 
-- [x] `CK v1` binary protocol (`Messages`, `Request / Reply`, `Binary Streams`)
+- [x] Compact binary wire protocol (`Messages`, `Request / Response`, `Binary Streams`)
 - [x] Rust Hub (`connekt-core` + full & headless `connekt-hub`)
 - [x] Dual-link USB (`ADB reverse` / `usbmuxd`) + LAN (`WS` / `UDP` / `Bonjour`) failover
 - [x] Pure SDKs across Android (`+no-op`), iOS (`+ConnektNoOp`), TypeScript, and Python
