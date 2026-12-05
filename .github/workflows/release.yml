@@ -77,11 +77,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             ext: ""
             archive: tar.gz
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             ext: ""
             archive: tar.gz
@@ -177,7 +177,7 @@ jobs:
   github-release:
     name: Create GitHub Release
     needs: [verify, build-hub-binaries, build-android-demo]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || needs.verify.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -194,10 +194,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ needs.verify.outputs.tag }}"
-          gh release create "$TAG" all-artifacts/* \
-            --repo "${{ github.repository }}" \
-            --title "Connekt $TAG" \
-            --generate-notes
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" all-artifacts/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" all-artifacts/* \
+              --repo "${{ github.repository }}" \
+              --title "Connekt $TAG" \
+              --generate-notes
+          fi
 
   publish-maven-central:
     name: Publish Android SDK to Maven Central
@@ -205,16 +209,31 @@ jobs:
     if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_MAVEN_CENTRAL == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Check if version already published on Maven Central
+        id: check
+        run: |
+          VER="${{ needs.verify.outputs.version }}"
+          if curl -sf "https://repo1.maven.org/maven2/dev/mobra/connekt/connekt-sdk/${VER}/connekt-sdk-${VER}.pom" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "dev.mobra.connekt:connekt-sdk:${VER} already exists on Maven Central; skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.check.outputs.exists != 'true'
 
       - uses: actions/setup-java@v4
+        if: steps.check.outputs.exists != 'true'
         with:
           distribution: temurin
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.check.outputs.exists != 'true'
 
       - name: Publish connekt-sdk & connekt-sdk-no-op to Central Portal
+        if: steps.check.outputs.exists != 'true'
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
@@ -246,16 +265,26 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          npm run build
-          npm publish --access public
+          VER="${{ needs.verify.outputs.version }}"
+          if npm view "@connekt/client@${VER}" version >/dev/null 2>&1; then
+            echo "@connekt/client@${VER} already published; skipping."
+          else
+            npm run build
+            npm publish --access public
+          fi
 
       - name: Publish connekt umbrella package
         working-directory: clients/js/connekt
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          sleep 10
-          npm publish --access public
+          VER="${{ needs.verify.outputs.version }}"
+          if npm view "connekt@${VER}" version >/dev/null 2>&1; then
+            echo "connekt@${VER} already published; skipping."
+          else
+            sleep 10
+            npm publish --access public
+          fi
 
   publish-pypi:
     name: Publish connekt to PyPI (OIDC)
@@ -265,16 +294,31 @@ jobs:
     permissions:
       id-token: write
     steps:
+      - name: Check if version already published on PyPI
+        id: check
+        run: |
+          VER="${{ needs.verify.outputs.version }}"
+          if curl -sf "https://pypi.org/pypi/connekt/${VER}/json" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "connekt==${VER} already exists on PyPI; skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.check.outputs.exists != 'true'
 
       - uses: actions/setup-python@v5
+        if: steps.check.outputs.exists != 'true'
         with:
           python-version: "3.11"
 
       - name: Build Python wheel & sdist
+        if: steps.check.outputs.exists != 'true'
         run: python3 tools/release/build-python.py dist-python
 
       - name: Publish to PyPI via Trusted Publishing
+        if: steps.check.outputs.exists != 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist-python
@@ -285,11 +329,25 @@ jobs:
     if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_CRATES_PUBLISH == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Check if version already published on crates.io
+        id: check
+        run: |
+          VER="${{ needs.verify.outputs.version }}"
+          if curl -sf -A "connekt-ci" "https://crates.io/api/v1/crates/connekt-core/${VER}" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "connekt-core ${VER} already exists on crates.io; skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.check.outputs.exists != 'true'
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.check.outputs.exists != 'true'
 
       - name: Publish connekt-core
+        if: steps.check.outputs.exists != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --manifest-path server/Cargo.toml -p connekt-core
