@@ -89,32 +89,48 @@ Every interaction is scoped to a named channel (`channel("...")`) over a compact
 
 ## Quick Start
 
-> **Convention**: Peer SDKs (Android, iOS, Browser) default to `Target.PC` / `Target.pc` (`send(data, to)`). Control SDKs (TS, Python, Rust) take an explicit target first (`send(to, data)`).
-
-### 0. Start the Hub
+### 1. Start the Hub
 
 ```bash
-make server           # Full Hub + Web Debugger (:9527) and H5 Companion (/m)
-make server-headless  # Pure headless Hub / Sidecar (zero Web UI)
+make server           # Hub + Web Debugger (:9527) & H5 Companion (/m)
+make server-headless  # Headless Hub / Sidecar only (no Web UI)
 ```
 
-### 1. iOS (`Swift` / SwiftPM)
+### 2. Connect a Device (Mobile & Web Peers)
 
-Link `Connekt` (Debug) and `ConnektNoOp` (Release) from [`clients/ios/Package.swift`](clients/ios/Package.swift) (iOS 15+, macOS 13+, 0 deps, `PrivacyInfo.xcprivacy`):
+> Peer SDKs target the PC Hub by default (`Target.PC` / `Target.pc`).
+
+<details open>
+<summary><strong>iOS — Swift (<code>Connekt</code> / <code>ConnektNoOp</code>)</strong> &nbsp;&middot;&nbsp; SwiftPM, 0 deps</summary>
+
+Link `Connekt` (Debug) and `ConnektNoOp` (Release) from [`clients/ios/Package.swift`](clients/ios/Package.swift).
 
 ```swift
 import Connekt
 
-Connekt.start() // USB via usbmuxd; pass `{ $0.enableLan = true }` for LAN failover
+// Start over USB (pass `{ $0.enableLan = true }` for Wi-Fi failover)
+Connekt.start()
+
+// 1. Message
 Connekt.channel("telemetry").post("{\"fps\":60}")
-let reply = try await Connekt.channel("echo").request("ping")
-let stream = try await Connekt.channel("files").openStream(meta: ["mime": "image/png"])
-try await stream.writeFrom(fileURL: fileURL); stream.close()
+
+// 2. Request / Response
+let response = try await Connekt.channel("echo").request("ping")
+
+// 3. Binary Stream
+let stream = try await Connekt
+    .channel("files")
+    .openStream(meta: ["mime": "image/png"])
+try await stream.writeFrom(fileURL: fileURL)
+stream.close()
 ```
 
-### 2. Android (`Kotlin`)
+</details>
 
-Auto-initializes via `ContentProvider` over ADB reverse (API 21+; see [`docs/releasing.md`](docs/releasing.md) for local Maven staging):
+<details>
+<summary><strong>Android — Kotlin (<code>connekt-sdk</code> / <code>connekt-sdk-no-op</code>)</strong> &nbsp;&middot;&nbsp; Auto-init over ADB</summary>
+
+Add to `build.gradle.kts` (see [`docs/releasing.md`](docs/releasing.md) for local Maven staging):
 
 ```kotlin
 debugImplementation("com.connekt:connekt-sdk:0.1.0")
@@ -124,73 +140,130 @@ releaseImplementation("com.connekt:connekt-sdk-no-op:0.1.0")
 ```kotlin
 import com.connekt.sdk.Connekt
 
+// 1. Message
 Connekt.channel("telemetry").post("""{"fps":60}""")
-val reply = Connekt.channel("echo").request("ping")
-Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png")).use {
-    it.writeFrom(file.inputStream())
-}
+
+// 2. Request / Response
+val response = Connekt.channel("echo").request("ping")
+
+// 3. Binary Stream
+Connekt.channel("files")
+    .openStream(meta = mapOf("mime" to "image/png"))
+    .use { stream ->
+        stream.writeFrom(file.inputStream())
+    }
 ```
 
-### 3. TypeScript (`@connekt/client`)
-
-Zero dependencies (Node 22.6+ and modern browsers), with subpaths for Control, Sidecar, Browser Peer, and Wire Protocol:
-
-```ts
-import { spawnDaemon } from "@connekt/client/sidecar";
-
-const daemon = await spawnDaemon({ binaryPath: "./connekt-hub" });
-await daemon.client.channel("notice").send([peerA, peerB], "sync");
-const reply = await daemon.client.channel("echo").request(peerA, "ping");
-const stream = daemon.client.channel("files").openStream(peerA, { mime: "image/png" });
-await stream.write(pngBytes); stream.close();
-await daemon.stop();
-```
+</details>
 
 <details>
-<summary><strong>Browser / H5 Peer (<code>@connekt/client/peer</code>)</strong></summary>
+<summary><strong>Browser / H5 — TypeScript (<code>@connekt/client/peer</code>)</strong> &nbsp;&middot;&nbsp; Zero install</summary>
 
 ```ts
 import { Connekt, Target } from "@connekt/client/peer";
 
 await Connekt.connect(); // auto-resolves ?hub=... or same-origin /ws
+
+// 1. Message
 Connekt.channel("telemetry").post("ready");
-const reply = await Connekt.channel("echo").request("ping");
-const out = Connekt.channel("files").openStream(Target.PC, { mime: file.type });
-await out.writeFromBlob(file); out.close();
+
+// 2. Request / Response
+const response = await Connekt.channel("echo").request("ping");
+
+// 3. Binary Stream
+const stream = Connekt
+  .channel("files")
+  .openStream(Target.PC, { mime: file.type });
+await stream.writeFromBlob(file);
+stream.close();
+```
+
+</details>
+
+### 3. Control from PC (Host SDKs)
+
+> Control SDKs take an explicit target first — a single peer, a subset `[peerA, peerB]`, or `"*"`.
+
+<details open>
+<summary><strong>TypeScript — <code>@connekt/client</code></strong> &nbsp;&middot;&nbsp; Node 22.6+ / Browser, 0 deps</summary>
+
+```ts
+import { spawnDaemon } from "@connekt/client/sidecar";
+
+const daemon = await spawnDaemon({ binaryPath: "./connekt-hub" });
+const { client } = daemon;
+
+// 1. Multicast Message
+await client.channel("notice").send([peerA, peerB], "sync");
+
+// 2. Request / Response
+const response = await client.channel("echo").request(peerA, "ping");
+
+// 3. Binary Stream
+const stream = client
+  .channel("files")
+  .openStream(peerA, { mime: "image/png" });
+await stream.write(pngBytes);
+stream.close();
+
+await daemon.stop();
 ```
 
 </details>
 
 <details>
-<summary><strong>4. Python 3.9+ (<code>connekt</code> — zero-dependency stdlib + Sidecar)</strong></summary>
+<summary><strong>Python 3.9+ — <code>connekt</code></strong> &nbsp;&middot;&nbsp; Stdlib only, 0 deps</summary>
 
 ```python
 from connekt import spawn_daemon
 
 with spawn_daemon(binary_path="./connekt-hub") as daemon:
-    daemon.client.channel("notice").send([peer_a, peer_b], "sync")
-    reply = daemon.client.channel("echo").request(peer_a, "ping")
-    with daemon.client.channel("files").open_stream(peer_a, {"mime": "image/png"}) as s:
-        s.write(png_bytes)
+    client = daemon.client
+
+    # 1. Multicast Message
+    client.channel("notice").send([peer_a, peer_b], "sync")
+
+    # 2. Request / Response
+    response = client.channel("echo").request(peer_a, "ping")
+
+    # 3. Binary Stream
+    with client.channel("files").open_stream(
+        peer_a, {"mime": "image/png"}
+    ) as stream:
+        stream.write(png_bytes)
 ```
 
-For an already-running Hub, use `with ConnektClient("http://127.0.0.1:9527") as client:`.
+For an already-running Hub, connect directly with `ConnektClient("http://127.0.0.1:9527")`.
 
 </details>
 
 <details>
-<summary><strong>5. Rust (<code>connekt-core</code> — embed the Hub in-process)</strong></summary>
+<summary><strong>Rust — <code>connekt-core</code></strong> &nbsp;&middot;&nbsp; Embed Hub in-process</summary>
 
 ```rust
 use std::time::Duration;
 use connekt_core::{AdbConfig, ConnektHub, StreamMeta, UsbmuxConfig};
 
 let hub = ConnektHub::builder()
-    .with_adb(AdbConfig::default()).with_usbmux(UsbmuxConfig::default()).start().await?;
+    .with_adb(AdbConfig::default())
+    .with_usbmux(UsbmuxConfig::default())
+    .start()
+    .await?;
+
+// 1. Multicast Message
 hub.channel("notice").send([peer_a, peer_b], "sync").await?;
-let reply = hub.channel("echo").request(peer_a, "ping", Duration::from_secs(5)).await?;
-let s = hub.channel("files").open_stream(peer_a, StreamMeta::from([("mime".into(), "image/png".into())])).await?;
-s.write(png_bytes).await?; s.close().await?;
+
+// 2. Request / Response
+let response = hub
+    .channel("echo")
+    .request(peer_a, "ping", Duration::from_secs(5))
+    .await?;
+
+// 3. Binary Stream
+let meta = StreamMeta::from([("mime".into(), "image/png".into())]);
+let stream = hub.channel("files").open_stream(peer_a, meta).await?;
+stream.write(png_bytes).await?;
+stream.close().await?;
 ```
 
 </details>
