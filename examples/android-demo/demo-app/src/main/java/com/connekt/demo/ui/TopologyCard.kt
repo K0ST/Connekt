@@ -61,6 +61,7 @@ private const val DOT = " \u00B7 "
 private data class TopoPeerNode(
     val peerId: String,
     val title: String,
+    val platform: String,
     val device: String,
     val linksLabel: String,
     val isSelf: Boolean,
@@ -104,6 +105,7 @@ fun TopologyCard(
         TopoPeerNode(
             peerId = p.peerId,
             title = app.displayNameFor(p.peerId, p.appName.ifBlank { p.packageName }),
+            platform = p.platform,
             device = shortDeviceLabel(p.model),
             linksLabel = transportLabel(p.activeTransport.wireName) + if (pLinks.size > 1) " + LAN" else "",
             isSelf = false,
@@ -171,6 +173,7 @@ fun TopologyCard(
             TopoPeerNode(
                 peerId = Connekt.peerId,
                 title = app.myName.value,
+                platform = "android",
                 device = shortDeviceLabel(selfPeer?.model.orEmpty().ifBlank { android.os.Build.MODEL }),
                 linksLabel = if (connected != null) {
                     if (selfDual) "USB + LAN" else transportLabel(activeWire ?: "adb")
@@ -526,7 +529,7 @@ fun TopologyCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 LcIcon(
-                                    id = Icons.Smartphone,
+                                    id = platformIcon(node.platform),
                                     tint = when {
                                         isLeaving -> c.danger
                                         isEntering -> c.success
@@ -571,6 +574,7 @@ fun TopologyCard(
                                             color = c.text3,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (node.isSelf && !isLeaving && !isEntering) {
                                             Tag("You")
@@ -655,7 +659,7 @@ private fun TransportCornerBadge(
         if (dualLink) {
             LcIcon(
                 id = Icons.Usb,
-                tint = if (activeWire == "adb") fg else fg.copy(alpha = 0.65f),
+                tint = if (activeWire == "adb" || activeWire == "usbmux") fg else fg.copy(alpha = 0.65f),
                 size = 12.dp,
             )
             LcIcon(

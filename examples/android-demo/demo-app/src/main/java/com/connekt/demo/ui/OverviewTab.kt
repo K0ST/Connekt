@@ -115,12 +115,28 @@ fun OverviewTab(
         // 2. Focused Node Interaction Card (Request / Send / Subscribe)
         item {
             AppCard(contentPadding = PaddingValues(16.dp)) {
+                val targetPeer = otherPeers.firstOrNull { it.peerId == effectiveTarget }
+                val targetIcon = when {
+                    effectiveTarget == Target.PC -> Icons.Monitor
+                    targetPeer != null -> platformIcon(targetPeer.platform)
+                    else -> null
+                }
+                val targetSubtitle = when {
+                    isBroadcast -> "Broadcast to every online peer"
+                    effectiveTarget == Target.PC -> "PC Hub \u00B7 pc"
+                    targetPeer != null -> formatPlatformDevice(targetPeer.platform, targetPeer.model)
+                    else -> effectiveTarget
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    StatusDot(color = if (connected != null) c.success else c.danger, size = 8.dp)
+                    if (targetIcon != null) {
+                        LcIcon(targetIcon, tint = if (connected != null) c.accentText else c.text3, size = 15.dp)
+                    } else {
+                        StatusDot(color = if (connected != null) c.success else c.danger, size = 8.dp)
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Target: $targetLabel",
@@ -130,7 +146,7 @@ fun OverviewTab(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = if (isBroadcast) "Broadcast to every online peer" else effectiveTarget,
+                            text = targetSubtitle,
                             style = ConnektType.monoXs,
                             color = c.text3,
                             maxLines = 1,

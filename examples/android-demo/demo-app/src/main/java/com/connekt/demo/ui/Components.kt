@@ -517,17 +517,46 @@ object Icons {
     val ArrowLeftRight = R.drawable.ic_lc_arrow_left_right
     val Apps = R.drawable.ic_lc_layout_grid
     val QrCode = R.drawable.ic_lc_qr_code
+    val PlatformIos = R.drawable.ic_platform_ios
+    val PlatformAndroid = R.drawable.ic_platform_android
+    val PlatformWeb = R.drawable.ic_platform_web
+}
+
+fun platformLabel(platform: String): String = when (platform.trim().lowercase()) {
+    "ios", "iphone", "ipad", "apple" -> "iOS"
+    "android" -> "Android"
+    "web", "browser", "h5" -> "Web"
+    "pc", "desktop", "hub", "macos", "windows", "linux" -> "PC"
+    else -> "Device"
+}
+
+fun platformIcon(platform: String): Int = when (platform.trim().lowercase()) {
+    "ios", "iphone", "ipad", "apple" -> Icons.PlatformIos
+    "android" -> Icons.PlatformAndroid
+    "web", "browser", "h5" -> Icons.PlatformWeb
+    "pc", "desktop", "hub", "macos", "windows", "linux" -> Icons.Monitor
+    else -> Icons.Smartphone
+}
+
+fun formatPlatformDevice(platform: String, device: String): String {
+    val label = platformLabel(platform)
+    val clean = device.trim()
+    return if (clean.isEmpty() || clean.equals(label, ignoreCase = true)) {
+        label
+    } else {
+        "$label \u00B7 $clean"
+    }
 }
 
 fun transportLabel(wire: String): String = when (wire) {
-    "adb" -> "USB"
+    "adb", "usbmux" -> "USB"
     "lan" -> "LAN"
     "relay" -> "Relay"
     else -> wire.uppercase()
 }
 
 fun transportIcon(wire: String): Int = when (wire) {
-    "adb" -> Icons.Usb
+    "adb", "usbmux" -> Icons.Usb
     "lan" -> Icons.Wifi
     else -> Icons.Link
 }

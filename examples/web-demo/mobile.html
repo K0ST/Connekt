@@ -1083,6 +1083,8 @@
       drawEmberArena,
       drawNeonPong,
       renderTopologySvg,
+      platformIconHtml,
+      platformLabel,
     } from '/demo/renderers.js';
 
     const $ = (id) => document.getElementById(id);
@@ -1266,7 +1268,7 @@
         pill.className = 'conn-pill';
         txt.textContent = 'Offline';
       }
-      $('peerIdBadge').textContent = Connekt.peerId.slice(0, 10);
+      $('peerIdBadge').innerHTML = `${platformIconHtml('web', 11)} WEB \u00B7 ${app.myName || Connekt.peerId.slice(0, 8)}`;
     }
 
     function renderTargets() {
@@ -1274,22 +1276,27 @@
       const valid = new Set([Target.PC, Target.ALL, ...others.map((p) => p.peer_id)]);
       if (!valid.has(app.target)) app.target = Target.PC;
 
+      const pickedPeer = others.find((p) => p.peer_id === app.target);
       const label = app.target === Target.PC
         ? 'PC Hub'
         : app.target === Target.ALL
           ? 'All (*)'
-          : peerLabel(others.find((p) => p.peer_id === app.target)) || app.target;
-      $('hubTargetLabel').textContent = `Target: ${label}`;
+          : peerLabel(pickedPeer) || app.target;
+      const targetIcon = app.target === Target.PC
+        ? platformIconHtml('pc', 14)
+        : (pickedPeer ? platformIconHtml(pickedPeer.platform, 14) : '');
+      $('hubTargetLabel').innerHTML = targetIcon ? `${targetIcon} Target: ${label}` : `Target: ${label}`;
       $('fdTargetPill').textContent = label.toUpperCase();
       $('topoAllBtn').classList.toggle('on', app.target === Target.ALL);
 
       const entries = [
-        { id: Target.PC, label: 'PC Hub', tag: 'hub' },
-        { id: Target.ALL, label: 'All (*)', tag: 'all' },
+        { id: Target.PC, label: 'PC Hub', tag: 'PC', platform: 'pc' },
+        { id: Target.ALL, label: 'All (*)', tag: 'all', platform: '' },
         ...others.map((p) => ({
           id: p.peer_id,
           label: peerLabel(p),
-          tag: p.platform || 'peer',
+          tag: platformLabel(p.platform),
+          platform: p.platform || 'other',
         })),
       ];
 
@@ -1299,6 +1306,13 @@
         for (const item of entries) {
           const btn = document.createElement('button');
           btn.className = 'chip' + (app.target === item.id ? ' on' : '');
+          if (item.platform) {
+            const ic = document.createElement('span');
+            ic.style.display = 'inline-flex';
+            ic.style.alignItems = 'center';
+            ic.innerHTML = platformIconHtml(item.platform, 13);
+            btn.append(ic);
+          }
           const s1 = document.createElement('span');
           s1.textContent = item.label;
           const s2 = document.createElement('span');

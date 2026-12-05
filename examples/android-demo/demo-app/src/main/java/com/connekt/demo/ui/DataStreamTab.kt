@@ -208,7 +208,7 @@ fun DataStreamTab(
                                 otherPeers.forEach { p ->
                                     Chip(
                                         label = app.displayNameFor(p.peerId, p.appName),
-                                        icon = Icons.Smartphone,
+                                        icon = platformIcon(p.platform),
                                         selected = effectiveBenchTarget == p.peerId,
                                         onClick = { target = p.peerId },
                                     )
@@ -493,7 +493,7 @@ fun DataStreamTab(
                             otherPeers.forEach { p ->
                                 Chip(
                                     label = app.displayNameFor(p.peerId, p.appName),
-                                    icon = Icons.Smartphone,
+                                    icon = platformIcon(p.platform),
                                     selected = effectiveEventTarget == p.peerId,
                                     onClick = { app.setStreamTarget(p.peerId) },
                                 )

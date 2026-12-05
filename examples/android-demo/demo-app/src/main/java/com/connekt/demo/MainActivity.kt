@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -292,7 +293,24 @@ private fun ConnektRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
                     ) {
                         ConnektLogo(markSize = 22.dp)
                         Spacer(Modifier.width(10.dp))
-                        Tag(myName)
+                        Row(
+                            modifier = Modifier
+                                .height(20.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(c.surface2)
+                                .border(1.dp, c.border, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            LcIcon(Icons.PlatformAndroid, tint = c.text2, size = 12.dp)
+                            Text(
+                                text = "ANDROID \u00B7 ${myName.uppercase()}",
+                                style = ConnektType.tag,
+                                color = c.text2,
+                                maxLines = 1,
+                            )
+                        }
                         Spacer(Modifier.weight(1f))
                         IconAction(
                             icon = Icons.QrCode,

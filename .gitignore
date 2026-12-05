@@ -6,6 +6,18 @@ Thumbs.db
 *.iml
 *.swp
 *.swo
+*.orig
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+*.jks
+*.keystore
 
 # Rust (server/)
 /server/target/
@@ -27,25 +39,42 @@ Thumbs.db
 *.aab
 *.dex
 *.class
-*.jks
-*.keystore
 
-# iOS / SwiftPM (clients/ios/)
-/clients/ios/.build/
-/clients/ios/.swiftpm/
+# iOS / Xcode / SwiftPM (clients/ios/ & examples/ios-demo/)
+**/.build/
+**/.swiftpm/
+**/xcuserdata/
+**/DerivedData/
+**/xcshareddata/swiftpm/Package.resolved
 /clients/ios/Package.resolved
+/examples/ios-demo/build/
+*.xcuserstate
+*.xcarchive
+*.ipa
+*.dSYM/
+*.dSYM.zip
 
-# Logs & Temp
-*.log
-.env
-.env.local
-
-# Python & Node
+# Python (clients/python/)
 __pycache__/
 *.py[cod]
+*.egg-info/
+*.whl
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Node / TypeScript (clients/js/)
 node_modules/
 dist/
+coverage/
+*.tgz
+.npm/
+
+# Logs, Temp & Local Release Staging
+*.log
+/release-out/
 
 # Local demo media samples (downloaded on demand via tools/dev/download-sample-video.sh)
 examples/samples/

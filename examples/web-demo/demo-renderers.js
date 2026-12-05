@@ -26,6 +26,45 @@ function transportLabel(t) {
   return s.toUpperCase().slice(0, 5);
 }
 
+export function platformKind(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'ios' || s === 'iphone' || s === 'ipad' || s === 'apple') return 'ios';
+  if (s === 'android') return 'android';
+  if (s === 'web' || s === 'browser' || s === 'h5') return 'web';
+  if (s === 'pc' || s === 'desktop' || s === 'hub' || s === 'macos' || s === 'windows' || s === 'linux') return 'pc';
+  return 'other';
+}
+
+export function platformLabel(raw) {
+  const k = platformKind(raw);
+  if (k === 'ios') return 'iOS';
+  if (k === 'android') return 'Android';
+  if (k === 'web') return 'Web';
+  if (k === 'pc') return 'PC';
+  return 'Device';
+}
+
+export function platformSvgInner(raw) {
+  const k = platformKind(raw);
+  if (k === 'ios') {
+    return '<path fill="currentColor" stroke="none" d="M16.6 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3.1-1.7-1.3-.1-2.5.8-3.2.8-.7 0-1.7-.8-2.8-.7-1.4 0-2.7.8-3.5 2.1-1.5 2.6-.4 6.4 1.1 8.5.7 1 1.6 2.2 2.7 2.1 1.1 0 1.5-.7 2.8-.7 1.3 0 1.7.7 2.8.7 1.2 0 1.9-1 2.6-2.1.8-1.2 1.2-2.3 1.2-2.4-.1 0-2.4-.9-2.4-3.3zM14.5 6.2c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.6.6-1 1.6-.9 2.6 1 .1 1.9-.5 2.5-1.2z"/>';
+  }
+  if (k === 'android') {
+    return '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M7.2 5.2L9.4 9M16.8 5.2L14.6 9"/><path fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M4.6 18.2v-2a7.4 7.4 0 0 1 14.8 0v2z"/><circle fill="currentColor" stroke="none" cx="9.1" cy="14.2" r="1.15"/><circle fill="currentColor" stroke="none" cx="14.9" cy="14.2" r="1.15"/>';
+  }
+  if (k === 'web') {
+    return '<circle fill="none" stroke="currentColor" stroke-width="1.75" cx="12" cy="12" r="9.5"/><path fill="none" stroke="currentColor" stroke-width="1.75" d="M2.5 12h19M12 2.5a14.5 14.5 0 0 1 3.8 9.5A14.5 14.5 0 0 1 12 21.5 14.5 14.5 0 0 1 8.2 12 14.5 14.5 0 0 1 12 2.5z"/>';
+  }
+  if (k === 'pc') {
+    return '<rect fill="none" stroke="currentColor" stroke-width="1.75" x="3" y="4" width="18" height="12" rx="2"/><path fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" d="M8 20h8M12 16v4"/>';
+  }
+  return '<rect fill="none" stroke="currentColor" stroke-width="1.75" x="6" y="2.5" width="12" height="19" rx="2"/><circle fill="currentColor" stroke="none" cx="12" cy="18" r="1"/>';
+}
+
+export function platformIconHtml(raw, size = 13) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" style="display:inline-block;vertical-align:-2px;flex-shrink:0" aria-hidden="true">${platformSvgInner(raw)}</svg>`;
+}
+
 /**
  * High-fidelity Ember Arena renderer (exact visual parity with PC Web UI):
  * - Radial ember ambiance, concentric radar rings, tactical dot matrix
@@ -645,17 +684,20 @@ export function renderTopologySvg(svg, { peers, myPeerId, target, peerLabel, pul
     linksSvg += `<rect x="${mx - 20}" y="${my - 9.5}" width="40" height="19" rx="9.5" fill="var(--surface-2)" stroke="${isActive ? 'var(--accent)' : 'var(--border)'}" stroke-opacity="${isActive ? 0.55 : 1}"/>`;
     linksSvg += `<text x="${mx}" y="${my + 3.5}" text-anchor="middle" font-family="var(--font-mono)" font-size="9.5" font-weight="500" fill="${isActive ? 'var(--accent-text)' : 'var(--text-2)'}">${escSvg(tr)}</text>`;
 
-    const title = peerLabel(p).slice(0, 15);
-    const plat = (p.platform || 'peer').toUpperCase();
-    const sub = `${plat} / ${(p.model || 'Device').slice(0, 14)}`;
+    const title = peerLabel(p).slice(0, 14);
+    const modelRaw = String(p.model || '').trim();
+    const sub = (modelRaw || platformLabel(p.platform)).slice(0, 20);
     const statusText = isMe ? 'THIS BROWSER' : (isPicked ? 'SELECTED' : 'ONLINE');
     const dotCol = isMe ? 'var(--accent)' : 'var(--success)';
+    const iconCol = isPicked || isMe ? 'var(--accent-text)' : 'var(--text-2)';
 
     nodesSvg += `<g class="topo-node" data-topo-id="${escSvg(p.peer_id)}" transform="translate(${peerX - 92}, ${py - 32})" style="cursor:pointer">
       ${isPicked ? '<rect x="-4" y="-4" width="192" height="72" rx="14" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-opacity="0.45"/>' : ''}
       <rect width="184" height="64" rx="11" fill="${isPicked ? 'var(--accent-subtle)' : 'var(--surface)'}" stroke="${isPicked ? 'var(--accent)' : (isMe ? 'var(--border-strong)' : 'var(--border)')}" stroke-width="${isPicked ? 1.6 : 1.1}"/>
       <circle cx="14" cy="15.5" r="3.6" fill="${dotCol}"/>
       <text x="23" y="18.5" font-family="var(--font-mono)" font-size="9" font-weight="500" fill="${isPicked || isMe ? 'var(--accent-text)' : 'var(--text-3)'}">${statusText}</text>
+      <rect x="152" y="10" width="22" height="22" rx="6" fill="var(--surface-2)"/>
+      <g transform="translate(156, 14) scale(0.58)" style="color:${iconCol}">${platformSvgInner(p.platform)}</g>
       <text x="14" y="37.5" font-family="var(--font-sans)" font-size="14" font-weight="600" fill="var(--text-1)">${escSvg(title)}</text>
       <text x="14" y="53" font-family="var(--font-mono)" font-size="10" fill="var(--text-2)">${escSvg(sub)}</text>
     </g>`;
