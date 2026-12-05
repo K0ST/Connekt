@@ -6,7 +6,7 @@ export default defineConfig({
   lang: 'en-US',
   cleanUrls: true,
   lastUpdated: true,
-  srcExclude: ['releasing.md'],
+  srcExclude: ['releasing.md', 'design-system.md'],
 
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
