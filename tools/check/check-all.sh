@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[ -d /opt/homebrew/bin ] && export PATH="/opt/homebrew/bin:$PATH"
+[ -d "$HOME/.cargo/bin" ] && export PATH="$HOME/.cargo/bin:$PATH"
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
+
+echo "==> [1/7] Checking pure-ASCII source files and Web Demo / SDK JS syntax..."
+python3 - <<'PY'
+import pathlib, re, subprocess, sys, tempfile
+
+html = pathlib.Path("examples/web-demo/index.html").read_text()
+m = re.search(r"<script>([\s\S]*?)</script>", html)
+assert m, "missing inline <script> block in examples/web-demo/index.html"
+with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=True) as tf:
+    tf.write(m.group(1))
+    tf.flush()
+    res = subprocess.run(["node", "--check", tf.name], capture_output=True, text=True)
+    if res.returncode != 0:
+        print("Web JS syntax error:\n" + res.stderr, file=sys.stderr)
+        sys.exit(1)
+
+mobile_html = pathlib.Path("examples/web-demo/mobile.html").read_text()
+mm = re.search(r'<script type="module">([\s\S]*?)</script>', mobile_html)
+assert mm, "missing inline module <script> block in examples/web-demo/mobile.html"
+with tempfile.NamedTemporaryFile(suffix=".mjs", mode="w", delete=True) as tf:
+    tf.write(mm.group(1))
+    tf.flush()
+    res = subprocess.run(["node", "--check", tf.name], capture_output=True, text=True)
+    if res.returncode != 0:
+        print("Mobile H5 JS syntax error:\n" + res.stderr, file=sys.stderr)
+        sys.exit(1)
+
+for jsf in ("server/connekt-hub/assets/connekt-peer.js", "examples/web-demo/demo-renderers.js"):
+    res = subprocess.run(["node", "--check", jsf], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"{jsf} syntax error:\n" + res.stderr, file=sys.stderr)
+        sys.exit(1)
+
+exts = {".rs", ".kt", ".kts", ".ts", ".py", ".swift"}
+bad = []
+for f in pathlib.Path(".").rglob("*"):
+    if f.suffix in exts and not any(x in f.parts for x in ("target", "build", ".build", ".swiftpm", "node_modules", "dist", ".git")):
+        for i, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
+            if any(ord(c) > 127 for c in line):
+                bad.append(f"{f}:{i}: {line[:80]}")
+if bad:
+    print("Non-ASCII lines found:\n" + "\n".join(bad[:20]), file=sys.stderr)
+    sys.exit(1)
+print("OK: Web JS syntax valid, 0 non-ASCII lines.")
+PY
+
+echo "==> [2/7] Running Rust server workspace tests (full + headless connekt-hub)..."
+cargo test --manifest-path server/Cargo.toml --workspace
+cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features
+
+echo "==> [3/7] Building connekt-hub binary and compiling @connekt/client dist..."
+cargo build --manifest-path server/Cargo.toml -p connekt-hub
+node tools/release/build-js.mjs
+
+echo "==> [4/7] Running JS/TS SDK (Control & Peer) tests..."
+(cd clients/js && node --experimental-strip-types --test test/client.test.ts test/peer.test.ts)
+
+echo "==> [5/7] Running Python SDK Sidecar integration tests..."
+(cd clients/python && PYTHONPATH=. python3 -m unittest discover -s tests -v)
+
+echo "==> [6/7] Running Android SDK unit tests, No-Op compile, and standalone Demo APKs..."
+./clients/android/gradlew -p clients/android \
+  :connekt-sdk:testDebugUnitTest \
+  :connekt-sdk-no-op:compileReleaseKotlin \
+  --no-daemon
+./examples/android-demo/gradlew -p examples/android-demo \
+  :demo-app:assembleAppADebug \
+  :demo-app:assembleAppBDebug \
+  :demo-app:assembleAppARelease \
+  --no-daemon
+
+if command -v swift >/dev/null 2>&1; then
+  echo "==> [7/7] Running iOS Swift Package (Connekt & ConnektNoOp) tests..."
+  swift test --package-path clients/ios
+else
+  echo "==> [7/7] Skipping iOS Swift Package tests (swift toolchain not installed)."
+fi
+
+echo "ALL CHECKS PASSED."

@@ -77,13 +77,14 @@ Every SDK (Rust, Kotlin, TypeScript, Python) exposes the exact same channel-scop
 
 ## Quick Start
 
-### 1. Start the Hub Daemon & Web Debugger
+### 1. Start the PC Hub Server & Web Debugger
 
 ```bash
-cargo run --manifest-path pc/Cargo.toml -p connekt-daemon -- --listen 0.0.0.0:9527
+make server
+# or: cargo run --manifest-path server/Cargo.toml -p connekt-hub -- --listen 0.0.0.0:9527
 ```
 
-Open **`http://127.0.0.1:9527`** to inspect live device topology, test every API interactively, and monitor routed traffic in real time.
+Open **`http://127.0.0.1:9527`** for the PC Web Debugger (or `/m` on a phone browser for the zero-install H5 Companion). For pure production Sidecar deployments without any embedded demo UI, build with `--no-default-features` (`make server-headless`).
 
 ### 2. Android (`Kotlin`)
 
@@ -132,7 +133,7 @@ Zero dependencies (Node 22+ / Browser), with built-in Sidecar lifecycle manageme
 ```ts
 import { spawnDaemon, Target } from "@connekt/client/sidecar";
 
-const daemon = await spawnDaemon({ binaryPath: "./connekt-daemon" });
+const daemon = await spawnDaemon({ binaryPath: "./connekt-hub" });
 const { client } = daemon;
 
 // Multicast to a subset of peers (or Target.ALL)
@@ -154,7 +155,7 @@ Pure standard library (`urllib` + RFC 6455 WebSocket), zero `pip` dependencies:
 ```python
 from connekt import spawn_daemon
 
-with spawn_daemon(binary_path="./connekt-daemon") as daemon:
+with spawn_daemon(binary_path="./connekt-hub") as daemon:
     client = daemon.client
 
     # Multicast to a subset of peers
@@ -229,23 +230,24 @@ Install both flavors on the same phone to test multi-app routing, App-to-App RPC
 
 ## SDK Matrix
 
-| Component | Language | Transport / Interface | External Deps | Primitives | Docs |
-| :--- | :--- | :--- | :---: | :--- | :--- |
-| `connekt-core` | Rust | ADB Reverse + LAN WS | Tokio / Bytes | Multicast, RPC, Stream | [Protocol](docs/protocol.md) |
-| `connekt-daemon` | Rust | Single binary + Web UI | Bundled | REST + Binary WS Control | [Control API](docs/control-api.md) |
-| `connekt-sdk` | Kotlin | ADB Reverse + LAN WS | Coroutines / OkHttp | Multicast, RPC, Stream | [Android](android/) |
-| `connekt-sdk-no-op` | Kotlin | Release stub | **0** | API-compatible no-op | [Android](android/) |
-| `@connekt/client` | TypeScript | Control API + Sidecar | **0** | Multicast, RPC, Stream | [TS README](clients/ts/README.md) |
-| `connekt` | Python 3.9+ | Control API + Sidecar | **0** (stdlib) | Multicast, RPC, Stream | [Python README](clients/python/README.md) |
+| Component | Path | Language | Transport / Interface | External Deps | Primitives | Docs |
+| :--- | :--- | :--- | :--- | :---: | :--- | :--- |
+| `connekt-core` | `server/connekt-core` | Rust | ADB + usbmuxd + LAN WS + Bonjour | Tokio / Bytes | Multicast, RPC, Stream | [Protocol](docs/protocol.md) |
+| `connekt-hub` | `server/connekt-hub` | Rust | Single binary (full or headless) | Bundled | REST + Binary WS Control | [Control API](docs/control-api.md) |
+| `connekt-sdk` / `no-op` | `clients/android` | Kotlin | ADB Reverse + LAN WS | Coroutines | Multicast, RPC, Stream | [Android](clients/android/) |
+| `Connekt` / `ConnektNoOp` | `clients/ios` | Swift | usbmuxd USB + LAN WS + Bonjour | **0** (Apple SDK) | Multicast, RPC, Stream | [API Contract](docs/api.md) |
+| `@connekt/client` | `clients/js` | TypeScript | Control API, H5 Peer & Sidecar | **0** | Multicast, RPC, Stream | [JS/TS README](clients/js/README.md) |
+| `connekt` | `clients/python` | Python 3.9+ | Control API + Sidecar | **0** (stdlib) | Multicast, RPC, Stream | [Python README](clients/python/README.md) |
 
 ---
 
 ## Verification & Repository Layout
 
-Run the full-stack local verification suite (pure-ASCII check, Web JS syntax, 31 Rust unit/integration tests including 8 MiB streaming & concurrency stress tests, TypeScript & Python Sidecar integration tests, 17 Android JVM unit tests, `no-op` release compile, and Debug/Release APK builds):
+Run the full-stack local verification suite (or local release packaging + consumer verification):
 
 ```bash
-./tools/check-all.sh
+make check          # ./tools/check/check-all.sh
+make release-local  # ./tools/release/release-local.sh
 ```
 
 <details>
@@ -253,25 +255,25 @@ Run the full-stack local verification suite (pure-ASCII check, Web JS syntax, 31
 
 ```text
 connekt/
-├── .github/workflows/ci.yml    # Full-stack GitHub Actions CI
-├── docs/
-│   ├── protocol.md             # Wire-level binary framing, multicast & streaming spec
-│   ├── control-api.md          # PC Daemon HTTP REST & Binary WS Control API spec
-│   ├── design-system.md        # Shared Graphite + Ember UI token spec
-│   └── assets/                 # Brand marks, theme-adaptive diagrams & screenshots
-├── pc/
-│   ├── connekt-core/            # Rust core: transports, framing, PeerRegistry, HubRouter, streams
-│   └── connekt-daemon/          # Standalone sidecar daemon + Control API + embedded Web Debugger
-├── clients/
-│   ├── ts/                     # Zero-dependency TypeScript / Node / Electron / Browser SDK
-│   └── python/                 # Zero-dependency Python 3.9+ SDK
-├── android/
-│   ├── connekt-sdk/             # Android SDK (auto-init, USB + LAN, full JVM test suite)
-│   ├── connekt-sdk-no-op/       # Zero-overhead Release stub module
-│   └── demo-app/               # Interactive demo (appA / appB multi-app flavors)
+├── Makefile                        # Quick shortcuts (make check / release-local / server)
+├── VERSION                         # Single canonical version across all SDKs
+├── server/
+│   ├── connekt-core/               # Rust core: ADB, usbmuxd, LAN WS, Bonjour, routing & streams
+│   └── connekt-hub/                # PC Hub Server & Sidecar binary (full or headless)
+├── clients/                        # Pure distributable client SDKs (zero Demo code)
+│   ├── android/                    # Android SDK + No-Op (Maven: com.connekt:connekt-sdk*)
+│   ├── ios/                        # iOS SwiftPM SDK + No-Op (with PrivacyInfo.xcprivacy)
+│   ├── js/                         # Unified JS/TS SDK (@connekt/client: ., ./peer, ./protocol, ./sidecar)
+│   └── python/                     # Pure-stdlib Python SDK (connekt)
+├── examples/                       # Standalone demos physically isolated from core SDKs
+│   ├── android-demo/               # Android App A / B demo (links clients/android via includeBuild)
+│   └── web-demo/                   # PC Web Debugger (/) & zero-install H5 companion (/m)
+├── docs/                           # Protocol, API contract, Control API, design system & releasing guide
 └── tools/
-    ├── check-all.sh            # One-command full-stack verification script
-    └── brand/                  # Single-source-of-truth logo & Lucide icon generator
+    ├── check/                      # check-all.sh & live Android e2e-device.py
+    ├── release/                    # release-local.sh, build-js.mjs & build-python.py
+    ├── brand/                      # Single-source-of-truth logo & Lucide icon generator
+    └── dev/                        # Local dev helpers (sample video downloader)
 ```
 
 </details>
@@ -280,9 +282,11 @@ connekt/
 
 ## Documentation
 
+- **[Unified API Contract](docs/api.md)** — Cross-platform API specification across Android, iOS, Web/H5, JS/TS, Python, and Rust.
 - **[Wire Protocol Specification](docs/protocol.md)** — Frame layout, `DATA` multicast, `REQ`/`RESP`, and zero-copy `STREAM_*` state machine.
 - **[PC Control API Reference](docs/control-api.md)** — HTTP REST endpoints, WebSocket events, and binary streaming frames.
-- **[TypeScript SDK Guide](clients/ts/README.md)** — Node, Electron, Browser, and Sidecar usage.
+- **[Releasing Guide](docs/releasing.md)** — Local release staging, consumer verification, and remote registry publishing.
+- **[JS / TS SDK Guide](clients/js/README.md)** — Control API, Browser/H5 Peer, and Sidecar usage.
 - **[Python SDK Guide](clients/python/README.md)** — Pure-stdlib client and Sidecar usage.
 - **[Design System](docs/design-system.md)** — Shared Graphite + Ember palette, typography, and Lucide icon tokens.
 

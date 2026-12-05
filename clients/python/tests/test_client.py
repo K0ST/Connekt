@@ -10,7 +10,7 @@ from connekt import ConnektError, Payload, Target, spawn_daemon
 from connekt._ws import OPCODE_BINARY, SimpleWebSocket
 
 DAEMON_BIN = str(
-    pathlib.Path(__file__).resolve().parents[3] / "pc" / "target" / "debug" / "connekt-daemon"
+    pathlib.Path(__file__).resolve().parents[3] / "server" / "target" / "debug" / "connekt-hub"
 )
 
 

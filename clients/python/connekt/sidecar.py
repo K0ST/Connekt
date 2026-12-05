@@ -46,7 +46,7 @@ class ManagedDaemon:
 
 
 def spawn_daemon(
-    binary_path: str = "connekt-daemon",
+    binary_path: str = "connekt-hub",
     listen: str = "127.0.0.1:0",
     no_adb: bool = False,
     no_usbmux: bool = False,

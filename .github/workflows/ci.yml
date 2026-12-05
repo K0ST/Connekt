@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  rust-and-pc-sdks:
-    name: Rust Core, Daemon, Web JS, TS & Python SDKs
+  server-and-pc-clients:
+    name: Rust Server, Web Demo Syntax, JS & Python Clients
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,8 +26,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            pc/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('pc/Cargo.lock') }}
+            server/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('server/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Setup Node.js 22
@@ -40,11 +40,11 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Verify pure-ASCII source files and Web Debugger JS syntax
+      - name: Verify pure-ASCII source files and Web Demo JS syntax
         run: |
           python3 -c '
           import pathlib, re, subprocess, sys, tempfile
-          html = pathlib.Path("pc/connekt-daemon/src/web/index.html").read_text()
+          html = pathlib.Path("examples/web-demo/index.html").read_text()
           m = re.search(r"<script>([\s\S]*?)</script>", html)
           assert m, "missing inline script block"
           with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=True) as tf:
@@ -53,10 +53,10 @@ jobs:
               if p.returncode != 0:
                   print(p.stderr, file=sys.stderr)
                   sys.exit(1)
-          exts = {".rs", ".kt", ".kts", ".ts", ".py"}
+          exts = {".rs", ".kt", ".kts", ".ts", ".py", ".swift"}
           bad = []
           for f in pathlib.Path(".").rglob("*"):
-              if f.suffix in exts and not any(x in f.parts for x in ("target", "build", "node_modules", ".git")):
+              if f.suffix in exts and not any(x in f.parts for x in ("target", "build", ".build", ".swiftpm", "node_modules", "dist", ".git")):
                   for i, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
                       if any(ord(c) > 127 for c in line):
                           bad.append(f"{f}:{i}: {line[:80]}")
@@ -66,24 +66,28 @@ jobs:
           print("Web JS syntax and pure-ASCII check passed.")
           '
 
-      - name: Run Rust workspace unit and integration tests
-        run: cargo test --manifest-path pc/Cargo.toml --workspace
+      - name: Run Rust server workspace tests (full + headless)
+        run: |
+          cargo test --manifest-path server/Cargo.toml --workspace
+          cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features
 
-      - name: Build connekt-daemon binary for Sidecar tests
-        run: cargo build --manifest-path pc/Cargo.toml -p connekt-daemon
+      - name: Build connekt-hub binary and compile @connekt/client
+        run: |
+          cargo build --manifest-path server/Cargo.toml -p connekt-hub
+          node tools/release/build-js.mjs
 
-      - name: Run TypeScript SDK Sidecar integration tests
-        working-directory: clients/ts
-        run: node --experimental-strip-types --test test/client.test.ts
+      - name: Run JS/TS Client SDK tests
+        working-directory: clients/js
+        run: node --experimental-strip-types --test test/client.test.ts test/peer.test.ts
 
-      - name: Run Python SDK Sidecar integration tests
+      - name: Run Python Client SDK tests
         working-directory: clients/python
         env:
           PYTHONPATH: .
         run: python3 -m unittest discover -s tests -v
 
   android-sdk-and-demo:
-    name: Android SDK Unit Tests, No-Op & Demo APKs
+    name: Android Client SDK, No-Op & Standalone Demo APKs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -97,12 +101,18 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Android SDK unit tests, compile no-op, and assemble demo APKs
+      - name: Run Android SDK unit tests and No-Op compile
         run: |
-          chmod +x android/gradlew
-          ./android/gradlew -p android \
+          chmod +x clients/android/gradlew
+          ./clients/android/gradlew -p clients/android \
             :connekt-sdk:testDebugUnitTest \
             :connekt-sdk-no-op:compileReleaseKotlin \
+            --no-daemon
+
+      - name: Assemble standalone Android Demo APKs
+        run: |
+          chmod +x examples/android-demo/gradlew
+          ./examples/android-demo/gradlew -p examples/android-demo \
             :demo-app:assembleAppADebug \
             :demo-app:assembleAppBDebug \
             :demo-app:assembleAppARelease \

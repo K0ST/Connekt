@@ -7,18 +7,21 @@ Thumbs.db
 *.swp
 *.swo
 
-# Rust (pc/)
-/pc/target/
+# Rust (server/)
+/server/target/
 **/target/
 **/*.rs.bk
 
-# Android / Gradle (android/)
-/android/.gradle/
-/android/.kotlin/
-/android/build/
-/android/**/build/
-/android/local.properties
-/android/captures/
+# Android / Gradle (clients/android/ & examples/android-demo/)
+**/.gradle/
+**/.kotlin/
+/clients/android/build/
+/clients/android/**/build/
+/clients/android/local.properties
+/clients/android/captures/
+/examples/android-demo/build/
+/examples/android-demo/**/build/
+/examples/android-demo/local.properties
 *.apk
 *.ap_
 *.aab
@@ -27,10 +30,10 @@ Thumbs.db
 *.jks
 *.keystore
 
-# iOS / SwiftPM (ios/)
-/ios/.build/
-/ios/.swiftpm/
-/ios/Package.resolved
+# iOS / SwiftPM (clients/ios/)
+/clients/ios/.build/
+/clients/ios/.swiftpm/
+/clients/ios/Package.resolved
 
 # Logs & Temp
 *.log
@@ -44,8 +47,8 @@ __pycache__/
 node_modules/
 dist/
 
-# Local demo media samples (downloaded on demand via tools/download-sample-video.sh)
-tools/samples/
+# Local demo media samples (downloaded on demand via tools/dev/download-sample-video.sh)
+examples/samples/
 *.mp4
 *.mkv
 *.mov

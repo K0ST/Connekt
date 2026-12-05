@@ -35,9 +35,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 
 BRAND_DIR = os.path.join(ROOT, "docs", "assets", "brand")
-ANDROID_RES = os.path.join(ROOT, "android", "demo-app", "src", "main", "res")
-ANDROID_RES_B = os.path.join(ROOT, "android", "demo-app", "src", "appB", "res")
-WEB_INDEX = os.path.join(ROOT, "pc", "connekt-daemon", "src", "web", "index.html")
+ANDROID_RES = os.path.join(ROOT, "examples", "android-demo", "demo-app", "src", "main", "res")
+ANDROID_RES_B = os.path.join(ROOT, "examples", "android-demo", "demo-app", "src", "appB", "res")
+WEB_INDEX = os.path.join(ROOT, "examples", "web-demo", "index.html")
 WORDMARK_FONT = os.path.join(HERE, "fonts", "SpaceGrotesk-SemiBold.ttf")
 LUCIDE_DIR = os.path.join(HERE, "icons", "lucide")
 
@@ -435,7 +435,7 @@ def main():
     favicon = base64.b64encode(app_icon.encode("utf-8")).decode("ascii")
     favicon_tag = f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{favicon}" />'
 
-    web_mobile = os.path.join(ROOT, "pc", "connekt-daemon", "src", "web", "mobile.html")
+    web_mobile = os.path.join(ROOT, "examples", "web-demo", "mobile.html")
     for target_html in (WEB_INDEX, web_mobile):
         if not os.path.exists(target_html):
             continue
