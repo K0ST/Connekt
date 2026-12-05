@@ -1,7 +1,7 @@
-# connekt PC Control API Specification (v1)
+# Connekt PC Control API Specification (v1)
 
-> 本文档定义了 `connekt-daemon` 对外暴露的本地 **HTTP + WebSocket Control API**。
-> 任何语言编写的 PC 项目（Electron / Node.js / TypeScript / Python / Go / Swift / Flutter Desktop 等）均可将 `connekt-daemon` 作为 **Sidecar 子进程** 拉起，通过本接口快速集成多设备管理与双向通信能力。
+> 本文档定义了 `connekt-hub` 对外暴露的本地 **HTTP + WebSocket Control API**。
+> 任何语言编写的 PC 项目（Electron / Node.js / TypeScript / Python / Go / Swift / Flutter Desktop 等）均可将 `connekt-hub` 作为 **Sidecar 子进程** 拉起，通过本接口快速集成多设备管理与双向通信能力。
 
 ---
 
@@ -9,7 +9,7 @@
 
 ```bash
 # 默认监听本机 9527（同时提供 Control API、局域网设备 /ws 接入与内置 Web 调试台）
-connekt-daemon --listen 0.0.0.0:9527 --adb-reverse-port 19527
+connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 ```
 
 - **HTTP API Base URL**：`http://127.0.0.1:9527/api/v1`

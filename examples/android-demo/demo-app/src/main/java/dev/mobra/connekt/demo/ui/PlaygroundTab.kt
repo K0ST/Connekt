@@ -58,12 +58,12 @@ private val API_SECTIONS = listOf(
                 ApiEntry("Connekt.transports.connectLan(wsUrl)", "Attach optional LAN WebSocket for seamless USB-unplug failover."),
             ),
             1 to listOf(
-                ApiEntry("const client = await connectSidecar()", "Spawn managed connekt-daemon on an ephemeral port and connect."),
+                ApiEntry("const client = await connectSidecar()", "Spawn managed connekt-hub on an ephemeral port and connect."),
                 ApiEntry("await client.peers()", "Snapshot all online peers with name, model, and active links."),
                 ApiEntry("client.onPeersChanged(cb)", "Subscribe to peer online, offline, and transport switch events."),
             ),
             2 to listOf(
-                ApiEntry("client = connect_sidecar()", "Spawn managed connekt-daemon and return a ready ConnektClient."),
+                ApiEntry("client = connect_sidecar()", "Spawn managed connekt-hub and return a ready ConnektClient."),
                 ApiEntry("client.peers()", "List online PeerInfo objects across USB and LAN."),
                 ApiEntry("client.on_peers_changed(cb)", "Register callback for live peer join, leave, and link failover."),
             ),

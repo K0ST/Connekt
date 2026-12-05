@@ -1,7 +1,38 @@
-# connekt Android Side (Kotlin Gradle Project)
+# Connekt Android SDK (`dev.mobra.connekt`)
 
-本目录将在 **Phase 2** 与 **Phase 4** 中初始化为 Kotlin Android Gradle 工程，包含：
+Pure Kotlin Android SDK (zero NDK dependencies) with ADB USB reverse + optional LAN WebSocket hot-standby failover.
 
-- `connekt-sdk`：Android 正式通信 SDK（纯 Kotlin，无 NDK 依赖）。
-- `connekt-sdk-no-op`：Release 构造空实现模块，确保线上包零侵入、零体积增加。
-- `demo-app`：验证用 Demo App（支持配置 `appA` / `appB` 两个 flavor，可安装在同一台非 Root 手机上直接验证单机多 App 同时在线与互传）。
+## Modules
+
+- **`connekt-sdk`** (`dev.mobra.connekt:connekt-sdk`): Full Android communication SDK with automatic `ContentProvider` initialization over ADB.
+- **`connekt-sdk-no-op`** (`dev.mobra.connekt:connekt-sdk-no-op`): Zero-overhead release stub mirroring the exact public API with zero permissions and zero runtime cost.
+
+## Installation (Maven Central)
+
+```kotlin
+dependencies {
+    debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
+    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:0.1.0")
+}
+```
+
+## Quick Start
+
+```kotlin
+import dev.mobra.connekt.Connekt
+
+// 1. Message
+Connekt.channel("telemetry").post("""{"fps":60}""")
+
+// 2. Request / Response
+val response = Connekt.channel("echo").request("ping")
+
+// 3. Binary Stream
+Connekt.channel("files")
+    .openStream(meta = mapOf("mime" to "image/png"))
+    .use { stream ->
+        stream.writeFrom(file.inputStream())
+    }
+```
+
+For the standalone multi-app Jetpack Compose demo (`appA` & `appB`), see [`examples/android-demo/`](../../examples/android-demo/).

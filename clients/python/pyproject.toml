@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "connekt"
 version = "0.1.0"
-description = "Zero-dependency Python client and Sidecar SDK for connekt-daemon"
+description = "Zero-dependency Python client and Sidecar SDK for connekt-hub"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

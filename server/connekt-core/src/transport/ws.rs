@@ -262,7 +262,7 @@ pub fn into_ws_frame_connection(
     }
 }
 
-/// Standalone LAN WebSocket transport (for direct `connekt-core` embedding without `connekt-daemon`).
+/// Standalone LAN WebSocket transport (for direct `connekt-core` embedding without `connekt-hub`).
 pub struct LanWsTransport {
     config: LanWsConfig,
 }

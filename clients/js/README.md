@@ -1,6 +1,10 @@
 # `@connekt/client` (TypeScript / Node / Electron / Browser)
 
-Zero-dependency TypeScript client for `connekt-daemon` with the same orthogonal API model as the Android and Python SDKs:
+Zero-dependency TypeScript client for `connekt-hub` with the same orthogonal API model as the Android, iOS, and Python SDKs:
+
+```bash
+npm install @connekt/client
+```
 
 - **Root `ConnektClient`**: `connect`, `close`, `health`, `peers`, `refreshPeers`, `onPeersChanged`, `subscribeFilter`, `channel(name)`, `onAnyMessage`
 - **Channel `ConnektChannel`**:
@@ -15,7 +19,7 @@ Zero-dependency TypeScript client for `connekt-daemon` with the same orthogonal 
 ```ts
 import { spawnDaemon, Target } from "@connekt/client/sidecar";
 
-const daemon = await spawnDaemon({ binaryPath: "./connekt-daemon" });
+const daemon = await spawnDaemon({ binaryPath: "./connekt-hub" });
 const { client } = daemon;
 
 // 1. Subscribe to incoming DATA & streams

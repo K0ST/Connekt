@@ -1,6 +1,10 @@
 # `connekt` Python Client SDK
 
-Zero-dependency Python 3.9+ client for `connekt-daemon` (pure Python standard library) with the same orthogonal API model as the Android and TypeScript SDKs:
+Zero-dependency Python 3.9+ client for `connekt-hub` (pure Python standard library) with the same orthogonal API model as the Android, iOS, and TypeScript SDKs:
+
+```bash
+pip install connekt
+```
 
 - **Root `ConnektClient`**: `connect`, `close`, `health`, `peers`, `refresh_peers`, `on_peers_changed`, `subscribe_filter`, `channel(name)`, `on_any_message`
 - **Channel `ConnektChannel`**:
@@ -15,7 +19,7 @@ Zero-dependency Python 3.9+ client for `connekt-daemon` (pure Python standard li
 ```python
 from connekt import Target, spawn_daemon
 
-with spawn_daemon(binary_path="./connekt-daemon") as daemon:
+with spawn_daemon(binary_path="./connekt-hub") as daemon:
     client = daemon.client
 
     # 1. Incoming DATA & stream handler with early meta reject

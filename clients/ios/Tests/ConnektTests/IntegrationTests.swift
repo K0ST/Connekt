@@ -124,7 +124,7 @@ final class IntegrationTests: XCTestCase {
         #if os(macOS)
         let daemonBin = resolveDaemonBinary()
         guard FileManager.default.isExecutableFile(atPath: daemonBin) else {
-            throw XCTSkip("connekt-daemon binary not built at \(daemonBin)")
+            throw XCTSkip("connekt-hub binary not built at \(daemonBin)")
         }
 
         let proc = Process()
@@ -346,7 +346,7 @@ final class IntegrationTests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 0.02)
         }
-        throw ConnektError(.timeout, "Timed out reading ready_json from connekt-daemon")
+        throw ConnektError(.timeout, "Timed out reading ready_json from connekt-hub")
     }
 
     private func waitUntil(timeoutSec: Double, condition: @Sendable () -> Bool) async throws {

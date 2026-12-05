@@ -4,38 +4,41 @@
 
 ---
 
-## 1. 仓库目录结构
+## 1. 仓库目录结构与制品坐标
 
 ```text
 connekt/
-├── pc/
-│   ├── connekt-core/          # Rust Hub 核心（ADB / Usbmux / LAN WS / Bonjour / StreamTable）
-│   └── connekt-daemon/        # 守护进程（HTTP REST + /api/v1/control + /ws + Web UI）
-├── android/
-│   ├── connekt-sdk/           # Android Peer SDK（Kotlin）
-│   ├── connekt-sdk-no-op/     # Android Release 空实现桩（100% 签名镜像）
-│   └── demo-app/              # Android 联调 Demo
-├── ios/
-│   ├── Package.swift          # Swift Package（导出 Connekt 与 ConnektNoOp）
-│   ├── Sources/Connekt/       # iOS Peer SDK（Swift，零第三方依赖）
-│   ├── Sources/ConnektNoOp/   # iOS Release 空实现桩（100% 签名镜像）
-│   └── Tests/                 # ConnektTests + ConnektNoOpTests 契约测试
+├── Package.swift                  # SwiftPM 根目录入口（https://github.com/K0ST/Connekt.git）
+├── server/
+│   ├── connekt-core/              # Rust Hub 核心库（crates.io: connekt-core）
+│   └── connekt-hub/               # PC Hub / Sidecar 二进制（GitHub Releases）
 ├── clients/
-│   ├── ts/                    # @connekt/client
+│   ├── android/                   # Maven Central: dev.mobra.connekt:connekt-sdk & connekt-sdk-no-op
+│   │   ├── connekt-sdk/           # Android Peer SDK（Kotlin: dev.mobra.connekt）
+│   │   └── connekt-sdk-no-op/     # Android Release 空实现桩（100% 签名镜像）
+│   ├── ios/                       # SwiftPM: Connekt & ConnektNoOp
+│   │   ├── Package.swift          # 本地开发 Swift Package
+│   │   ├── Sources/Connekt/       # iOS Peer SDK（Swift，零第三方依赖 + PrivacyInfo）
+│   │   ├── Sources/ConnektNoOp/   # iOS Release 空实现桩（100% 签名镜像）
+│   │   └── Tests/                 # ConnektTests + ConnektNoOpTests 契约测试
+│   ├── js/                        # npm: @connekt/client
 │   │   └── src/
-│   │       ├── common.ts      # Control 与 Peer 共享值类型（Target / Payload / Error / PeerInfo）
-│   │       ├── index.ts       # Control SDK（@connekt/client）
-│   │       ├── peer.ts        # H5 / Browser Peer SDK（@connekt/client/peer）
-│   │       └── sidecar.ts     # Node Sidecar 托管（@connekt/client/sidecar）
-│   └── python/                # Python Control SDK + Sidecar
+│   │       ├── common.ts          # Control 与 Peer 共享值类型（Target / Payload / Error / PeerInfo）
+│   │       ├── index.ts           # Control SDK（@connekt/client）
+│   │       ├── peer.ts            # H5 / Browser Peer SDK（@connekt/client/peer）
+│   │       └── sidecar.ts         # Node Sidecar 托管（@connekt/client/sidecar）
+│   └── python/                    # PyPI: connekt（Python Control SDK + Sidecar）
+├── examples/                      # 独立演示工程（android-demo / ios-demo / web-demo）
 ├── docs/
-│   ├── api.md                 # 本文档：跨平台统一 API 契约
-│   ├── protocol.md            # CK v1 二进制帧协议
-│   ├── control-api.md         # Daemon HTTP + Control WS 协议
-│   └── design-system.md       # 视觉与品牌规范
+│   ├── api.md                     # 本文档：跨平台统一 API 契约
+│   ├── protocol.md                # CK v1 二进制帧协议
+│   ├── control-api.md             # Hub HTTP + Control WS 协议
+│   ├── releasing.md               # 发版与校验指南
+│   └── design-system.md           # 视觉与品牌规范
 └── tools/
-    ├── check-all.sh           # 全端自动化校验（ASCII / Rust / TS / Python / Android / iOS Swift）
-    └── brand/                 # 品牌图标与资源生成脚本
+    ├── check/check-all.sh         # 全端自动化校验（ASCII / Rust / TS / Python / Android / iOS Swift）
+    ├── release/release-local.sh   # 本地打包与隔离消费者校验
+    └── brand/                     # 品牌图标与资源生成脚本
 ```
 
 ---

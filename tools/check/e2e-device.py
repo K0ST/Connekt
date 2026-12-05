@@ -2,7 +2,7 @@
 """Automated end-to-end regression runner against real Android devices/emulators.
 
 Uses the zero-dependency Python SDK (`clients/python/connekt`) and spawns
-`connekt-daemon` on an ephemeral localhost port to verify the entire live stack
+`connekt-hub` on an ephemeral localhost port to verify the entire live stack
 over USB ADB reverse:
   1. Live ADB peer discovery & handshake
   2. Bidirectional RPC (`echo` UTF-8 + binary, `device_info`)
@@ -124,7 +124,7 @@ def main() -> int:
     ap.add_argument("--serial", default=None, help="ADB device serial (default: first online device)")
     ap.add_argument("--install", action="store_true", help="Install demo-app appA/appB Debug APKs first")
     ap.add_argument("--launch", action="store_true", help="Launch installed demo-app activities before testing")
-    ap.add_argument("--daemon-bin", default=str(DEFAULT_DAEMON_BIN), help="Path to connekt-daemon binary")
+    ap.add_argument("--daemon-bin", default=str(DEFAULT_DAEMON_BIN), help="Path to connekt-hub binary")
     ap.add_argument("--stream-kb", type=int, default=1024, help="PC->Android stream test size in KiB (default: 1024)")
     ap.add_argument("--timeout", type=float, default=15.0, help="Peer discovery timeout in seconds")
     args = ap.parse_args()

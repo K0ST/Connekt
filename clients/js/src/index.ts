@@ -1,5 +1,5 @@
 /**
- * Zero-dependency TypeScript client SDK for `connekt-daemon`.
+ * Zero-dependency TypeScript client SDK for `connekt-hub`.
  *
  * Orthogonal API surface mirroring the Android & iOS SDKs:
  * - Root `ConnektClient`: `connect` (instance & static), `close`, `health`, `peers`, `refreshPeers`,
@@ -99,7 +99,7 @@ export interface IncomingRequest {
 }
 
 export interface ConnektClientOptions {
-  /** Base HTTP URL of `connekt-daemon`, e.g. `"http://127.0.0.1:9527"`. */
+  /** Base HTTP URL of `connekt-hub`, e.g. `"http://127.0.0.1:9527"`. */
   baseUrl?: string;
   /** Default request timeout in milliseconds. */
   defaultTimeoutMs?: number;
@@ -331,7 +331,7 @@ export class ConnektChannel {
 }
 
 /**
- * High-level client for `connekt-daemon` combining HTTP REST and real-time WebSocket Control API.
+ * High-level client for `connekt-hub` combining HTTP REST and real-time WebSocket Control API.
  */
 export class ConnektClient {
   private readonly baseUrl: string;

@@ -1,4 +1,4 @@
-"""Zero-dependency Python client SDK for connekt-daemon."""
+"""Zero-dependency Python client SDK for connekt-hub."""
 
 from .client import (
     ConnektChannel,

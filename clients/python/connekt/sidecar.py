@@ -1,4 +1,4 @@
-"""Sidecar process manager for spawning `connekt-daemon --listen 127.0.0.1:0 --ready-json`."""
+"""Sidecar process manager for spawning `connekt-hub --listen 127.0.0.1:0 --ready-json`."""
 
 import json
 import signal
@@ -10,7 +10,7 @@ from .client import ConnektClient, ConnektError
 
 
 class ManagedDaemon:
-    """Context-manager handle owning an `connekt-daemon` subprocess and connected client."""
+    """Context-manager handle owning an `connekt-hub` subprocess and connected client."""
 
     def __init__(
         self,
@@ -56,7 +56,7 @@ def spawn_daemon(
     adb_reverse_port: Optional[int] = None,
     startup_timeout: float = 10.0,
 ) -> ManagedDaemon:
-    """Spawns `connekt-daemon` with `--ready-json`, waits for readiness, and connects `ConnektClient`."""
+    """Spawns `connekt-hub` with `--ready-json`, waits for readiness, and connects `ConnektClient`."""
     cmd: List[str] = [binary_path, "--listen", listen, "--ready-json"]
     if no_adb:
         cmd.append("--no-adb")
@@ -90,7 +90,7 @@ def spawn_daemon(
                 stderr = proc.stderr.read() if proc.stderr else ""
                 raise ConnektError(
                     "INTERNAL_ERROR",
-                    f"connekt-daemon exited early (code={proc.returncode}): {stderr.strip()}",
+                    f"connekt-hub exited early (code={proc.returncode}): {stderr.strip()}",
                 )
             time.sleep(0.05)
             continue
@@ -106,7 +106,7 @@ def spawn_daemon(
 
     if ready_info is None:
         proc.kill()
-        raise ConnektError("TIMEOUT", f"connekt-daemon did not report ready within {startup_timeout}s")
+        raise ConnektError("TIMEOUT", f"connekt-hub did not report ready within {startup_timeout}s")
 
     client = ConnektClient(base_url=ready_info["http_url"])
     client.connect(timeout=startup_timeout)

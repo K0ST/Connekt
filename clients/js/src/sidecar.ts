@@ -46,7 +46,7 @@ export interface DaemonReadyInfo {
   bonjour_enabled?: boolean;
 }
 
-/** Managed Sidecar handle wrapping an `connekt-daemon` child process and connected client. */
+/** Managed Sidecar handle wrapping an `connekt-hub` child process and connected client. */
 export class ManagedDaemon {
   readonly ready: DaemonReadyInfo;
   readonly client: ConnektClient;
@@ -78,7 +78,7 @@ export class ManagedDaemon {
 }
 
 /**
- * Spawns `connekt-daemon` with `--ready-json`, waits for its bound port, connects an
+ * Spawns `connekt-hub` with `--ready-json`, waits for its bound port, connects an
  * [`ConnektClient`], and returns a [`ManagedDaemon`] handle.
  */
 export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<ManagedDaemon> {
@@ -108,7 +108,7 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
     const timer = setTimeout(() => {
       rl.close();
       child.kill("SIGKILL");
-      reject(new ConnektError("TIMEOUT", `connekt-daemon did not become ready within ${timeoutMs}ms`));
+      reject(new ConnektError("TIMEOUT", `connekt-hub did not become ready within ${timeoutMs}ms`));
     }, timeoutMs);
 
     child.once("exit", (code) => {
@@ -117,7 +117,7 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
       reject(
         new ConnektError(
           "INTERNAL_ERROR",
-          `connekt-daemon exited early (code=${code}): ${stderrBuf.trim()}`,
+          `connekt-hub exited early (code=${code}): ${stderrBuf.trim()}`,
         ),
       );
     });

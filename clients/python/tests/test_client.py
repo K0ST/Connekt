@@ -1,4 +1,4 @@
-"""Integration tests verifying the zero-dependency Python SDK against the real connekt-daemon binary."""
+"""Integration tests verifying the zero-dependency Python SDK against the real connekt-hub binary."""
 
 import json
 import pathlib

@@ -96,6 +96,8 @@ Every interaction is scoped to a named channel (`channel("...")`) over a compact
 
 ### 1. Start the Hub
 
+Download a prebuilt `connekt-hub` binary from [GitHub Releases](https://github.com/K0ST/Connekt/releases/latest) (macOS, Linux, Windows), or run from source:
+
 ```bash
 make server           # Hub + Web Debugger (:9527) & H5 Companion (/m)
 make server-headless  # Headless Hub / Sidecar only (no Web UI)
@@ -108,7 +110,13 @@ make server-headless  # Headless Hub / Sidecar only (no Web UI)
 <details open>
 <summary><strong>iOS — Swift (<code>Connekt</code> / <code>ConnektNoOp</code>)</strong> &nbsp;&middot;&nbsp; SwiftPM, 0 deps</summary>
 
-Link `Connekt` (Debug) and `ConnektNoOp` (Release) via Swift Package Manager using `https://github.com/K0ST/Connekt` (root [`Package.swift`](Package.swift)).
+Add via Swift Package Manager (`Package.swift` or Xcode → *Add Package Dependencies*):
+
+```swift
+.package(url: "https://github.com/K0ST/Connekt.git", from: "0.1.0")
+```
+
+Link `Connekt` in Debug builds and `ConnektNoOp` in Release builds:
 
 ```swift
 import Connekt
@@ -133,9 +141,9 @@ stream.close()
 </details>
 
 <details>
-<summary><strong>Android — Kotlin (<code>connekt-sdk</code> / <code>connekt-sdk-no-op</code>)</strong> &nbsp;&middot;&nbsp; Auto-init over ADB</summary>
+<summary><strong>Android — Kotlin (<code>dev.mobra.connekt:connekt-sdk</code>)</strong> &nbsp;&middot;&nbsp; Maven Central, auto-init over ADB</summary>
 
-Add to `build.gradle.kts` (see [`docs/releasing.md`](docs/releasing.md) for local Maven staging):
+Add from Maven Central to `build.gradle.kts`:
 
 ```kotlin
 debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
@@ -162,7 +170,11 @@ Connekt.channel("files")
 </details>
 
 <details>
-<summary><strong>Browser / H5 — TypeScript (<code>@connekt/client/peer</code>)</strong> &nbsp;&middot;&nbsp; Zero install</summary>
+<summary><strong>Browser / H5 — TypeScript (<code>@connekt/client/peer</code>)</strong> &nbsp;&middot;&nbsp; npm or zero-install <code>/sdk/connekt-peer.js</code></summary>
+
+```bash
+npm install @connekt/client
+```
 
 ```ts
 import { Connekt, Target } from "@connekt/client/peer";
@@ -190,7 +202,11 @@ stream.close();
 > Control SDKs take an explicit target first — a single peer, a subset `[peerA, peerB]`, or `"*"`.
 
 <details open>
-<summary><strong>TypeScript — <code>@connekt/client</code></strong> &nbsp;&middot;&nbsp; Node 22.6+ / Browser, 0 deps</summary>
+<summary><strong>TypeScript — <code>@connekt/client</code></strong> &nbsp;&middot;&nbsp; npm, Node 22.6+ / Browser, 0 deps</summary>
+
+```bash
+npm install @connekt/client
+```
 
 ```ts
 import { spawnDaemon } from "@connekt/client/sidecar";
@@ -217,7 +233,11 @@ await daemon.stop();
 </details>
 
 <details>
-<summary><strong>Python 3.9+ — <code>connekt</code></strong> &nbsp;&middot;&nbsp; Stdlib only, 0 deps</summary>
+<summary><strong>Python 3.9+ — <code>connekt</code></strong> &nbsp;&middot;&nbsp; PyPI, stdlib only, 0 deps</summary>
+
+```bash
+pip install connekt
+```
 
 ```python
 from connekt import spawn_daemon
@@ -243,7 +263,11 @@ For an already-running Hub, connect directly with `ConnektClient("http://127.0.0
 </details>
 
 <details>
-<summary><strong>Rust — <code>connekt-core</code></strong> &nbsp;&middot;&nbsp; Embed Hub in-process</summary>
+<summary><strong>Rust — <code>connekt-core</code></strong> &nbsp;&middot;&nbsp; crates.io, embed Hub in-process</summary>
+
+```bash
+cargo add connekt-core
+```
 
 ```rust
 use std::time::Duration;

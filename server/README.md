@@ -1,6 +1,17 @@
-# connekt PC Side (Rust Workspace)
+# Connekt PC Server (Rust Workspace)
 
-本目录将在 **Phase 1** 与 **Phase 3** 中初始化为 Rust Workspace，包含：
+Rust workspace powering the Connekt PC Hub and core routing library:
 
-- `connekt-core`：纯净的异步核心库（无 GUI/CLI 依赖），提供 `Transport` / `Connection` 抽象、二进制帧协议、`PeerRegistry` 与 `HubRouter`。
-- `connekt-daemon`：单文件 Sidecar 守护进程，提供本地 HTTP + WebSocket Control API（参见 [docs/control-api.md](../docs/control-api.md)）及内置极简 Web 调试台。
+- **`connekt-core`** ([crates.io](https://crates.io/crates/connekt-core)): Pure async Rust library (zero GUI/CLI dependencies) providing `Transport` / `Connection` abstractions, compact binary wire framing, `PeerRegistry`, `StreamTable`, and `ConnektHub`.
+- **`connekt-hub`** ([GitHub Releases](https://github.com/K0ST/Connekt/releases/latest)): Standalone Hub / Sidecar binary exposing the local HTTP + WebSocket Control API (see [`docs/control-api.md`](../docs/control-api.md)), ADB/usbmuxd USB bridges, LAN `/ws` + UDP/Bonjour discovery, and optional embedded Web Debugger (`--no-default-features` for pure headless Sidecar).
+
+## Quick Start
+
+```bash
+# Embed the library in Rust
+cargo add connekt-core
+
+# Or run the Hub locally from source
+make server           # Full Hub + Web Debugger (:9527)
+make server-headless  # Pure headless Sidecar
+```

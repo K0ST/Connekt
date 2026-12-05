@@ -3951,12 +3951,12 @@
             ['Connekt.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for seamless USB-unplug failover.'],
           ],
           ts: [
-            ['const client = await connectSidecar()', 'Spawn managed connekt-daemon on an ephemeral port and connect.'],
+            ['const client = await connectSidecar()', 'Spawn managed connekt-hub on an ephemeral port and connect.'],
             ['await client.peers()', 'Snapshot all online peers with name, model, and active links.'],
             ['client.onPeersChanged(cb)', 'Subscribe to peer online, offline, and link-switch events.'],
           ],
           python: [
-            ['client = connect_sidecar()', 'Spawn managed connekt-daemon and return a ready ConnektClient.'],
+            ['client = connect_sidecar()', 'Spawn managed connekt-hub and return a ready ConnektClient.'],
             ['client.peers()', 'List all online PeerInfo objects across USB and LAN.'],
             ['client.on_peers_changed(cb)', 'Register callback for peer join, leave, and transport changes.'],
           ],

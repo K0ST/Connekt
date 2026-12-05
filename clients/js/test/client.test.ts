@@ -58,7 +58,7 @@ function decodeFrame(buf: Uint8Array): {
   };
 }
 
-test("TypeScript Sidecar client spawns connekt-daemon on ephemeral port and runs full bidirectional flow", async () => {
+test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs full bidirectional flow", async () => {
   const managed = await spawnDaemon({
     binaryPath: DAEMON_BIN,
     listen: "127.0.0.1:0",

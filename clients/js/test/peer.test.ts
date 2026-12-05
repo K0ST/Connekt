@@ -163,7 +163,7 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
   });
 
   try {
-    // Connect both H5 Peers (singleton Connekt + standalone peerB) to real connekt-daemon /ws
+    // Connect both H5 Peers (singleton Connekt + standalone peerB) to real connekt-hub /ws
     await Connekt.connect({
       url: daemon.ready.device_ws_url,
       appName: "WebPeerA",

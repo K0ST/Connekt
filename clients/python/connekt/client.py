@@ -1,4 +1,4 @@
-"""High-level Python client for connekt-daemon with the same orthogonal API as Android and TS SDKs.
+"""High-level Python client for connekt-hub with the same orthogonal API as Android and TS SDKs.
 
 - Root `ConnektClient`: `connect`, `close`, `health`, `peers`, `refresh_peers`, `on_peers_changed`,
   `subscribe_filter`, `channel(name)`, and `on_any_message`
@@ -374,7 +374,7 @@ class ConnektChannel:
 
 
 class ConnektClient:
-    """Zero-dependency client for `connekt-daemon` (HTTP REST + background Control WebSocket)."""
+    """Zero-dependency client for `connekt-hub` (HTTP REST + background Control WebSocket)."""
 
     def __init__(self, base_url: str = "http://127.0.0.1:9527", default_timeout_ms: int = 5000) -> None:
         self.base_url = base_url.rstrip("/")
