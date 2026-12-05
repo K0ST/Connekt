@@ -23,7 +23,6 @@
   <a href="#primitives">Primitives</a> &nbsp;&middot;&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp;
   <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
-  <a href="#sdk-matrix">SDK Matrix</a> &nbsp;&middot;&nbsp;
   <a href="#interactive-demos">Demos</a> &nbsp;&middot;&nbsp;
   <a href="#documentation">Docs</a>
 </p>
@@ -267,19 +266,6 @@ stream.close().await?;
 ```
 
 </details>
-
----
-
-## SDK Matrix
-
-| Package | Language | Transports / Surface | Deps | `no-op` | Docs |
-| :--- | :--- | :--- | :---: | :---: | :--- |
-| [`connekt-core`](server/connekt-core/) | Rust | ADB, usbmuxd, LAN WS, UDP / Bonjour | Tokio, Bytes, Tungstenite | — | [Protocol](docs/protocol.md) |
-| [`connekt-hub`](server/connekt-hub/) | Rust | Full or `--no-default-features` headless binary | Axum, Clap | — | [Control API](docs/control-api.md) |
-| [`connekt-sdk`](clients/android/) | Kotlin (API 21+) | ADB Reverse + LAN WS + UDP discovery | Coroutines | `connekt-sdk-no-op` | [API Contract](docs/api.md) |
-| [`Connekt`](clients/ios/) | Swift (iOS 15+ / macOS 13+) | usbmuxd USB + LAN WS + Bonjour | **0** | `ConnektNoOp` | [API Contract](docs/api.md) |
-| [`@connekt/client`](clients/js/) | TypeScript (Node 22.6+ / Web) | Control, Sidecar, Browser Peer, Protocol | **0** | — | [JS / TS Guide](clients/js/README.md) |
-| [`connekt`](clients/python/) | Python 3.9+ | Control API + Sidecar | **0** (stdlib) | — | [Python Guide](clients/python/README.md) |
 
 ---
 
