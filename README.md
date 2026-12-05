@@ -381,8 +381,8 @@ connekt/
 - [x] Pure SDKs across Android (`+no-op`), iOS (`+ConnektNoOp`), TypeScript, and Python
 - [x] End-to-end local packaging & isolated consumer verification (`make release-local`)
 - [x] Multi-device recorded demo showcases (PC + iOS + Android + Web)
-- [ ] Publish `v0.1.x` to crates.io, Maven Central, npm, Swift Package Index, and PyPI
-- [ ] Automated CI release artifacts
+- [x] Publish `v0.1.0` to crates.io, Maven Central, npm, SwiftPM, and PyPI
+- [x] Automated CI release artifacts (macOS / Linux / Windows `connekt-hub` + Android Demo APKs)
 - [ ] Authenticated WAN WebSocket relay transport (`TransportKind::Relay`)
 
 ---

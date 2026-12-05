@@ -71,12 +71,6 @@ for rel, pat in checks:
 pkg = json.loads((root / "clients/js/package.json").read_text(encoding="utf-8"))
 assert pkg["version"] == expected, f"Version mismatch in clients/js/package.json: {pkg['version']} != {expected}"
 
-umbrella = json.loads((root / "clients/js/connekt/package.json").read_text(encoding="utf-8"))
-assert umbrella["version"] == expected, f"Version mismatch in clients/js/connekt/package.json: {umbrella['version']} != {expected}"
-assert umbrella["dependencies"]["@connekt/client"] == expected, (
-    f"Dependency version mismatch in clients/js/connekt/package.json: {umbrella['dependencies']}"
-)
-
 # Purity gate: core SDK production source trees must have ZERO Demo contamination.
 sdk_dirs = [
     "server/connekt-core/src",
@@ -348,10 +342,6 @@ NPM_TGZ_NAME="$(cd "$ROOT_DIR/clients/js" && npm pack --silent --pack-destinatio
 NPM_TGZ="$STAGE_DIR/npm/$NPM_TGZ_NAME"
 test -f "$NPM_TGZ"
 
-NPM_UMBRELLA_NAME="$(cd "$ROOT_DIR/clients/js/connekt" && npm pack --silent --pack-destination "$STAGE_DIR/npm" | tail -n 1)"
-NPM_UMBRELLA_TGZ="$STAGE_DIR/npm/$NPM_UMBRELLA_NAME"
-test -f "$NPM_UMBRELLA_TGZ"
-
 python3 - "$NPM_TGZ" <<'PY'
 import sys, tarfile
 
@@ -392,7 +382,7 @@ cat > "$NPM_CONSUMER/package.json" <<'EOF'
 }
 EOF
 
-(cd "$NPM_CONSUMER" && npm install --silent --offline --no-audit --no-fund "$NPM_TGZ" "$NPM_UMBRELLA_TGZ")
+(cd "$NPM_CONSUMER" && npm install --silent --offline --no-audit --no-fund "$NPM_TGZ")
 
 cat > "$NPM_CONSUMER/verify.mjs" <<'EOF'
 import assert from "node:assert/strict";
@@ -400,15 +390,11 @@ import { ConnektClient, Payload as ClientPayload, Target } from "@connekt/client
 import { ConnektPeer, Payload as PeerPayload } from "@connekt/client/peer";
 import { FrameType, encodeFrame, decodeFrame, makeFrame } from "@connekt/client/protocol";
 import { spawnDaemon } from "@connekt/client/sidecar";
-import { ConnektClient as UmbrellaClient } from "connekt";
-import { ConnektPeer as UmbrellaPeer } from "connekt/peer";
 
 const headlessBin = process.env.CONNEKT_HEADLESS_BIN;
 assert.ok(headlessBin, "CONNEKT_HEADLESS_BIN must be set");
 
 assert.strictEqual(ClientPayload, PeerPayload);
-assert.strictEqual(UmbrellaClient, ConnektClient);
-assert.strictEqual(UmbrellaPeer, ConnektPeer);
 assert.strictEqual(Target.PC, "pc");
 assert.strictEqual(Target.ALL, "*");
 

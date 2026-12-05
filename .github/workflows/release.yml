@@ -248,7 +248,7 @@ jobs:
             --no-daemon
 
   publish-npm:
-    name: Publish @connekt/client & connekt to npm
+    name: Publish @connekt/client to npm
     needs: verify
     if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
@@ -270,19 +270,6 @@ jobs:
             echo "@connekt/client@${VER} already published; skipping."
           else
             npm run build
-            npm publish --access public
-          fi
-
-      - name: Publish connekt umbrella package
-        working-directory: clients/js/connekt
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VER="${{ needs.verify.outputs.version }}"
-          if npm view "connekt@${VER}" version >/dev/null 2>&1; then
-            echo "connekt@${VER} already published; skipping."
-          else
-            sleep 10
             npm publish --access public
           fi
 

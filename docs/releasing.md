@@ -8,7 +8,7 @@ Connekt uses a single canonical version stored in [`VERSION`](../VERSION) across
 | PC Hub Server | `server/connekt-hub` | `connekt-hub` & `connekt-hub-headless` (macOS / Linux / Windows) | GitHub Releases |
 | Android Client SDK | `clients/android` | `dev.mobra.connekt:connekt-sdk` & `dev.mobra.connekt:connekt-sdk-no-op` | Maven Central (`mobra.dev`) |
 | iOS Client SDK | `Package.swift` (root) | `Connekt` & `ConnektNoOp` (SwiftPM + `PrivacyInfo.xcprivacy`) | GitHub Tag (`https://github.com/K0ST/Connekt`) & Swift Package Index |
-| JS / TS Client SDK | `clients/js` & `clients/js/connekt` | `@connekt/client` + `connekt` umbrella wrapper | npm |
+| JS / TS Client SDK | `clients/js` | `@connekt/client` (`.`, `./peer`, `./protocol`, `./sidecar`) | npm |
 | Python Client SDK | `clients/python` | `connekt` (`.whl` + `.tar.gz`) | PyPI (Trusted Publishing / OIDC) |
 | Android Demo APKs | `examples/android-demo` | `connekt-demo-android-appA` & `appB` (`.apk`) | GitHub Releases |
 
@@ -45,6 +45,6 @@ git push origin v0.1.0
   - iOS SwiftPM automatically resolves `https://github.com/K0ST/Connekt` at the new tag
 - **Optional Registry Jobs (enabled individually via GitHub Repository Variables & Secrets)**:
   - **Maven Central**: Variable `ENABLE_MAVEN_CENTRAL=true` + Secrets `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD`, `SIGNING_IN_MEMORY_KEY`, `SIGNING_IN_MEMORY_KEY_PASSWORD`
-  - **npm**: Variable `ENABLE_NPM_PUBLISH=true` + Secret `NPM_TOKEN` (publishes `@connekt/client` first, then `connekt`)
+  - **npm**: Variable `ENABLE_NPM_PUBLISH=true` + Secret `NPM_TOKEN` (publishes `@connekt/client`)
   - **PyPI**: Variable `ENABLE_PYPI_PUBLISH=true` + PyPI Trusted Publisher configured for `K0ST/Connekt` / `.github/workflows/release.yml` (no token required)
   - **crates.io**: Variable `ENABLE_CRATES_PUBLISH=true` + Secret `CARGO_REGISTRY_TOKEN`
