@@ -3,7 +3,11 @@ use crate::protocol::{
     Frame, FrameType, HelloAckHeader, HelloHeader, PeerInfo, PeerListHeader, RouteHeader,
     TransportKind, FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
 };
-use crate::registry::{now_ms, PeerRegistry, RegisterOutcome, UnregisterOutcome};
+use crate::registry::{
+    link_channel, now_ms, LinkTx, PeerRegistry, RegisterOutcome, UnregisterOutcome,
+    DEFAULT_BULK_QUEUE_CAPACITY, DEFAULT_HIGH_PRIORITY_BURST_LIMIT,
+    DEFAULT_PRIORITY_PAYLOAD_THRESHOLD,
+};
 use crate::stream::{
     build_chunk_frame, build_close_frame, DownstreamTarget, InboundStream, OutboundCloseState,
     OutboundStream, StreamHandler, StreamItem, StreamMeta, StreamRoute, StreamTable,
@@ -38,8 +42,16 @@ pub struct HubConfig {
     pub idle_timeout: Duration,
     /// Timeout for forwarded `Peer -> Peer` requests before cleaning up pending entries.
     pub forward_request_timeout: Duration,
-    /// Capacity of per-link outbound frame queue.
+    /// Capacity of per-link high-priority outbound frame queue (control, RPC, small DATA).
     pub outbound_queue_capacity: usize,
+    /// Capacity of per-link bulk outbound frame queue (`STREAM_*` and large DATA/RPC payloads).
+    pub bulk_queue_capacity: usize,
+    /// Maximum payload bytes for `DATA`/`REQ`/`RESP` to use the high-priority lane (default 16 KiB).
+    pub priority_payload_threshold: usize,
+    /// Max consecutive high-priority frames sent before yielding 1 slot to waiting bulk traffic.
+    pub high_priority_burst_limit: usize,
+    /// Max wait time on a full downstream queue before pruning a stalled stream consumer.
+    pub slow_consumer_timeout: Duration,
     /// Capacity of the [`HubEvent`] broadcast channel.
     pub event_channel_capacity: usize,
     /// Maximum payload bytes per `STREAM_CHUNK` frame (default 64 KiB).
@@ -58,6 +70,10 @@ impl Default for HubConfig {
             idle_timeout: Duration::from_secs(30),
             forward_request_timeout: Duration::from_secs(30),
             outbound_queue_capacity: 256,
+            bulk_queue_capacity: DEFAULT_BULK_QUEUE_CAPACITY,
+            priority_payload_threshold: DEFAULT_PRIORITY_PAYLOAD_THRESHOLD,
+            high_priority_burst_limit: DEFAULT_HIGH_PRIORITY_BURST_LIMIT,
+            slow_consumer_timeout: Duration::from_secs(10),
             event_channel_capacity: 512,
             stream_chunk_size: DEFAULT_STREAM_CHUNK_SIZE,
             stream_buffer_chunks: DEFAULT_STREAM_BUFFER_CHUNKS,
@@ -281,7 +297,7 @@ impl HubInner {
             }
         };
         for (peer_id, tx) in senders {
-            if tx.try_send(frame.clone()).is_err() {
+            if tx.try_send_high(frame.clone()).is_err() {
                 debug!(peer_id = %peer_id, "dropping PEER_LIST due to full/closed outbound queue");
             }
         }
@@ -334,6 +350,49 @@ impl HubInner {
             return Err(ConnektError::PeerOffline(peer_id.to_string()));
         };
         tx.send(frame)
+            .await
+            .map_err(|_| ConnektError::PeerOffline(peer_id.to_string()))?;
+        Ok(transport)
+    }
+
+    async fn send_frame_to_peer_bounded(
+        &self,
+        peer_id: &str,
+        frame: Frame,
+    ) -> Result<TransportKind> {
+        let target = {
+            let reg = self.registry.read().await;
+            reg.active_sender_with_transport(peer_id)
+        };
+        let Some((transport, tx)) = target else {
+            return Err(ConnektError::PeerOffline(peer_id.to_string()));
+        };
+        match tx.try_send(frame) {
+            Ok(()) => Ok(transport),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(ConnektError::PeerOffline(peer_id.to_string()))
+            }
+            Err(mpsc::error::TrySendError::Full(returned)) => {
+                match tokio::time::timeout(self.config.slow_consumer_timeout, tx.send(returned))
+                    .await
+                {
+                    Ok(Ok(())) => Ok(transport),
+                    Ok(Err(_)) => Err(ConnektError::PeerOffline(peer_id.to_string())),
+                    Err(_) => Err(ConnektError::Timeout(self.config.slow_consumer_timeout)),
+                }
+            }
+        }
+    }
+
+    async fn send_high_frame_to_peer(&self, peer_id: &str, frame: Frame) -> Result<TransportKind> {
+        let target = {
+            let reg = self.registry.read().await;
+            reg.active_sender_with_transport(peer_id)
+        };
+        let Some((transport, tx)) = target else {
+            return Err(ConnektError::PeerOffline(peer_id.to_string()));
+        };
+        tx.send_high(frame)
             .await
             .map_err(|_| ConnektError::PeerOffline(peer_id.to_string()))?;
         Ok(transport)
@@ -410,14 +469,47 @@ impl HubInner {
         }
     }
 
+    async fn prune_stalled_downstream(&self, peer_id: &str, downstream_stream_id: u32, tx: &LinkTx) {
+        let (channel, exhausted) = {
+            let mut table = self.stream_table.write().await;
+            let ch = table
+                .downstream_index
+                .get(&(peer_id.to_string(), downstream_stream_id))
+                .and_then(|k| table.routes.get(k))
+                .map(|r| r.channel.clone())
+                .unwrap_or_default();
+            let ex = table.remove_downstream(peer_id, downstream_stream_id);
+            (ch, ex)
+        };
+        let err_frame = build_close_frame(
+            downstream_stream_id,
+            &channel,
+            Some((
+                ErrorCode::StreamCancelled,
+                "stream pruned due to slow consumer timeout".to_string(),
+            )),
+        );
+        let _ = tx.try_send_high(err_frame);
+        if let Some((src_id, upstream_stream_id, route)) = exhausted {
+            self.notify_upstream_close(
+                &src_id,
+                upstream_stream_id,
+                route,
+                ErrorCode::StreamCancelled,
+                format!("downstream peer '{peer_id}' timed out reading stream"),
+            )
+            .await;
+        }
+    }
+
     pub(crate) async fn write_pc_stream_chunk(
         &self,
         pc_stream_id: u32,
         payload: Bytes,
         non_blocking: bool,
     ) -> Result<bool> {
-        // Clone lightweight mpsc::Sender handles under a brief read lock; never hold lock across await.
-        let peer_targets: Vec<(u32, mpsc::Sender<Frame>)> = {
+        // Clone lightweight LinkTx handles under a brief read lock; never hold lock across await.
+        let peer_targets: Vec<(String, u32, LinkTx)> = {
             let table = self.stream_table.read().await;
             let Some(route) = table.routes.get(&(PEER_PC.to_string(), pc_stream_id)) else {
                 return Ok(false);
@@ -427,10 +519,10 @@ impl HubInner {
                 .iter()
                 .filter_map(|t| match t {
                     DownstreamTarget::Peer {
+                        peer_id,
                         downstream_stream_id,
                         tx,
-                        ..
-                    } => Some((*downstream_stream_id, tx.clone())),
+                    } => Some((peer_id.clone(), *downstream_stream_id, tx.clone())),
                     DownstreamTarget::LocalPc { .. } => None,
                 })
                 .collect()
@@ -440,17 +532,38 @@ impl HubInner {
             return Ok(false);
         }
 
+        // Pass 1: non-blocking fast delivery so ready receivers never wait behind slow peers.
         let mut sent_any = false;
-        for (downstream_id, tx) in peer_targets {
+        let mut deferred: Vec<(String, u32, LinkTx, Frame)> = Vec::new();
+        for (peer_id, downstream_id, tx) in peer_targets {
             let frame = build_chunk_frame(downstream_id, payload.clone());
-            if non_blocking {
-                match tx.try_send(frame) {
-                    Ok(()) => sent_any = true,
-                    Err(mpsc::error::TrySendError::Full(_)) => return Ok(false),
-                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+            match tx.try_send_bulk(frame) {
+                Ok(()) => sent_any = true,
+                Err(mpsc::error::TrySendError::Full(returned)) => {
+                    if non_blocking {
+                        return Ok(false);
+                    }
+                    deferred.push((peer_id, downstream_id, tx, returned));
                 }
-            } else if tx.send(frame).await.is_ok() {
-                sent_any = true;
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        }
+
+        // Pass 2: bounded backpressure for slower peers; prune only peers that truly stall.
+        for (peer_id, downstream_id, tx, frame) in deferred {
+            match tokio::time::timeout(self.config.slow_consumer_timeout, tx.send_bulk(frame)).await
+            {
+                Ok(Ok(())) => sent_any = true,
+                Ok(Err(_)) => {}
+                Err(_) => {
+                    warn!(
+                        peer_id = %peer_id,
+                        stream_id = downstream_id,
+                        "pruning stalled downstream peer on PC stream"
+                    );
+                    self.prune_stalled_downstream(&peer_id, downstream_id, &tx)
+                        .await;
+                }
             }
         }
         Ok(sent_any)
@@ -504,7 +617,11 @@ impl HubInner {
                     ..
                 } => {
                     let frame = build_close_frame(downstream_stream_id, channel, error.clone());
-                    let _ = tx.send(frame).await;
+                    let _ = tokio::time::timeout(
+                        self.config.slow_consumer_timeout,
+                        tx.send_bulk(frame),
+                    )
+                    .await;
                 }
             }
         }
@@ -528,7 +645,7 @@ impl HubInner {
                     &route.channel,
                     Some((code, reason)),
                 );
-                let _ = self.send_frame_to_peer(&peer_id, frame).await;
+                let _ = self.send_high_frame_to_peer(&peer_id, frame).await;
             }
         }
         debug!(
@@ -911,7 +1028,7 @@ impl ConnektHub {
         }
 
         // Resolve target peer senders under a single registry read lock.
-        let resolved: Vec<(String, TransportKind, mpsc::Sender<Frame>)> = {
+        let resolved: Vec<(String, TransportKind, LinkTx)> = {
             let reg = self.inner.registry.read().await;
             match &targets {
                 Targets::One(PEER_BROADCAST) => reg
@@ -1037,7 +1154,7 @@ impl ConnektHub {
             };
             let open_frame = Frame::with_json_header(FrameType::StreamOpen, &header, Bytes::new())?
                 .with_stream_id(downstream_stream_id);
-            if tx.send(open_frame).await.is_ok() {
+            if tx.send_bulk(open_frame).await.is_ok() {
                 opened_peer_ids.push(peer_id.clone());
                 downstream_targets.push(DownstreamTarget::Peer {
                     peer_id,
@@ -1561,8 +1678,13 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
         return;
     }
 
-    // Spawn dedicated writer task for this link.
-    let (out_tx, mut out_rx) = mpsc::channel::<Frame>(inner.config.outbound_queue_capacity);
+    // Spawn dedicated dual-lane prioritized writer task for this link.
+    let (out_tx, mut out_rx) = link_channel(
+        inner.config.outbound_queue_capacity,
+        inner.config.bulk_queue_capacity,
+        inner.config.priority_payload_threshold,
+        inner.config.high_priority_burst_limit,
+    );
     let link_cancel = inner.shutdown.child_token();
     let writer_cancel = link_cancel.clone();
     let transport_disconnect = conn.disconnect.clone();
@@ -1716,7 +1838,7 @@ async fn handle_inbound_frame(
     inner: &Arc<HubInner>,
     src_peer_id: &str,
     transport_kind: &TransportKind,
-    link_tx: &mpsc::Sender<Frame>,
+    link_tx: &LinkTx,
     frame: Frame,
 ) {
     match frame.frame_type {
@@ -1725,7 +1847,7 @@ async fn handle_inbound_frame(
                 frame_type: FrameType::Pong,
                 ..frame
             };
-            let _ = link_tx.try_send(pong);
+            let _ = link_tx.try_send_high(pong);
         }
         FrameType::Pong => {}
         FrameType::Data => {
@@ -1873,7 +1995,7 @@ async fn handle_inbound_frame(
                 }
             } else if route.dst != PEER_PC {
                 if let Ok(fwd) = Frame::with_json_header(FrameType::Data, &route, frame.payload) {
-                    let _ = inner.send_frame_to_peer(&route.dst, fwd).await;
+                    let _ = inner.send_frame_to_peer_bounded(&route.dst, fwd).await;
                 }
             }
         }
@@ -2137,7 +2259,7 @@ async fn handle_stream_open(
     inner: &Arc<HubInner>,
     src_peer_id: &str,
     transport_kind: &TransportKind,
-    link_tx: &mpsc::Sender<Frame>,
+    link_tx: &LinkTx,
     frame: Frame,
 ) {
     let upstream_stream_id = frame.stream_id;
@@ -2157,7 +2279,7 @@ async fn handle_stream_open(
                 "STREAM_OPEN must use a non-zero stream_id".to_string(),
             )),
         );
-        let _ = link_tx.try_send(close);
+        let _ = link_tx.try_send_high(close);
         return;
     }
 
@@ -2173,7 +2295,7 @@ async fn handle_stream_open(
                 ),
             )),
         );
-        let _ = link_tx.try_send(close);
+        let _ = link_tx.try_send_high(close);
         return;
     }
 
@@ -2279,7 +2401,7 @@ async fn handle_stream_open(
             Frame::with_json_header(FrameType::StreamOpen, &fwd_hdr, Bytes::new())
         {
             if tx
-                .send(open_frame.with_stream_id(downstream_stream_id))
+                .send_bulk(open_frame.with_stream_id(downstream_stream_id))
                 .await
                 .is_ok()
             {
@@ -2306,7 +2428,7 @@ async fn handle_stream_open(
             )
         };
         let close = build_close_frame(upstream_stream_id, &route.ch, Some((code, msg)));
-        let _ = link_tx.try_send(close);
+        let _ = link_tx.try_send_high(close);
         return;
     }
 
@@ -2366,18 +2488,64 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
     };
 
     // Hot path: ZERO JSON serialization, ZERO payload memcpy (Bytes::clone bumps refcount).
+    // Pass 1: non-blocking fast delivery so ready peers/PC never wait behind a slower multicast sibling.
+    let mut deferred_pc: Vec<(u32, mpsc::Sender<StreamItem>, Bytes)> = Vec::new();
+    let mut deferred_peers: Vec<(String, u32, LinkTx, Frame)> = Vec::new();
+
     for target in targets {
         match target {
-            DownstreamTarget::LocalPc { tx, .. } => {
-                let _ = tx.send(StreamItem::Chunk(frame.payload.clone())).await;
+            DownstreamTarget::LocalPc {
+                local_stream_id,
+                tx,
+            } => {
+                match tx.try_send(StreamItem::Chunk(frame.payload.clone())) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(StreamItem::Chunk(bytes))) => {
+                        deferred_pc.push((local_stream_id, tx, bytes));
+                    }
+                    Err(_) => {}
+                }
             }
             DownstreamTarget::Peer {
+                peer_id,
                 downstream_stream_id,
                 tx,
-                ..
             } => {
                 let fwd = build_chunk_frame(downstream_stream_id, frame.payload.clone());
-                let _ = tx.send(fwd).await;
+                match tx.try_send_bulk(fwd) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(returned)) => {
+                        deferred_peers.push((peer_id, downstream_stream_id, tx, returned));
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            }
+        }
+    }
+
+    // Pass 2: bounded backpressure for slower receivers; prune only peers that stall past timeout.
+    for (_, tx, bytes) in deferred_pc {
+        let _ = tokio::time::timeout(
+            inner.config.slow_consumer_timeout,
+            tx.send(StreamItem::Chunk(bytes)),
+        )
+        .await;
+    }
+
+    for (peer_id, downstream_stream_id, tx, fwd) in deferred_peers {
+        match tokio::time::timeout(inner.config.slow_consumer_timeout, tx.send_bulk(fwd)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {}
+            Err(_) => {
+                warn!(
+                    src = %src_peer_id,
+                    dst = %peer_id,
+                    stream_id = downstream_stream_id,
+                    "pruning stalled downstream peer on relayed stream"
+                );
+                inner
+                    .prune_stalled_downstream(&peer_id, downstream_stream_id, &tx)
+                    .await;
             }
         }
     }

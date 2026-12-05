@@ -32,6 +32,7 @@ internal final class SessionManager: @unchecked Sendable {
     private var explicitLanUrl: String?
     private var discoveredLanUrls: [String] = []
     private let urlSession: URLSession
+    private var scheduler: OutboundScheduler!
 
     private final class PendingRequestBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -81,6 +82,9 @@ internal final class SessionManager: @unchecked Sendable {
         let sessionCfg = URLSessionConfiguration.ephemeral
         sessionCfg.timeoutIntervalForRequest = 10
         self.urlSession = URLSession(configuration: sessionCfg)
+        self.scheduler = OutboundScheduler(selectLink: { [weak self] in
+            self?.selectActiveLink()
+        })
     }
 
     deinit {
@@ -138,6 +142,7 @@ internal final class SessionManager: @unchecked Sendable {
         }
         lock.unlock()
 
+        scheduler.start()
         emitState(.connecting)
 
         if cfg.enableUsb {
@@ -196,6 +201,7 @@ internal final class SessionManager: @unchecked Sendable {
         oldBonjour?.stop()
         oldLanTask?.cancel()
         for t in hbTasks { t.cancel() }
+        scheduler.stop(reason: "ConnektClient stopped")
         for link in linksToClose { link.close() }
 
         failInFlightOperations(reason: "ConnektClient stopped")
@@ -260,44 +266,44 @@ internal final class SessionManager: @unchecked Sendable {
     // MARK: - Messaging, RPC & Streaming
 
     func post(channel: String, data: Data, to: String) -> Bool {
-        guard let link = selectActiveLink() else { return false }
+        guard selectActiveLink() != nil else { return false }
         let hdr = RouteHeader(src: peerId, dst: to, ch: channel)
         guard let frame = try? Frame.withJsonHeader(type: .data, headerObj: hdr, payload: data) else {
             return false
         }
-        return (try? link.sendFrame(frame)) != nil
+        return scheduler.enqueueBestEffort(frame)
     }
 
     func postMany(channel: String, data: Data, to targets: [String]) -> Bool {
-        guard !targets.isEmpty, let link = selectActiveLink() else { return false }
+        guard !targets.isEmpty, selectActiveLink() != nil else { return false }
         let hdr = RouteHeader(src: peerId, dst: "", dsts: targets, ch: channel)
         guard let frame = try? Frame.withJsonHeader(type: .data, headerObj: hdr, payload: data) else {
             return false
         }
-        return (try? link.sendFrame(frame)) != nil
+        return scheduler.enqueueBestEffort(frame)
     }
 
     func send(channel: String, data: Data, to: String) async throws {
-        guard let link = selectActiveLink() else {
+        guard selectActiveLink() != nil else {
             throw ConnektError(.peerOffline, "ConnektClient is not connected")
         }
         let hdr = RouteHeader(src: peerId, dst: to, ch: channel)
         let frame = try Frame.withJsonHeader(type: .data, headerObj: hdr, payload: data)
-        try await link.sendFrameAsync(frame)
+        try await scheduler.enqueueReliable(frame)
     }
 
     func sendMany(channel: String, data: Data, to targets: [String]) async throws {
         guard !targets.isEmpty else { return }
-        guard let link = selectActiveLink() else {
+        guard selectActiveLink() != nil else {
             throw ConnektError(.peerOffline, "ConnektClient is not connected")
         }
         let hdr = RouteHeader(src: peerId, dst: "", dsts: targets, ch: channel)
         let frame = try Frame.withJsonHeader(type: .data, headerObj: hdr, payload: data)
-        try await link.sendFrameAsync(frame)
+        try await scheduler.enqueueReliable(frame)
     }
 
     func request(channel: String, data: Data, to: String, timeoutMs: Int?) async throws -> Payload {
-        guard let link = selectActiveLink() else {
+        guard selectActiveLink() != nil else {
             throw ConnektError(.peerOffline, "ConnektClient is not connected")
         }
         let (effectiveTimeoutMs, reqId): (Int, UInt32) = lock.withLock {
@@ -319,11 +325,14 @@ internal final class SessionManager: @unchecked Sendable {
                 expired?.resume(with: .failure(ConnektError(.timeout, "Request timed out after \(effectiveTimeoutMs)ms")))
             }
 
-            do {
-                try link.sendFrame(frame)
-            } catch {
-                let removed = lock.withLock { pendingRequests.removeValue(forKey: reqId) }
-                removed?.resume(with: .failure(error))
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.scheduler.enqueueReliable(frame)
+                } catch {
+                    let removed = self.lock.withLock { self.pendingRequests.removeValue(forKey: reqId) }
+                    removed?.resume(with: .failure(error))
+                }
             }
         }
     }
@@ -342,7 +351,7 @@ internal final class SessionManager: @unchecked Sendable {
         dsts: [String]?,
         meta: [String: String]
     ) async throws -> OutboundStream {
-        guard let link = selectActiveLink() else {
+        guard selectActiveLink() != nil else {
             throw ConnektError(.peerOffline, "ConnektClient is not connected")
         }
         let streamId: UInt32 = lock.withLock { allocStreamIdLocked() }
@@ -354,16 +363,16 @@ internal final class SessionManager: @unchecked Sendable {
                 guard let self else {
                     throw ConnektError(.peerOffline, "ConnektClient released")
                 }
-                guard let active = self.selectActiveLink() else {
+                guard self.selectActiveLink() != nil else {
                     throw ConnektError(.peerOffline, "ConnektClient is not connected")
                 }
                 let f = Frame(type: .streamChunk, streamId: sid, payload: chunk)
-                try await active.sendFrameAsync(f)
+                try await self.scheduler.enqueueReliable(f, forceBulk: true)
             },
             tryWriteChunkFn: { [weak self] sid, chunk in
-                guard let self, let active = self.selectActiveLink() else { return false }
+                guard let self, self.selectActiveLink() != nil else { return false }
                 let f = Frame(type: .streamChunk, streamId: sid, payload: chunk)
-                return (try? active.sendFrame(f)) != nil
+                return self.scheduler.enqueueBestEffort(f, forceBulk: true)
             },
             closeFn: { [weak self] sid, errCode, reason in
                 self?.closeOutboundStream(streamId: sid, channel: channel, errCode: errCode, reason: reason)
@@ -381,7 +390,7 @@ internal final class SessionManager: @unchecked Sendable {
         )
         let openFrame = try Frame.withJsonHeader(type: .streamOpen, headerObj: hdr, streamId: streamId)
         do {
-            try await link.sendFrameAsync(openFrame)
+            try await scheduler.enqueueReliable(openFrame, forceBulk: true)
             return stream
         } catch {
             lock.withLock { _ = outboundStreams.removeValue(forKey: streamId) }
@@ -393,14 +402,19 @@ internal final class SessionManager: @unchecked Sendable {
         lock.lock()
         outboundStreams.removeValue(forKey: streamId)
         lock.unlock()
-        guard let link = selectActiveLink() else { return }
+        guard selectActiveLink() != nil else { return }
+        let frame: Frame?
         if let errCode {
             let hdr = RouteHeader(src: peerId, dst: "", ch: channel, errCode: errCode.rawValue, errMsg: reason ?? errCode.rawValue)
-            if let f = try? Frame.withJsonHeader(type: .streamClose, headerObj: hdr, streamId: streamId, flags: ProtocolConstants.flagIsError) {
-                try? link.sendFrame(f)
-            }
+            frame = try? Frame.withJsonHeader(type: .streamClose, headerObj: hdr, streamId: streamId, flags: ProtocolConstants.flagIsError)
         } else {
-            try? link.sendFrame(Frame(type: .streamClose, streamId: streamId))
+            frame = Frame(type: .streamClose, streamId: streamId)
+        }
+        guard let frame else { return }
+        if !scheduler.enqueueBestEffort(frame, forceBulk: true) {
+            Task { [weak self] in
+                try? await self?.scheduler.enqueueReliable(frame, forceBulk: true)
+            }
         }
     }
 
@@ -408,10 +422,10 @@ internal final class SessionManager: @unchecked Sendable {
         lock.lock()
         inboundStreams.removeValue(forKey: streamId)
         lock.unlock()
-        guard let link = selectActiveLink() else { return }
+        guard selectActiveLink() != nil else { return }
         let hdr = RouteHeader(src: peerId, dst: "", ch: channel, errCode: code.rawValue, errMsg: reason)
         if let f = try? Frame.withJsonHeader(type: .streamClose, headerObj: hdr, streamId: streamId, flags: ProtocolConstants.flagIsError) {
-            try? link.sendFrame(f)
+            scheduler.enqueueBestEffort(f, forceHigh: true)
         }
     }
 
@@ -604,7 +618,7 @@ internal final class SessionManager: @unchecked Sendable {
             }
 
         case .ping:
-            try? link.sendFrame(Frame(type: .pong))
+            scheduler.enqueueBestEffort(Frame(type: .pong), forceHigh: true, explicitLink: link)
 
         case .pong:
             break
@@ -762,7 +776,7 @@ internal final class SessionManager: @unchecked Sendable {
                 reqId: req.reqId
             )
             let targetLink = selectActiveLink() ?? replyLink
-            try targetLink.sendFrame(respFrame)
+            try await scheduler.enqueueReliable(respFrame, explicitLink: targetLink)
         } catch let err as ConnektError {
             let errHdr = RouteHeader(
                 src: peerId,

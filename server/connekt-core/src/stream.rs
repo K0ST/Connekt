@@ -1,6 +1,7 @@
 use crate::error::{ConnektError, ErrorCode, Result};
 use crate::hub::HubInner;
 use crate::protocol::{Frame, FrameType, RouteHeader, FLAG_IS_ERROR, PEER_PC};
+use crate::registry::LinkTx;
 use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -106,7 +107,7 @@ pub(crate) enum DownstreamTarget {
     Peer {
         peer_id: String,
         downstream_stream_id: u32,
-        tx: mpsc::Sender<Frame>,
+        tx: LinkTx,
     },
 }
 
@@ -562,8 +563,8 @@ mod tests {
     #[test]
     fn stream_table_multicast_partial_remove_only_exhausts_on_last_target() {
         let mut table = StreamTable::default();
-        let (tx_a, _rx_a) = mpsc::channel(4);
-        let (tx_b, _rx_b) = mpsc::channel(4);
+        let (tx_a, _rx_a) = crate::registry::link_channel(4, 4, 16 * 1024, 8);
+        let (tx_b, _rx_b) = crate::registry::link_channel(4, 4, 16 * 1024, 8);
 
         table.insert_route(
             PEER_PC.to_string(),

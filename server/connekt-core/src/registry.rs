@@ -1,15 +1,217 @@
-use crate::protocol::{Frame, HelloHeader, PeerInfo, TransportKind};
+use crate::protocol::{Frame, FrameType, HelloHeader, PeerInfo, TransportKind};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// Default maximum payload bytes for `DATA`/`REQ`/`RESP` frames to use the high-priority lane.
+pub const DEFAULT_PRIORITY_PAYLOAD_THRESHOLD: usize = 16 * 1024;
+/// Default capacity of the per-link bulk outbound lane (`STREAM_*` and large frames).
+pub const DEFAULT_BULK_QUEUE_CAPACITY: usize = 32;
+/// Default maximum consecutive high-priority frames sent before yielding 1 slot to waiting bulk traffic.
+pub const DEFAULT_HIGH_PRIORITY_BURST_LIMIT: usize = 8;
+
+/// Returns `true` when `frame` should be routed through the high-priority express lane.
+///
+/// Stream frames (`STREAM_OPEN`, `STREAM_CHUNK`, downstream `STREAM_CLOSE`) always use the bulk lane
+/// so that open, chunks, and EOF remain strictly ordered. Control frames (`PING`, `PONG`,
+/// `PEER_LIST`) and small `DATA`/`REQ`/`RESP` frames use the high-priority lane so large transfers
+/// never delay or drop small time-sensitive messages.
+#[inline]
+pub fn is_high_priority_frame(frame: &Frame, payload_threshold: usize) -> bool {
+    match frame.frame_type {
+        FrameType::Hello
+        | FrameType::HelloAck
+        | FrameType::Ping
+        | FrameType::Pong
+        | FrameType::PeerList => true,
+        FrameType::StreamOpen | FrameType::StreamChunk | FrameType::StreamClose => false,
+        FrameType::Data | FrameType::Req | FrameType::Resp => {
+            frame.payload.len() <= payload_threshold
+        }
+    }
+}
+
+/// Dual-lane outbound sender for one physical transport link.
+///
+/// Isolates latency-sensitive control/RPC/small-message traffic (`high`) from bulk streams and
+/// large blobs (`bulk`). Paired with [`LinkRx`], which drains with burst-capped priority so small
+/// messages jump ahead immediately while bulk transfers are guaranteed against starvation.
+#[derive(Clone)]
+pub struct LinkTx {
+    high: mpsc::Sender<Frame>,
+    bulk: mpsc::Sender<Frame>,
+    priority_payload_threshold: usize,
+}
+
+impl LinkTx {
+    /// Routes `frame` automatically to the high or bulk lane based on frame type and payload size.
+    pub async fn send(&self, frame: Frame) -> Result<(), mpsc::error::SendError<Frame>> {
+        if is_high_priority_frame(&frame, self.priority_payload_threshold) {
+            self.high.send(frame).await
+        } else {
+            self.bulk.send(frame).await
+        }
+    }
+
+    /// Non-blocking send routed automatically to the high or bulk lane.
+    pub fn try_send(&self, frame: Frame) -> Result<(), mpsc::error::TrySendError<Frame>> {
+        if is_high_priority_frame(&frame, self.priority_payload_threshold) {
+            self.high.try_send(frame)
+        } else {
+            self.bulk.try_send(frame)
+        }
+    }
+
+    /// Explicitly queues `frame` on the high-priority express lane (e.g. heartbeats, upstream cancel).
+    pub async fn send_high(&self, frame: Frame) -> Result<(), mpsc::error::SendError<Frame>> {
+        self.high.send(frame).await
+    }
+
+    /// Explicitly queues `frame` non-blockingly on the high-priority express lane.
+    pub fn try_send_high(&self, frame: Frame) -> Result<(), mpsc::error::TrySendError<Frame>> {
+        self.high.try_send(frame)
+    }
+
+    /// Explicitly queues `frame` on the bulk lane (preserves strict FIFO ordering for streams).
+    pub async fn send_bulk(&self, frame: Frame) -> Result<(), mpsc::error::SendError<Frame>> {
+        self.bulk.send(frame).await
+    }
+
+    /// Explicitly queues `frame` non-blockingly on the bulk lane.
+    pub fn try_send_bulk(&self, frame: Frame) -> Result<(), mpsc::error::TrySendError<Frame>> {
+        self.bulk.try_send(frame)
+    }
+}
+
+/// Starvation-free weighted priority receiver paired with [`LinkTx`].
+pub struct LinkRx {
+    high: mpsc::Receiver<Frame>,
+    bulk: mpsc::Receiver<Frame>,
+    burst_limit: usize,
+    high_streak: usize,
+    high_closed: bool,
+    bulk_closed: bool,
+}
+
+impl LinkRx {
+    /// Receives the next frame to write to the underlying transport.
+    ///
+    /// Always prefers `high` when available, except after `burst_limit` consecutive high-priority
+    /// frames when `bulk` also has a frame waiting, yielding one slot to guarantee forward progress
+    /// for large file transfers even under continuous small-message floods.
+    pub async fn recv(&mut self) -> Option<Frame> {
+        // 1. Anti-starvation check: yield 1 slot to bulk after `burst_limit` consecutive high frames.
+        if self.burst_limit > 0 && self.high_streak >= self.burst_limit && !self.bulk_closed {
+            match self.bulk.try_recv() {
+                Ok(frame) => {
+                    self.high_streak = 0;
+                    return Some(frame);
+                }
+                Err(mpsc::error::TryRecvError::Empty) => {
+                    self.high_streak = 0;
+                }
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    self.bulk_closed = true;
+                    self.high_streak = 0;
+                }
+            }
+        }
+
+        // 2. Express fast path: drain high-priority lane immediately when non-empty.
+        if !self.high_closed {
+            match self.high.try_recv() {
+                Ok(frame) => {
+                    self.high_streak += 1;
+                    return Some(frame);
+                }
+                Err(mpsc::error::TryRecvError::Empty) => {}
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    self.high_closed = true;
+                }
+            }
+        }
+
+        // 3. Bulk fast path: if high is empty, serve bulk immediately without parking.
+        if !self.bulk_closed {
+            match self.bulk.try_recv() {
+                Ok(frame) => {
+                    self.high_streak = 0;
+                    return Some(frame);
+                }
+                Err(mpsc::error::TryRecvError::Empty) => {}
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    self.bulk_closed = true;
+                }
+            }
+        }
+
+        // 4. Both lanes empty: asynchronously wait with bias toward `high`.
+        loop {
+            if self.high_closed && self.bulk_closed {
+                return None;
+            }
+            tokio::select! {
+                biased;
+                maybe_high = self.high.recv(), if !self.high_closed => {
+                    match maybe_high {
+                        Some(frame) => {
+                            self.high_streak += 1;
+                            return Some(frame);
+                        }
+                        None => {
+                            self.high_closed = true;
+                        }
+                    }
+                }
+                maybe_bulk = self.bulk.recv(), if !self.bulk_closed => {
+                    match maybe_bulk {
+                        Some(frame) => {
+                            self.high_streak = 0;
+                            return Some(frame);
+                        }
+                        None => {
+                            self.bulk_closed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Creates a paired dual-lane prioritized outbound channel (`LinkTx`, `LinkRx`).
+pub fn link_channel(
+    high_capacity: usize,
+    bulk_capacity: usize,
+    priority_payload_threshold: usize,
+    high_priority_burst_limit: usize,
+) -> (LinkTx, LinkRx) {
+    let (high_tx, high_rx) = mpsc::channel(high_capacity.max(1));
+    let (bulk_tx, bulk_rx) = mpsc::channel(bulk_capacity.max(1));
+    (
+        LinkTx {
+            high: high_tx,
+            bulk: bulk_tx,
+            priority_payload_threshold,
+        },
+        LinkRx {
+            high: high_rx,
+            bulk: bulk_rx,
+            burst_limit: high_priority_burst_limit,
+            high_streak: 0,
+            high_closed: false,
+            bulk_closed: false,
+        },
+    )
+}
 
 /// Active outbound channel handle for one physical transport link of a peer.
 #[derive(Clone)]
 pub struct LinkHandle {
     pub link_id: u64,
     pub transport: TransportKind,
-    pub tx: mpsc::Sender<Frame>,
+    pub tx: LinkTx,
     pub cancel: CancellationToken,
 }
 
@@ -61,7 +263,7 @@ impl PeerRegistry {
         transport_override: TransportKind,
         serial: Option<String>,
         link_id: u64,
-        tx: mpsc::Sender<Frame>,
+        tx: LinkTx,
         cancel: CancellationToken,
     ) -> RegisterOutcome {
         let peer_id = hello.peer_id.clone();
@@ -184,15 +386,12 @@ impl PeerRegistry {
     }
 
     /// Returns the outbound sender for the highest-priority active transport of `peer_id`.
-    pub fn active_sender(&self, peer_id: &str) -> Option<mpsc::Sender<Frame>> {
+    pub fn active_sender(&self, peer_id: &str) -> Option<LinkTx> {
         self.active_sender_with_transport(peer_id).map(|(_, tx)| tx)
     }
 
     /// Returns both the active transport kind and outbound sender for `peer_id`.
-    pub fn active_sender_with_transport(
-        &self,
-        peer_id: &str,
-    ) -> Option<(TransportKind, mpsc::Sender<Frame>)> {
+    pub fn active_sender_with_transport(&self, peer_id: &str) -> Option<(TransportKind, LinkTx)> {
         let entry = self.peers.get(peer_id)?;
         entry
             .links
@@ -201,7 +400,7 @@ impl PeerRegistry {
     }
 
     /// Returns outbound senders for all online peers, optionally excluding one `peer_id`.
-    pub fn all_active_senders(&self, exclude: Option<&str>) -> Vec<(String, mpsc::Sender<Frame>)> {
+    pub fn all_active_senders(&self, exclude: Option<&str>) -> Vec<(String, LinkTx)> {
         self.peers
             .iter()
             .filter(|(id, _)| exclude.map(|ex| ex != id.as_str()).unwrap_or(true))
@@ -220,14 +419,13 @@ impl PeerRegistry {
         &self,
         targets: I,
         exclude: Option<&str>,
-    ) -> Vec<(String, TransportKind, mpsc::Sender<Frame>)>
+    ) -> Vec<(String, TransportKind, LinkTx)>
     where
         I: IntoIterator<Item = &'a str>,
     {
         let iter = targets.into_iter();
         let (lower, _) = iter.size_hint();
-        let mut out: Vec<(String, TransportKind, mpsc::Sender<Frame>)> =
-            Vec::with_capacity(lower.min(32));
+        let mut out: Vec<(String, TransportKind, LinkTx)> = Vec::with_capacity(lower.min(32));
         let mut seen_large: Option<std::collections::HashSet<String>> = None;
 
         for raw in iter {
@@ -297,6 +495,7 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytes::Bytes;
 
     fn sample_hello(peer_id: &str, transport: TransportKind) -> HelloHeader {
         HelloHeader {
@@ -318,10 +517,9 @@ mod tests {
     #[test]
     fn merges_adb_and_lan_and_fails_over_on_unplug() {
         let mut reg = PeerRegistry::new();
-        let (lan_tx, _lan_rx) = mpsc::channel(8);
-        let (adb_tx, _adb_rx) = mpsc::channel(8);
+        let (lan_tx, _lan_rx) = link_channel(8, 8, DEFAULT_PRIORITY_PAYLOAD_THRESHOLD, 8);
+        let (adb_tx, _adb_rx) = link_channel(8, 8, DEFAULT_PRIORITY_PAYLOAD_THRESHOLD, 8);
 
-        // 1. Peer connects via LAN first.
         match reg.register_link(
             sample_hello("p1/shop", TransportKind::Lan),
             TransportKind::Lan,
@@ -338,7 +536,6 @@ mod tests {
             _ => panic!("expected Online"),
         }
 
-        // 2. Same peer connects via ADB -> merged, priority switches to ADB, serial enriched.
         match reg.register_link(
             sample_hello("p1/shop", TransportKind::Adb),
             TransportKind::Adb,
@@ -359,7 +556,6 @@ mod tests {
             _ => panic!("expected Updated"),
         }
 
-        // 3. ADB unplugs -> seamlessly fails over to LAN while keeping remembered serial.
         match reg.unregister_link("p1/shop", &TransportKind::Adb, 2) {
             UnregisterOutcome::Updated(info) => {
                 assert_eq!(info.active_transport, TransportKind::Lan);
@@ -369,17 +565,108 @@ mod tests {
             _ => panic!("expected Updated failover"),
         }
 
-        // 4. Stale link_id unregister is a no-op.
         assert!(matches!(
             reg.unregister_link("p1/shop", &TransportKind::Lan, 999),
             UnregisterOutcome::Noop
         ));
 
-        // 5. LAN closes -> peer goes offline.
         assert!(matches!(
             reg.unregister_link("p1/shop", &TransportKind::Lan, 1),
             UnregisterOutcome::Offline { .. }
         ));
         assert_eq!(reg.peer_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn link_channel_prioritizes_small_data_and_prevents_bulk_starvation() {
+        let (tx, mut rx) = link_channel(32, 16, 1024, 4);
+
+        // Pre-fill bulk lane with 6 stream chunks (representing an active large file transfer).
+        for i in 0u8..6 {
+            let mut chunk = Frame::new(FrameType::StreamChunk).with_stream_id(1);
+            chunk.payload = Bytes::from(vec![i; 2048]);
+            tx.try_send(chunk).expect("queue chunk");
+        }
+
+        // Enqueue 10 small DATA messages AFTER the 6 bulk chunks.
+        for i in 0u8..10 {
+            let mut small = Frame::new(FrameType::Data);
+            small.payload = Bytes::from(vec![100 + i; 32]);
+            tx.try_send(small).expect("queue small");
+        }
+
+        // Expect burst-capped priority (4:1): 4 small -> 1 bulk -> 4 small -> 1 bulk -> 2 small -> remaining 4 bulk.
+        let mut pattern = Vec::new();
+        for _ in 0..16 {
+            let f = rx.recv().await.expect("frame");
+            pattern.push(f.frame_type);
+        }
+
+        assert_eq!(
+            pattern,
+            vec![
+                FrameType::Data,
+                FrameType::Data,
+                FrameType::Data,
+                FrameType::Data,
+                FrameType::StreamChunk,
+                FrameType::Data,
+                FrameType::Data,
+                FrameType::Data,
+                FrameType::Data,
+                FrameType::StreamChunk,
+                FrameType::Data,
+                FrameType::Data,
+                FrameType::StreamChunk,
+                FrameType::StreamChunk,
+                FrameType::StreamChunk,
+                FrameType::StreamChunk,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn link_channel_keeps_stream_open_chunks_and_eof_strictly_ordered() {
+        let (tx, mut rx) = link_channel(16, 16, 1024, 4);
+
+        tx.send_bulk(Frame::new(FrameType::StreamOpen).with_stream_id(7))
+            .await
+            .unwrap();
+        let mut c1 = Frame::new(FrameType::StreamChunk).with_stream_id(7);
+        c1.payload = Bytes::from_static(b"chunk-1");
+        tx.send_bulk(c1).await.unwrap();
+        let mut c2 = Frame::new(FrameType::StreamChunk).with_stream_id(7);
+        c2.payload = Bytes::from_static(b"chunk-2");
+        tx.send_bulk(c2).await.unwrap();
+        tx.send_bulk(Frame::new(FrameType::StreamClose).with_stream_id(7))
+            .await
+            .unwrap();
+
+        // Interleave a small high-priority DATA message.
+        let mut small = Frame::new(FrameType::Data);
+        small.payload = Bytes::from_static(b"hi");
+        tx.try_send(small).unwrap();
+
+        let mut stream_seq = Vec::new();
+        let mut saw_small_first = false;
+        for idx in 0..5 {
+            let f = rx.recv().await.unwrap();
+            if idx == 0 {
+                saw_small_first = f.frame_type == FrameType::Data;
+            }
+            if f.stream_id == 7 {
+                stream_seq.push(f.frame_type);
+            }
+        }
+        assert!(saw_small_first, "small DATA must jump ahead of bulk stream frames");
+        assert_eq!(
+            stream_seq,
+            vec![
+                FrameType::StreamOpen,
+                FrameType::StreamChunk,
+                FrameType::StreamChunk,
+                FrameType::StreamClose,
+            ]
+        );
     }
 }

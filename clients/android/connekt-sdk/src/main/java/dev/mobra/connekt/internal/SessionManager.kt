@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentHashMap
@@ -53,11 +54,18 @@ internal class SessionManager(
 ) {
     private val tag = "ConnektSDK"
 
+    private data class QueuedFrame(
+        val frame: Frame,
+        val ack: CompletableDeferred<Unit>? = null,
+        val explicitConn: FrameConnection? = null,
+    )
+
     private val running = AtomicBoolean(false)
     @Volatile
     private var explicitLanActive: Boolean = config.lanServerUrl != null
     private var scope: CoroutineScope? = null
-    private var postQueue: Channel<Frame>? = null
+    private var highQueue: Channel<QueuedFrame>? = null
+    private var bulkQueue: Channel<QueuedFrame>? = null
     private val transports = ConcurrentHashMap<TransportKind, TransportClient>().apply {
         initialTransports.forEach { put(it.kind, it) }
     }
@@ -90,18 +98,148 @@ internal class SessionManager(
         scope = newScope
         _connectionState.value = ConnectionState.Connecting
 
-        val queue = Channel<Frame>(capacity = 256)
-        postQueue = queue
+        val high = Channel<QueuedFrame>(capacity = HIGH_QUEUE_CAPACITY)
+        val bulk = Channel<QueuedFrame>(capacity = BULK_QUEUE_CAPACITY)
+        highQueue = high
+        bulkQueue = bulk
         newScope.launch {
-            for (frame in queue) {
-                val conn = selectActiveConnection() ?: continue
-                runCatching { conn.writeFrame(frame) }
-            }
+            runOutboundWriter(high, bulk)
         }
 
         for (transport in transports.values.toList()) {
             launchTransportJob(newScope, transport)
         }
+    }
+
+    private suspend fun runOutboundWriter(
+        high: Channel<QueuedFrame>,
+        bulk: Channel<QueuedFrame>,
+    ) {
+        var highStreak = 0
+        var highClosed = false
+        var bulkClosed = false
+
+        while (!highClosed || !bulkClosed) {
+            var next: QueuedFrame? = null
+
+            // 1. Anti-starvation: after HIGH_PRIORITY_BURST_LIMIT consecutive high frames, yield 1 slot to bulk.
+            if (highStreak >= HIGH_PRIORITY_BURST_LIMIT && !bulkClosed) {
+                val res = bulk.tryReceive()
+                if (res.isSuccess) {
+                    next = res.getOrNull()
+                    highStreak = 0
+                } else {
+                    if (res.isClosed) bulkClosed = true
+                    highStreak = 0
+                }
+            }
+
+            // 2. Express fast path: always prefer high-priority frames when ready.
+            if (next == null && !highClosed) {
+                val res = high.tryReceive()
+                if (res.isSuccess) {
+                    next = res.getOrNull()
+                    highStreak += 1
+                } else if (res.isClosed) {
+                    highClosed = true
+                }
+            }
+
+            // 3. Bulk fast path: serve bulk immediately when high lane is empty.
+            if (next == null && !bulkClosed) {
+                val res = bulk.tryReceive()
+                if (res.isSuccess) {
+                    next = res.getOrNull()
+                    highStreak = 0
+                } else if (res.isClosed) {
+                    bulkClosed = true
+                }
+            }
+
+            // 4. Both lanes currently empty: suspend with bias toward high lane.
+            if (next == null) {
+                if (highClosed && bulkClosed) break
+                val picked = select<Pair<Boolean, QueuedFrame?>> {
+                    if (!highClosed) {
+                        high.onReceiveCatching { res ->
+                            if (res.isClosed) highClosed = true
+                            true to res.getOrNull()
+                        }
+                    }
+                    if (!bulkClosed) {
+                        bulk.onReceiveCatching { res ->
+                            if (res.isClosed) bulkClosed = true
+                            false to res.getOrNull()
+                        }
+                    }
+                }
+                next = picked.second
+                if (next == null) continue
+                highStreak = if (picked.first) highStreak + 1 else 0
+            }
+
+            writeQueuedFrame(next)
+        }
+    }
+
+    private fun writeQueuedFrame(item: QueuedFrame) {
+        val conn = item.explicitConn ?: selectActiveConnection()
+        if (conn == null) {
+            item.ack?.completeExceptionally(
+                ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub"),
+            )
+            return
+        }
+        try {
+            conn.writeFrame(item.frame)
+            item.ack?.complete(Unit)
+        } catch (t: Throwable) {
+            item.ack?.completeExceptionally(
+                ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Write failed", t),
+            )
+        }
+    }
+
+    private fun isHighPriorityFrame(frame: Frame): Boolean = when (frame.type) {
+        FrameType.HELLO,
+        FrameType.HELLO_ACK,
+        FrameType.PING,
+        FrameType.PONG,
+        FrameType.PEER_LIST -> true
+        FrameType.STREAM_OPEN,
+        FrameType.STREAM_CHUNK,
+        FrameType.STREAM_CLOSE -> false
+        FrameType.DATA,
+        FrameType.REQ,
+        FrameType.RESP -> frame.payload.size <= PRIORITY_PAYLOAD_THRESHOLD
+    }
+
+    private suspend fun enqueueReliable(frame: Frame, forceBulk: Boolean = false) {
+        if (!running.get() || activeConnections.isEmpty()) {
+            throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
+        }
+        val queue = if (forceBulk || !isHighPriorityFrame(frame)) bulkQueue else highQueue
+        if (queue == null) {
+            throw ConnektException(ErrorCode.PEER_OFFLINE, "SDK is not started")
+        }
+        val ack = CompletableDeferred<Unit>()
+        try {
+            queue.send(QueuedFrame(frame = frame, ack = ack))
+        } catch (t: Throwable) {
+            throw ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Outbound queue closed", t)
+        }
+        ack.await()
+    }
+
+    private fun enqueueBestEffort(frame: Frame, forceHigh: Boolean = false, forceBulk: Boolean = false): Boolean {
+        if (!running.get() || activeConnections.isEmpty()) return false
+        val queue = when {
+            forceHigh -> highQueue
+            forceBulk -> bulkQueue
+            isHighPriorityFrame(frame) -> highQueue
+            else -> bulkQueue
+        } ?: return false
+        return queue.trySend(QueuedFrame(frame = frame)).isSuccess
     }
 
     /** Registers or replaces a transport of [transport.kind] at runtime without leaving stale loops. */
@@ -188,8 +326,14 @@ internal class SessionManager(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
-        postQueue?.close()
-        postQueue = null
+        val oldHigh = highQueue
+        val oldBulk = bulkQueue
+        highQueue = null
+        bulkQueue = null
+        oldHigh?.close()
+        oldBulk?.close()
+        drainFailedQueue(oldHigh, "SDK stopped")
+        drainFailedQueue(oldBulk, "SDK stopped")
         transportJobs.values.forEach { it.cancel() }
         transportJobs.clear()
         scope?.cancel()
@@ -292,36 +436,33 @@ internal class SessionManager(
             streamId = streamId,
         )
         try {
-            withContext(Dispatchers.IO) {
-                conn.writeFrame(openFrame)
-            }
+            enqueueReliable(openFrame, forceBulk = true)
         } catch (t: Throwable) {
             outboundStreams.remove(streamId)
-            throw ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Failed to open stream", t)
+            throw if (t is ConnektException) t else ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Failed to open stream", t)
         }
         return stream
     }
 
     private suspend fun writeOutboundStreamChunk(streamId: Int, payload: ByteArray) {
-        val conn = selectActiveConnection()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
-        val frame = Frame.streamChunk(streamId, payload)
-        withContext(Dispatchers.IO) {
-            conn.writeFrame(frame)
-        }
+        enqueueReliable(Frame.streamChunk(streamId, payload), forceBulk = true)
     }
 
     private fun tryWriteOutboundStreamChunk(streamId: Int, payload: ByteArray): Boolean {
-        if (!running.get() || activeConnections.isEmpty()) return false
-        val queue = postQueue ?: return false
-        return queue.trySend(Frame.streamChunk(streamId, payload)).isSuccess
+        return enqueueBestEffort(Frame.streamChunk(streamId, payload), forceBulk = true)
     }
 
     private fun closeOutboundStream(streamId: Int, channel: String, code: ErrorCode?, reason: String?) {
         outboundStreams.remove(streamId)
         val frame = buildStreamCloseFrame(streamId, channel, code, reason)
-        val queue = postQueue
-        if (queue != null && queue.trySend(frame).isSuccess) {
+        if (enqueueBestEffort(frame, forceBulk = true)) {
+            return
+        }
+        val bulk = bulkQueue
+        if (bulk != null && running.get()) {
+            scope?.launch {
+                runCatching { bulk.send(QueuedFrame(frame)) }
+            }
             return
         }
         val conn = selectActiveConnection() ?: return
@@ -333,8 +474,7 @@ internal class SessionManager(
     private fun terminateInboundStream(streamId: Int, channel: String, code: ErrorCode, reason: String) {
         inboundStreams.remove(streamId)
         val frame = buildStreamCloseFrame(streamId, channel, code, reason)
-        val queue = postQueue
-        if (queue != null && queue.trySend(frame).isSuccess) {
+        if (enqueueBestEffort(frame, forceHigh = true)) {
             return
         }
         val conn = selectActiveConnection() ?: return
@@ -379,20 +519,16 @@ internal class SessionManager(
      * or if the outbound queue is full.
      */
     fun post(dst: String, channel: String, payload: ByteArray): Boolean {
-        if (!running.get() || activeConnections.isEmpty()) return false
-        val queue = postQueue ?: return false
         val header = RouteHeader(src = identity.peerId, dst = dst, ch = channel)
         val frame = Frame.withJsonHeader(FrameType.DATA, header.toJsonString(), payload)
-        return queue.trySend(frame).isSuccess
+        return enqueueBestEffort(frame)
     }
 
     /** Non-blocking multicast fire-and-forget send. Encodes ONE frame and lets PC Hub fan out. */
     fun post(dsts: Collection<String>, channel: String, payload: ByteArray): Boolean {
-        if (!running.get() || activeConnections.isEmpty()) return false
-        val queue = postQueue ?: return false
         val header = buildMulticastRoute(dsts, channel) ?: return false
         val frame = Frame.withJsonHeader(FrameType.DATA, header.toJsonString(), payload)
-        return queue.trySend(frame).isSuccess
+        return enqueueBestEffort(frame)
     }
 
     /** Callback-based async request for Java or non-coroutine callers. */
@@ -420,25 +556,17 @@ internal class SessionManager(
     }
 
     suspend fun send(dst: String, channel: String, payload: ByteArray) {
-        val conn = selectActiveConnection()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
         val header = RouteHeader(src = identity.peerId, dst = dst, ch = channel)
         val frame = Frame.withJsonHeader(FrameType.DATA, header.toJsonString(), payload)
-        withContext(Dispatchers.IO) {
-            conn.writeFrame(frame)
-        }
+        enqueueReliable(frame)
     }
 
     /** Reliable multicast send. Transmits ONE frame over the link; PC Hub fans out zero-copy. */
     suspend fun send(dsts: Collection<String>, channel: String, payload: ByteArray) {
         val header = buildMulticastRoute(dsts, channel)
             ?: throw ConnektException(ErrorCode.INVALID_REQUEST, "Destination list is empty")
-        val conn = selectActiveConnection()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
         val frame = Frame.withJsonHeader(FrameType.DATA, header.toJsonString(), payload)
-        withContext(Dispatchers.IO) {
-            conn.writeFrame(frame)
-        }
+        enqueueReliable(frame)
     }
 
     private fun buildMulticastRoute(dsts: Collection<String>, channel: String): RouteHeader? {
@@ -486,9 +614,7 @@ internal class SessionManager(
         )
 
         try {
-            withContext(Dispatchers.IO) {
-                conn.writeFrame(frame)
-            }
+            enqueueReliable(frame)
             return withTimeout(timeoutMs) {
                 deferred.await()
             }
@@ -565,7 +691,10 @@ internal class SessionManager(
                     while (isActive) {
                         delay(interval)
                         try {
-                            activeConn.writeFrame(Frame(FrameType.PING))
+                            val ping = Frame(FrameType.PING)
+                            if (highQueue?.trySend(QueuedFrame(ping, explicitConn = activeConn))?.isSuccess != true) {
+                                activeConn.writeFrame(ping)
+                            }
                         } catch (_: Exception) {
                             break
                         }
@@ -646,7 +775,10 @@ internal class SessionManager(
     private suspend fun handleFrame(conn: FrameConnection, frame: Frame) {
         when (frame.type) {
             FrameType.PING -> {
-                runCatching { conn.writeFrame(frame.copy(type = FrameType.PONG)) }
+                val pong = frame.copy(type = FrameType.PONG)
+                if (highQueue?.trySend(QueuedFrame(pong, explicitConn = conn))?.isSuccess != true) {
+                    runCatching { conn.writeFrame(pong) }
+                }
             }
             FrameType.PONG -> Unit
             FrameType.PEER_LIST -> {
@@ -707,7 +839,8 @@ internal class SessionManager(
                             payload = respPayload.bytes,
                             reqId = frame.reqId,
                         )
-                        conn.writeFrame(respFrame)
+                        runCatching { enqueueReliable(respFrame) }
+                            .onFailure { runCatching { conn.writeFrame(respFrame) } }
                     } catch (e: ConnektException) {
                         sendErrorResp(conn, route.src, frame.reqId, route.ch, e.code, e.message)
                     } catch (e: Exception) {
@@ -873,8 +1006,20 @@ internal class SessionManager(
         }
     }
 
+    private fun drainFailedQueue(queue: Channel<QueuedFrame>?, reason: String) {
+        if (queue == null) return
+        while (true) {
+            val item = queue.tryReceive().getOrNull() ?: break
+            item.ack?.completeExceptionally(ConnektException(ErrorCode.PEER_OFFLINE, reason))
+        }
+    }
+
     companion object {
         private const val STREAM_BUFFER_CHUNKS = 32
         private const val MAX_ACTIVE_STREAMS = 64
+        internal const val HIGH_QUEUE_CAPACITY = 256
+        internal const val BULK_QUEUE_CAPACITY = 32
+        internal const val PRIORITY_PAYLOAD_THRESHOLD = 16 * 1024
+        internal const val HIGH_PRIORITY_BURST_LIMIT = 8
     }
 }
