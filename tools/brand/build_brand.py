@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """
-AdbCom brand asset generator.
+Connekt brand asset generator.
 
 Produces, from a single source of truth:
-  * docs/assets/brand/adbcom-mark.svg            (mark only, currentColor)
-  * docs/assets/brand/adbcom-logo.svg            (mark + outlined wordmark, currentColor)
-  * docs/assets/brand/adbcom-logo-on-dark.svg    (fixed light ink for dark backgrounds)
-  * docs/assets/brand/adbcom-logo-on-light.svg   (fixed dark ink for light backgrounds)
+  * docs/assets/brand/connekt-mark.svg            (mark only, currentColor)
+  * docs/assets/brand/connekt-logo.svg            (mark + outlined wordmark, currentColor)
+  * docs/assets/brand/connekt-logo-on-dark.svg    (fixed light ink for dark backgrounds)
+  * docs/assets/brand/connekt-logo-on-light.svg   (fixed dark ink for light backgrounds)
   * docs/assets/brand/*.png                      (rendered with headless Chrome, if available)
   * Android adaptive launcher icons (appA dark, appB light)
   * Android Lucide icon VectorDrawables (res/drawable/ic_lc_*.xml)
   * Web Debugger inline logo + Lucide sprite (injected between markers in index.html)
 
 Usage:
-  python3 tools/brand/build_brand.py [--name AdbCom]
+  python3 tools/brand/build_brand.py [--name Connekt]
 
 Requires: fonttools (pip3 install --user fonttools)
 """
@@ -37,23 +37,24 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 BRAND_DIR = os.path.join(ROOT, "docs", "assets", "brand")
 ANDROID_RES = os.path.join(ROOT, "android", "demo-app", "src", "main", "res")
 ANDROID_RES_B = os.path.join(ROOT, "android", "demo-app", "src", "appB", "res")
-WEB_INDEX = os.path.join(ROOT, "pc", "adbcom-daemon", "src", "web", "index.html")
+WEB_INDEX = os.path.join(ROOT, "pc", "connekt-daemon", "src", "web", "index.html")
 WORDMARK_FONT = os.path.join(HERE, "fonts", "SpaceGrotesk-SemiBold.ttf")
 LUCIDE_DIR = os.path.join(HERE, "icons", "lucide")
 
 # Brand palette (see docs/design-system.md).
 INK_DARK = "#0E0E10"   # graphite-950
 INK_LIGHT = "#F4F4F6"  # graphite-50
+EMBER = "#FF5A1F"      # ember-500
 ICON_BG_DARK = "#161619"   # graphite-900
 ICON_BG_LIGHT = "#F4F4F6"  # graphite-50
 
-# Mark geometry, expressed in a 64x64 design grid.
+# Mark geometry (V2 Duotone Link), expressed in a 64x64 design grid.
 GRID = 64.0
 C = GRID / 2.0
-LOOP_X, LOOP_Y, LOOP_W, LOOP_H = 12.0, 22.0, 40.0, 20.0
+LOOP_X, LOOP_Y, LOOP_W, LOOP_H = 10.0, 22.0, 44.0, 20.0
 LOOP_R = LOOP_H / 2.0
-STROKE = 5.2
-HALO = STROKE + 2 * 2.4
+STROKE = 4.8
+HALO = STROKE + 2 * 2.6
 # Visual bounds of the rotated loops including stroke (both loops are symmetric).
 MARK_EXTENT = (LOOP_W / 2.0 - LOOP_R) / 2 ** 0.5 + LOOP_R + STROKE / 2.0
 MARK_MIN, MARK_MAX = C - MARK_EXTENT, C + MARK_EXTENT
@@ -65,7 +66,7 @@ HBOW = "M0 0V64L32 32Z M64 0V64L32 32Z"
 LUCIDE_ICONS = [
     "activity", "arrow-down-left", "arrow-left-right", "arrow-right", "arrow-up-right", "braces", "cable",
     "check", "chevron-right", "circle-alert", "circle-check", "code-xml", "copy", "gauge", "inbox",
-    "layout-grid", "link", "monitor", "moon", "network", "pause", "play", "plug", "radio",
+    "layout-grid", "link", "monitor", "moon", "network", "pause", "play", "plug", "qr-code", "radio",
     "refresh-cw", "scroll-text", "search", "send", "smartphone", "square", "sun",
     "terminal", "trash-2", "unlink", "usb", "wifi", "x", "zap",
 ]
@@ -84,8 +85,8 @@ def loop_rect(extra: str) -> str:
     )
 
 
-def mark_svg_body(prefix: str, color: str) -> str:
-    """Interlocking two-loop mark in the 64x64 grid, background-agnostic via masks."""
+def mark_svg_body(prefix: str, color: str, accent: str = EMBER) -> str:
+    """Interlocking duotone two-loop mark in the 64x64 grid, background-agnostic via masks."""
     ma, mb, vb, hb = f"{prefix}-ma", f"{prefix}-mb", f"{prefix}-vb", f"{prefix}-hb"
     halo_b = loop_rect(f'transform="rotate(-45 32 32)" fill="none" stroke="#000" stroke-width="{fmt(HALO)}"')
     halo_a = loop_rect(f'transform="rotate(45 32 32)" fill="none" stroke="#000" stroke-width="{fmt(HALO)}"')
@@ -100,9 +101,9 @@ def mark_svg_body(prefix: str, color: str) -> str:
         f'<mask id="{mb}" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">'
         f'<rect width="64" height="64" fill="#fff"/><g clip-path="url(#{hb})">{halo_a}</g></mask>'
         "</defs>"
-        f'<g fill="none" stroke="{color}" stroke-width="{fmt(STROKE)}">'
-        f'<g mask="url(#{ma})">{loop_a}</g>'
-        f'<g mask="url(#{mb})">{loop_b}</g>'
+        f'<g fill="none" stroke-width="{fmt(STROKE)}">'
+        f'<g mask="url(#{ma})" stroke="{color}">{loop_a}</g>'
+        f'<g mask="url(#{mb})" stroke="{accent}">{loop_b}</g>'
         "</g>"
     )
 
@@ -151,7 +152,7 @@ def mark_svg(prefix: str, color: str) -> str:
     vx, vw = MARK_MIN, MARK_MAX - MARK_MIN
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{fmt(vx)} {fmt(vx)} {fmt(vw)} {fmt(vw)}" '
-        f'role="img" aria-label="AdbCom mark">{mark_svg_body(prefix, color)}</svg>'
+        f'role="img" aria-label="Connekt mark">{mark_svg_body(prefix, color)}</svg>'
     )
 
 
@@ -226,7 +227,7 @@ def launcher_foreground(ink: str, bg: str) -> str:
     body = (
         _vd_rot(45, _vd_loop_path(ink, STROKE))
         + f'<group><clip-path android:pathData="{VBOW}"/>{_vd_rot(-45, _vd_loop_path(bg, HALO))}</group>'
-        + _vd_rot(-45, _vd_loop_path(ink, STROKE))
+        + _vd_rot(-45, _vd_loop_path(EMBER, STROKE))
         + f'<group><clip-path android:pathData="{HBOW}"/>'
         + _vd_rot(45, _vd_loop_path(bg, HALO))
         + _vd_rot(45, _vd_loop_path(ink, STROKE))
@@ -381,30 +382,30 @@ def inject(html: str, marker: str, content: str) -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--name", default="AdbCom", help="Brand wordmark text (case-sensitive)")
+    ap.add_argument("--name", default="Connekt", help="Brand wordmark text (case-sensitive)")
     ap.add_argument("--no-png", action="store_true")
     args = ap.parse_args()
 
     # Brand SVGs.
-    logo, aspect = lockup_svg(args.name, "acl", "currentColor", "currentColor")
-    write(os.path.join(BRAND_DIR, "adbcom-logo.svg"), logo + "\n")
-    on_dark, _ = lockup_svg(args.name, "acd", INK_LIGHT, INK_LIGHT)
-    on_light, _ = lockup_svg(args.name, "acw", INK_DARK, INK_DARK)
-    write(os.path.join(BRAND_DIR, "adbcom-logo-on-dark.svg"), on_dark + "\n")
-    write(os.path.join(BRAND_DIR, "adbcom-logo-on-light.svg"), on_light + "\n")
-    write(os.path.join(BRAND_DIR, "adbcom-mark.svg"), mark_svg("acm", "currentColor") + "\n")
+    logo, aspect = lockup_svg(args.name, "ckl", "currentColor", "currentColor")
+    write(os.path.join(BRAND_DIR, "connekt-logo.svg"), logo + "\n")
+    on_dark, _ = lockup_svg(args.name, "ckd", INK_LIGHT, INK_LIGHT)
+    on_light, _ = lockup_svg(args.name, "ckw", INK_DARK, INK_DARK)
+    write(os.path.join(BRAND_DIR, "connekt-logo-on-dark.svg"), on_dark + "\n")
+    write(os.path.join(BRAND_DIR, "connekt-logo-on-light.svg"), on_light + "\n")
+    write(os.path.join(BRAND_DIR, "connekt-mark.svg"), mark_svg("ckm", "currentColor") + "\n")
 
     app_icon = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
         f'<rect width="64" height="64" rx="14" fill="{ICON_BG_DARK}"/>'
-        f'<g transform="translate(32 32) scale(1.18) translate(-32 -32)">{mark_svg_body("aci", INK_LIGHT)}</g></svg>'
+        f'<g transform="translate(32 32) scale(1.14) translate(-32 -32)">{mark_svg_body("cki", INK_LIGHT)}</g></svg>'
     )
-    write(os.path.join(BRAND_DIR, "adbcom-app-icon.svg"), app_icon + "\n")
+    write(os.path.join(BRAND_DIR, "connekt-app-icon.svg"), app_icon + "\n")
 
     if not args.no_png:
-        render_png(on_dark, aspect, 256, os.path.join(BRAND_DIR, "adbcom-logo-on-dark.png"))
-        render_png(on_light, aspect, 256, os.path.join(BRAND_DIR, "adbcom-logo-on-light.png"))
-        render_png(app_icon, 1.0, 512, os.path.join(BRAND_DIR, "adbcom-app-icon.png"))
+        render_png(on_dark, aspect, 256, os.path.join(BRAND_DIR, "connekt-logo-on-dark.png"))
+        render_png(on_light, aspect, 256, os.path.join(BRAND_DIR, "connekt-logo-on-light.png"))
+        render_png(app_icon, 1.0, 512, os.path.join(BRAND_DIR, "connekt-app-icon.png"))
 
     # Android launcher icons.
     write(os.path.join(ANDROID_RES, "drawable", "ic_launcher_background.xml"), solid_background(ICON_BG_DARK))

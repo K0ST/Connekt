@@ -11,7 +11,7 @@ echo "==> [1/6] Checking pure-ASCII source files and Web Debugger JS syntax..."
 python3 - <<'PY'
 import pathlib, re, subprocess, sys, tempfile
 
-html = pathlib.Path("pc/adbcom-daemon/src/web/index.html").read_text()
+html = pathlib.Path("pc/connekt-daemon/src/web/index.html").read_text()
 m = re.search(r"<script>([\s\S]*?)</script>", html)
 assert m, "missing inline <script> block in index.html"
 with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=True) as tf:
@@ -38,8 +38,8 @@ PY
 echo "==> [2/6] Running Rust workspace unit & integration tests..."
 cargo test --manifest-path pc/Cargo.toml --workspace
 
-echo "==> [3/6] Building adbcom-daemon binary..."
-cargo build --manifest-path pc/Cargo.toml -p adbcom-daemon
+echo "==> [3/6] Building connekt-daemon binary..."
+cargo build --manifest-path pc/Cargo.toml -p connekt-daemon
 
 echo "==> [4/6] Running TypeScript SDK Sidecar integration tests..."
 (cd clients/ts && node --experimental-strip-types --test test/client.test.ts)
@@ -49,8 +49,8 @@ echo "==> [5/6] Running Python SDK Sidecar integration tests..."
 
 echo "==> [6/6] Running Android SDK unit tests, no-op compile, and Demo APK builds..."
 ./android/gradlew -p android \
-  :adbcom-sdk:testDebugUnitTest \
-  :adbcom-sdk-no-op:compileReleaseKotlin \
+  :connekt-sdk:testDebugUnitTest \
+  :connekt-sdk-no-op:compileReleaseKotlin \
   :demo-app:assembleAppADebug \
   :demo-app:assembleAppBDebug \
   :demo-app:assembleAppARelease \

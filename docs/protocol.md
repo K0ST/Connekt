@@ -1,6 +1,6 @@
-# adbcom Wire Protocol Specification (v1)
+# connekt Wire Protocol Specification (v1)
 
-> 本文档是 `adbcom` 双端（Rust `adbcom-core` 与 Kotlin `adbcom-sdk`）通信协议的**唯一真相源（Single Source of Truth）**。任何语言实现的客户端或服务端，只要严格遵循本规范即可无缝互通。
+> 本文档是 `connekt` 双端（Rust `connekt-core` 与 Kotlin `connekt-sdk`）通信协议的**唯一真相源（Single Source of Truth）**。任何语言实现的客户端或服务端，只要严格遵循本规范即可无缝互通。
 
 ---
 
@@ -32,7 +32,7 @@
 
 | 偏移 | 长度 | 类型 | 字段名 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `0..2` | 2B | `[u8; 2]` | `magic` | 固定魔数 `0x41 0x43`（ASCII `"AC"`）。不匹配则立即断开连接。 |
+| `0..2` | 2B | `[u8; 2]` | `magic` | 固定魔数 `0x43 0x4B`（ASCII `"CK"`）。不匹配则立即断开连接。 |
 | `2` | 1B | `u8` | `version` | 协议版本，当前固定为 `0x01`。 |
 | `3` | 1B | `u8` | `frame_type` | 帧类型枚举，见 [2.2 帧类型定义](#22-帧类型定义)。 |
 | `4` | 1B | `u8` | `flags` | 位标志，默认 `0x00`：`0x01` 表示 `IS_ERROR`（适用于 `RESP` 与 `STREAM_CLOSE`）；其余位预留（加密/压缩）。 |
@@ -72,7 +72,7 @@
 - 期望编码结果（总计 `19 + 42 + 5 = 66` 字节，Hex 表示）：
 
 ```text
-41 43                                           # magic: "AC"
+43 4b                                           # magic: "CK"
 01                                              # version: 1
 10                                              # type: DATA (0x10)
 00                                              # flags: 0
@@ -279,7 +279,7 @@
   - PC 每 `2s` 向局域网广播地址 `255.255.255.255:19528`（及各活动网段广播地址）发送 UTF-8 JSON 探测包：
     ```json
     {
-      "magic": "adbcom",
+      "magic": "connekt",
       "version": 1,
       "ws_port": 9527,
       "hub_name": "MacBook-Pro"

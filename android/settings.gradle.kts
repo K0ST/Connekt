@@ -14,7 +14,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "adbcom-android"
-include(":adbcom-sdk")
-include(":adbcom-sdk-no-op")
+rootProject.name = "connekt-android"
+include(":connekt-sdk")
+include(":connekt-sdk-no-op")
 include(":demo-app")

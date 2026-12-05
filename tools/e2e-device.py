@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Automated end-to-end regression runner against real Android devices/emulators.
 
-Uses the zero-dependency Python SDK (`clients/python/adbcom`) and spawns
-`adbcom-daemon` on an ephemeral localhost port to verify the entire live stack
+Uses the zero-dependency Python SDK (`clients/python/connekt`) and spawns
+`connekt-daemon` on an ephemeral localhost port to verify the entire live stack
 over USB ADB reverse:
   1. Live ADB peer discovery & handshake
   2. Bidirectional RPC (`echo` UTF-8 + binary, `device_info`)
@@ -32,11 +32,11 @@ PY_SDK_DIR = ROOT_DIR / "clients" / "python"
 if str(PY_SDK_DIR) not in sys.path:
     sys.path.insert(0, str(PY_SDK_DIR))
 
-from adbcom import AdbcomError, Target, spawn_daemon  # noqa: E402
+from connekt import ConnektError, Target, spawn_daemon  # noqa: E402
 
-DEFAULT_DAEMON_BIN = ROOT_DIR / "pc" / "target" / "debug" / "adbcom-daemon"
-APP_A_PKG = "com.adbcom.demo.appa"
-APP_B_PKG = "com.adbcom.demo.appb"
+DEFAULT_DAEMON_BIN = ROOT_DIR / "pc" / "target" / "debug" / "connekt-daemon"
+APP_A_PKG = "com.connekt.demo.appa"
+APP_B_PKG = "com.connekt.demo.appb"
 APP_A_APK = ROOT_DIR / "android" / "demo-app" / "build" / "outputs" / "apk" / "appA" / "debug" / "demo-app-appA-debug.apk"
 APP_B_APK = ROOT_DIR / "android" / "demo-app" / "build" / "outputs" / "apk" / "appB" / "debug" / "demo-app-appB-debug.apk"
 
@@ -83,7 +83,7 @@ def maybe_install_and_launch(serial, install: bool, launch: bool):
             if check_pkg.returncode == 0 and check_pkg.stdout.strip():
                 print(f"[setup] Launching {pkg} on {serial}...")
                 run_adb(
-                    ["shell", "am", "start", "-n", f"{pkg}/com.adbcom.demo.MainActivity"],
+                    ["shell", "am", "start", "-n", f"{pkg}/com.connekt.demo.MainActivity"],
                     serial=serial,
                     check=False,
                 )
@@ -120,11 +120,11 @@ class SkipTest(Exception):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="AdbCom automated real-device E2E regression runner")
+    ap = argparse.ArgumentParser(description="Connekt automated real-device E2E regression runner")
     ap.add_argument("--serial", default=None, help="ADB device serial (default: first online device)")
     ap.add_argument("--install", action="store_true", help="Install demo-app appA/appB Debug APKs first")
     ap.add_argument("--launch", action="store_true", help="Launch installed demo-app activities before testing")
-    ap.add_argument("--daemon-bin", default=str(DEFAULT_DAEMON_BIN), help="Path to adbcom-daemon binary")
+    ap.add_argument("--daemon-bin", default=str(DEFAULT_DAEMON_BIN), help="Path to connekt-daemon binary")
     ap.add_argument("--stream-kb", type=int, default=1024, help="PC->Android stream test size in KiB (default: 1024)")
     ap.add_argument("--timeout", type=float, default=15.0, help="Peer discovery timeout in seconds")
     args = ap.parse_args()
@@ -142,15 +142,15 @@ def main() -> int:
 
     daemon_bin = pathlib.Path(args.daemon_bin)
     if not daemon_bin.exists():
-        print(f"[setup] Building adbcom-daemon ({daemon_bin})...")
+        print(f"[setup] Building connekt-daemon ({daemon_bin})...")
         subprocess.run(
-            ["cargo", "build", "--manifest-path", str(ROOT_DIR / "pc" / "Cargo.toml"), "-p", "adbcom-daemon"],
+            ["cargo", "build", "--manifest-path", str(ROOT_DIR / "pc" / "Cargo.toml"), "-p", "connekt-daemon"],
             check=True,
         )
 
     maybe_install_and_launch(serial, install=args.install, launch=args.launch)
 
-    print(f"==> Starting AdbCom live E2E regression on device '{serial}'...")
+    print(f"==> Starting Connekt live E2E regression on device '{serial}'...")
     runner = TestRunner()
 
     with spawn_daemon(
@@ -179,7 +179,7 @@ def main() -> int:
             time.sleep(0.25)
 
         if not peers:
-            print(f"ERROR: No AdbCom demo peers connected within {args.timeout:.0f}s.")
+            print(f"ERROR: No Connekt demo peers connected within {args.timeout:.0f}s.")
             print("Tip: Re-run with `--launch` (or `--install --launch`) so demo-app connects automatically.")
             return 1
 
@@ -304,7 +304,7 @@ def main() -> int:
                     s.write(b"x" * 65536)
                     time.sleep(0.15)
                     s.write(b"y" * 65536)
-            except AdbcomError as exc:
+            except ConnektError as exc:
                 if exc.code == "STREAM_REJECTED":
                     rejected = True
                 else:

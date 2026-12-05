@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.adbcom.demo"
+    namespace = "com.connekt.demo"
     compileSdk = 35
 
     defaultConfig {
@@ -19,15 +19,15 @@ android {
     productFlavors {
         create("appA") {
             dimension = "instance"
-            applicationId = "com.adbcom.demo.appa"
-            resValue("string", "app_name", "AdbComDemo")
-            buildConfigField("String", "DEMO_NAME", "\"AdbComDemo\"")
-            buildConfigField("String", "DEMO_LABEL", "\"AdbComDemo\"")
+            applicationId = "com.connekt.demo.appa"
+            resValue("string", "app_name", "ConnektDemo")
+            buildConfigField("String", "DEMO_NAME", "\"ConnektDemo\"")
+            buildConfigField("String", "DEMO_LABEL", "\"ConnektDemo\"")
         }
         create("appB") {
             dimension = "instance"
-            applicationId = "com.adbcom.demo.appb"
-            resValue("string", "app_name", "AdbCom Demo B")
+            applicationId = "com.connekt.demo.appb"
+            resValue("string", "app_name", "Connekt Demo B")
             buildConfigField("String", "DEMO_NAME", "\"Demo B\"")
             buildConfigField("String", "DEMO_LABEL", "\"appB\"")
         }
@@ -54,8 +54,8 @@ android {
 }
 
 dependencies {
-    debugImplementation(project(":adbcom-sdk"))
-    releaseImplementation(project(":adbcom-sdk-no-op"))
+    debugImplementation(project(":connekt-sdk"))
+    releaseImplementation(project(":connekt-sdk-no-op"))
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.zxing:core:3.5.3")

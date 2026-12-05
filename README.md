@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/adbcom-logo-on-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/brand/adbcom-logo-on-light.png" />
-    <img alt="AdbCom" src="docs/assets/brand/adbcom-logo-on-light.png" height="58" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/connekt-logo-on-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/brand/connekt-logo-on-light.png" />
+    <img alt="Connekt" src="docs/assets/brand/connekt-logo-on-light.png" height="58" />
   </picture>
 </p>
 
@@ -33,21 +33,21 @@
 <br />
 
 <p align="center">
-  <img src="docs/assets/web-topology.png" alt="AdbCom Live Hub Topology Debugger" width="100%" />
+  <img src="docs/assets/web-topology.png" alt="Connekt Live Hub Topology Debugger" width="100%" />
 </p>
 
 ---
 
-**AdbCom** is a transport-agnostic communication backbone for connecting a PC hub to multiple Android devices — and multiple apps on the same device — without root access, port conflicts, or boilerplate.
+**Connekt** is a transport-agnostic communication backbone for connecting a PC hub to multiple Android devices — and multiple apps on the same device — without root access, port conflicts, or boilerplate.
 
 By default, it bridges apps over **ADB reverse tunnels** (talking directly to your local ADB server on `127.0.0.1:5037`, so `adb logcat` and Android Studio keep working untouched) and seamlessly merges **LAN WebSocket** links per app so unplugging a USB cable fails over to Wi-Fi automatically.
 
-### Why AdbCom?
+### Why Connekt?
 
 - **Multi-device, multi-app, zero root** — Every plugged-in phone gets an isolated loopback tunnel; multiple SDK-enabled apps on the same phone connect concurrently with zero SELinux friction.
 - **Automatic USB + LAN link merging** — When an app connects over both USB (priority 100) and Wi-Fi (priority 50), the Hub deduplicates it into one peer, prefers USB, and fails over to Wi-Fi on unplug.
 - **Zero-copy multicast & multiplexed streaming** — Fan out a single frame to a subset of peers or `*`, run concurrent bidirectional RPCs (PC ↔ App and App ↔ App), or push 64 KiB raw binary streams with upfront `meta` and early receiver `reject()`.
-- **Zero-dependency PC SDKs & no-op Release builds** — TypeScript (`@adbcom/client`) and Python (`adbcom`) ship with zero external packages plus built-in Sidecar management; Android ships `adbcom-sdk-no-op` so Release APKs strip out everything cleanly.
+- **Zero-dependency PC SDKs & no-op Release builds** — TypeScript (`@connekt/client`) and Python (`connekt`) ship with zero external packages plus built-in Sidecar management; Android ships `connekt-sdk-no-op` so Release APKs strip out everything cleanly.
 
 ---
 
@@ -57,7 +57,7 @@ By default, it bridges apps over **ADB reverse tunnels** (talking directly to yo
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/overview-light.svg" />
-    <img alt="AdbCom Architecture Overview" src="docs/assets/overview-light.svg" width="100%" />
+    <img alt="Connekt Architecture Overview" src="docs/assets/overview-light.svg" width="100%" />
   </picture>
 </p>
 
@@ -80,7 +80,7 @@ Every SDK (Rust, Kotlin, TypeScript, Python) exposes the exact same channel-scop
 ### 1. Start the Hub Daemon & Web Debugger
 
 ```bash
-cargo run --manifest-path pc/Cargo.toml -p adbcom-daemon -- --listen 0.0.0.0:9527
+cargo run --manifest-path pc/Cargo.toml -p connekt-daemon -- --listen 0.0.0.0:9527
 ```
 
 Open **`http://127.0.0.1:9527`** to inspect live device topology, test every API interactively, and monitor routed traffic in real time.
@@ -91,8 +91,8 @@ Add the SDK for debug builds and the empty `no-op` artifact for release builds �
 
 ```kotlin
 dependencies {
-    debugImplementation("com.adbcom:adbcom-sdk:0.1.0")
-    releaseImplementation("com.adbcom:adbcom-sdk-no-op:0.1.0")
+    debugImplementation("com.connekt:connekt-sdk:0.1.0")
+    releaseImplementation("com.connekt:connekt-sdk-no-op:0.1.0")
 }
 ```
 
@@ -100,20 +100,20 @@ The SDK auto-initializes via `ContentProvider` and connects over ADB reverse aut
 
 ```kotlin
 // 1. Fire-and-forget & multicast (single target, subset list, or Target.ALL)
-Adbcom.channel("network").post("""{"url":"/api/user","status":200}""")
-Adbcom.channel("notice").send("sync", to = listOf(Target.PC, otherPeerId))
+Connekt.channel("network").post("""{"url":"/api/user","status":200}""")
+Connekt.channel("notice").send("sync", to = listOf(Target.PC, otherPeerId))
 
 // 2. Correlated RPC (suspend or callback)
-val reply = Adbcom.channel("echo").request("hello", to = Target.PC)
-Adbcom.channel("echo").onRequest { req -> Payload.of("ok:${req.text}") }
+val reply = Connekt.channel("echo").request("hello", to = Target.PC)
+Connekt.channel("echo").onRequest { req -> Payload.of("ok:${req.text}") }
 
 // 3. Zero-copy multiplexed streaming with upfront meta & early reject
 val meta = mapOf("mime" to "image/png", "name" to "capture.png")
-Adbcom.channel("files").openStream(to = Target.PC, meta = meta).use { stream ->
+Connekt.channel("files").openStream(to = Target.PC, meta = meta).use { stream ->
     stream.writeFrom(file.inputStream()) // auto-chunks at 64 KiB, O(1) memory
 }
 
-Adbcom.channel("files").onStream { stream ->
+Connekt.channel("files").onStream { stream ->
     if (stream.meta["mime"] == "video/mp4") {
         stream.reject("video/mp4 not accepted")
         return@onStream
@@ -122,17 +122,17 @@ Adbcom.channel("files").onStream { stream ->
 }
 
 // 4. Optional LAN link (auto-merges with USB, seamless failover on unplug)
-Adbcom.transports.connectLan("ws://192.168.1.10:9527/ws")
+Connekt.transports.connectLan("ws://192.168.1.10:9527/ws")
 ```
 
-### 3. TypeScript / Node / Electron (`@adbcom/client`)
+### 3. TypeScript / Node / Electron (`@connekt/client`)
 
 Zero dependencies (Node 22+ / Browser), with built-in Sidecar lifecycle management:
 
 ```ts
-import { spawnDaemon, Target } from "@adbcom/client/sidecar";
+import { spawnDaemon, Target } from "@connekt/client/sidecar";
 
-const daemon = await spawnDaemon({ binaryPath: "./adbcom-daemon" });
+const daemon = await spawnDaemon({ binaryPath: "./connekt-daemon" });
 const { client } = daemon;
 
 // Multicast to a subset of peers (or Target.ALL)
@@ -147,14 +147,14 @@ await stream.write(pngBytes);
 stream.close();
 ```
 
-### 4. Python 3.9+ (`adbcom`)
+### 4. Python 3.9+ (`connekt`)
 
 Pure standard library (`urllib` + RFC 6455 WebSocket), zero `pip` dependencies:
 
 ```python
-from adbcom import spawn_daemon
+from connekt import spawn_daemon
 
-with spawn_daemon(binary_path="./adbcom-daemon") as daemon:
+with spawn_daemon(binary_path="./connekt-daemon") as daemon:
     client = daemon.client
 
     # Multicast to a subset of peers
@@ -169,14 +169,14 @@ with spawn_daemon(binary_path="./adbcom-daemon") as daemon:
 ```
 
 <details>
-<summary><strong>5. Rust / Tauri (embed <code>adbcom-core</code> in-process)</strong></summary>
+<summary><strong>5. Rust / Tauri (embed <code>connekt-core</code> in-process)</strong></summary>
 
 ```rust
-use adbcom_core::{AdbcomHub, HubConfig, StreamMeta};
+use connekt_core::{ConnektHub, HubConfig, StreamMeta};
 use bytes::Bytes;
 
 // Embed the Hub directly inside a Rust CLI or Tauri app without spawning a sidecar
-let hub = AdbcomHub::new(HubConfig::default());
+let hub = ConnektHub::new(HubConfig::default());
 hub.send([peer_a, peer_b], "notice", Bytes::from_static(b"sync")).await?;
 
 let meta = StreamMeta::from([("mime".into(), "image/png".into())]);
@@ -231,12 +231,12 @@ Install both flavors on the same phone to test multi-app routing, App-to-App RPC
 
 | Component | Language | Transport / Interface | External Deps | Primitives | Docs |
 | :--- | :--- | :--- | :---: | :--- | :--- |
-| `adbcom-core` | Rust | ADB Reverse + LAN WS | Tokio / Bytes | Multicast, RPC, Stream | [Protocol](docs/protocol.md) |
-| `adbcom-daemon` | Rust | Single binary + Web UI | Bundled | REST + Binary WS Control | [Control API](docs/control-api.md) |
-| `adbcom-sdk` | Kotlin | ADB Reverse + LAN WS | Coroutines / OkHttp | Multicast, RPC, Stream | [Android](android/) |
-| `adbcom-sdk-no-op` | Kotlin | Release stub | **0** | API-compatible no-op | [Android](android/) |
-| `@adbcom/client` | TypeScript | Control API + Sidecar | **0** | Multicast, RPC, Stream | [TS README](clients/ts/README.md) |
-| `adbcom` | Python 3.9+ | Control API + Sidecar | **0** (stdlib) | Multicast, RPC, Stream | [Python README](clients/python/README.md) |
+| `connekt-core` | Rust | ADB Reverse + LAN WS | Tokio / Bytes | Multicast, RPC, Stream | [Protocol](docs/protocol.md) |
+| `connekt-daemon` | Rust | Single binary + Web UI | Bundled | REST + Binary WS Control | [Control API](docs/control-api.md) |
+| `connekt-sdk` | Kotlin | ADB Reverse + LAN WS | Coroutines / OkHttp | Multicast, RPC, Stream | [Android](android/) |
+| `connekt-sdk-no-op` | Kotlin | Release stub | **0** | API-compatible no-op | [Android](android/) |
+| `@connekt/client` | TypeScript | Control API + Sidecar | **0** | Multicast, RPC, Stream | [TS README](clients/ts/README.md) |
+| `connekt` | Python 3.9+ | Control API + Sidecar | **0** (stdlib) | Multicast, RPC, Stream | [Python README](clients/python/README.md) |
 
 ---
 
@@ -252,7 +252,7 @@ Run the full-stack local verification suite (pure-ASCII check, Web JS syntax, 31
 <summary><strong>Repository structure</strong></summary>
 
 ```text
-adbcom/
+connekt/
 ├── .github/workflows/ci.yml    # Full-stack GitHub Actions CI
 ├── docs/
 │   ├── protocol.md             # Wire-level binary framing, multicast & streaming spec
@@ -260,14 +260,14 @@ adbcom/
 │   ├── design-system.md        # Shared Graphite + Ember UI token spec
 │   └── assets/                 # Brand marks, theme-adaptive diagrams & screenshots
 ├── pc/
-│   ├── adbcom-core/            # Rust core: transports, framing, PeerRegistry, HubRouter, streams
-│   └── adbcom-daemon/          # Standalone sidecar daemon + Control API + embedded Web Debugger
+│   ├── connekt-core/            # Rust core: transports, framing, PeerRegistry, HubRouter, streams
+│   └── connekt-daemon/          # Standalone sidecar daemon + Control API + embedded Web Debugger
 ├── clients/
 │   ├── ts/                     # Zero-dependency TypeScript / Node / Electron / Browser SDK
 │   └── python/                 # Zero-dependency Python 3.9+ SDK
 ├── android/
-│   ├── adbcom-sdk/             # Android SDK (auto-init, USB + LAN, full JVM test suite)
-│   ├── adbcom-sdk-no-op/       # Zero-overhead Release stub module
+│   ├── connekt-sdk/             # Android SDK (auto-init, USB + LAN, full JVM test suite)
+│   ├── connekt-sdk-no-op/       # Zero-overhead Release stub module
 │   └── demo-app/               # Interactive demo (appA / appB multi-app flavors)
 └── tools/
     ├── check-all.sh            # One-command full-stack verification script

@@ -44,7 +44,7 @@ jobs:
         run: |
           python3 -c '
           import pathlib, re, subprocess, sys, tempfile
-          html = pathlib.Path("pc/adbcom-daemon/src/web/index.html").read_text()
+          html = pathlib.Path("pc/connekt-daemon/src/web/index.html").read_text()
           m = re.search(r"<script>([\s\S]*?)</script>", html)
           assert m, "missing inline script block"
           with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=True) as tf:
@@ -69,8 +69,8 @@ jobs:
       - name: Run Rust workspace unit and integration tests
         run: cargo test --manifest-path pc/Cargo.toml --workspace
 
-      - name: Build adbcom-daemon binary for Sidecar tests
-        run: cargo build --manifest-path pc/Cargo.toml -p adbcom-daemon
+      - name: Build connekt-daemon binary for Sidecar tests
+        run: cargo build --manifest-path pc/Cargo.toml -p connekt-daemon
 
       - name: Run TypeScript SDK Sidecar integration tests
         working-directory: clients/ts
@@ -101,8 +101,8 @@ jobs:
         run: |
           chmod +x android/gradlew
           ./android/gradlew -p android \
-            :adbcom-sdk:testDebugUnitTest \
-            :adbcom-sdk-no-op:compileReleaseKotlin \
+            :connekt-sdk:testDebugUnitTest \
+            :connekt-sdk-no-op:compileReleaseKotlin \
             :demo-app:assembleAppADebug \
             :demo-app:assembleAppBDebug \
             :demo-app:assembleAppARelease \

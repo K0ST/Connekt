@@ -3,13 +3,13 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "adbcom"
+name = "connekt"
 version = "0.1.0"
-description = "Zero-dependency Python client SDK for adbcom-daemon"
+description = "Zero-dependency Python client SDK for connekt-daemon"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = []
 
 [tool.setuptools.packages.find]
-include = ["adbcom*"]
+include = ["connekt*"]

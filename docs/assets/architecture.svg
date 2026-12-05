@@ -40,7 +40,7 @@
   <rect x="0" y="0" width="1280" height="760" rx="14" fill="#F8FAFC"/>
 
   <!-- Header -->
-  <text x="32" y="42" class="font title">adbcom 多设备 · 多 App 连接架构示意图</text>
+  <text x="32" y="42" class="font title">connekt 多设备 · 多 App 连接架构示意图</text>
   <text x="32" y="66" class="font subtitle">核心思路：PC 作为中心 Hub，通过 ADB 反向隧道（reverse）与局域网 WebSocket，让手机内任意多个 App 统一作为客户端主动接入</text>
 
   <!-- Column Headers -->
@@ -174,7 +174,7 @@
   <rect x="790" y="108" width="460" height="564" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" filter="url(#shadow)"/>
   <rect x="790" y="108" width="460" height="36" rx="12" fill="#0F172A"/>
   <rect x="790" y="132" width="460" height="12" fill="#0F172A"/>
-  <text x="808" y="131" class="font card-title" fill="#FFFFFF">PC 总控中心 · adbcom-core (Rust)</text>
+  <text x="808" y="131" class="font card-title" fill="#FFFFFF">PC 总控中心 · connekt-core (Rust)</text>
   <rect x="1114" y="116" width="122" height="20" rx="10" fill="#334155"/>
   <text x="1175" y="130" text-anchor="middle" class="font badge-text" fill="#E2E8F0">统一 Hub 路由</text>
 

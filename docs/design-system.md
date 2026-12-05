@@ -1,4 +1,4 @@
-# AdbCom Design System
+# Connekt Design System
 
 This document is the single source of truth for the visual language shared by the
 Android demo app and the built-in PC Web Debugger. Every color, size, and component in

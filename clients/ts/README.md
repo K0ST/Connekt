@@ -1,9 +1,9 @@
-# `@adbcom/client` (TypeScript / Node / Electron / Browser)
+# `@connekt/client` (TypeScript / Node / Electron / Browser)
 
-Zero-dependency TypeScript client for `adbcom-daemon` with the same orthogonal API model as the Android and Python SDKs:
+Zero-dependency TypeScript client for `connekt-daemon` with the same orthogonal API model as the Android and Python SDKs:
 
-- **Root `AdbcomClient`**: `connect`, `close`, `health`, `peers`, `refreshPeers`, `onPeersChanged`, `subscribeFilter`, `channel(name)`, `onAnyMessage`
-- **Channel `AdbcomChannel`**:
+- **Root `ConnektClient`**: `connect`, `close`, `health`, `peers`, `refreshPeers`, `onPeersChanged`, `subscribeFilter`, `channel(name)`, `onAnyMessage`
+- **Channel `ConnektChannel`**:
   - `send(to, data)` — single `peer_id`, multicast array `string[]`, or `Target.ALL` (`"*"`)
   - `request(to, data?, timeoutMs?)` — strict 1-to-1 RPC returning `Payload`
   - `openStream(to, meta?)` — 0-RTT binary WebSocket stream (`write`, `tryWrite`, `close`, `abort`) supporting single peer, subset array, or `Target.ALL`
@@ -13,9 +13,9 @@ Zero-dependency TypeScript client for `adbcom-daemon` with the same orthogonal A
 ## Quick Start (Node / Electron Sidecar)
 
 ```ts
-import { spawnDaemon, Target } from "@adbcom/client/sidecar";
+import { spawnDaemon, Target } from "@connekt/client/sidecar";
 
-const daemon = await spawnDaemon({ binaryPath: "./adbcom-daemon" });
+const daemon = await spawnDaemon({ binaryPath: "./connekt-daemon" });
 const { client } = daemon;
 
 // 1. Subscribe to incoming DATA & streams
@@ -55,8 +55,8 @@ await daemon.stop();
 ## Quick Start (Connect to Running Daemon / Browser)
 
 ```ts
-import { AdbcomClient } from "@adbcom/client";
+import { ConnektClient } from "@connekt/client";
 
-const client = new AdbcomClient({ baseUrl: "http://127.0.0.1:9527" });
+const client = new ConnektClient({ baseUrl: "http://127.0.0.1:9527" });
 await client.connect();
 ```

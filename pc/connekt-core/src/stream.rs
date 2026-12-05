@@ -1,0 +1,604 @@
+use crate::error::{ConnektError, ErrorCode, Result};
+use crate::hub::HubInner;
+use crate::protocol::{Frame, FrameType, RouteHeader, FLAG_IS_ERROR, PEER_PC};
+use bytes::Bytes;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use tokio::sync::{mpsc, Notify};
+
+/// Default maximum payload bytes per `STREAM_CHUNK` frame (64 KiB) to prevent head-of-line blocking.
+pub const DEFAULT_STREAM_CHUNK_SIZE: usize = 64 * 1024;
+/// Default bounded per-stream channel capacity (chunks) to keep memory strictly O(1).
+pub const DEFAULT_STREAM_BUFFER_CHUNKS: usize = 32;
+/// Default maximum concurrent active streams per hub.
+pub const DEFAULT_MAX_ACTIVE_STREAMS: usize = 64;
+
+/// Optional lightweight key-value metadata carried once on `STREAM_OPEN`.
+pub type StreamMeta = BTreeMap<String, String>;
+
+pub type BoxStreamFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+pub type StreamHandler = Arc<dyn Fn(InboundStream) -> BoxStreamFuture + Send + Sync + 'static>;
+
+#[derive(Debug, Clone)]
+pub(crate) enum StreamItem {
+    Chunk(Bytes),
+    Closed(Option<(ErrorCode, String)>),
+}
+
+#[derive(Debug)]
+pub(crate) struct OutboundCloseState {
+    terminated: AtomicBool,
+    error: StdMutex<Option<(ErrorCode, String)>>,
+    notify: Notify,
+}
+
+impl OutboundCloseState {
+    pub(crate) fn new() -> Self {
+        Self {
+            terminated: AtomicBool::new(false),
+            error: StdMutex::new(None),
+            notify: Notify::new(),
+        }
+    }
+
+    pub(crate) fn is_terminated(&self) -> bool {
+        self.terminated.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn terminate_remote(&self, code: ErrorCode, message: String) {
+        if let Ok(mut guard) = self.error.lock() {
+            if guard.is_none() {
+                *guard = Some((code, message));
+            }
+        }
+        self.terminated.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) fn mark_local_closed(&self) -> bool {
+        let first = !self.terminated.swap(true, Ordering::AcqRel);
+        if first {
+            self.notify.notify_waiters();
+        }
+        first
+    }
+
+    pub(crate) async fn wait_terminated(&self) -> Option<(ErrorCode, String)> {
+        let notified = self.notify.notified();
+        if self.is_terminated() {
+            return self.error.lock().ok().and_then(|g| g.clone());
+        }
+        notified.await;
+        self.error.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn current_error(&self) -> ConnektError {
+        if let Ok(guard) = self.error.lock() {
+            if let Some((code, message)) = guard.as_ref() {
+                return ConnektError::Remote {
+                    code: code.clone(),
+                    message: message.clone(),
+                };
+            }
+        }
+        ConnektError::Closed
+    }
+}
+
+pub(crate) enum UpstreamOwner {
+    LocalPc {
+        close_state: Arc<OutboundCloseState>,
+    },
+    Peer {
+        peer_id: String,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) enum DownstreamTarget {
+    LocalPc {
+        local_stream_id: u32,
+        tx: mpsc::Sender<StreamItem>,
+    },
+    Peer {
+        peer_id: String,
+        downstream_stream_id: u32,
+        tx: mpsc::Sender<Frame>,
+    },
+}
+
+impl DownstreamTarget {
+    pub(crate) fn dst_key(&self) -> (String, u32) {
+        match self {
+            Self::LocalPc { local_stream_id, .. } => (PEER_PC.to_string(), *local_stream_id),
+            Self::Peer {
+                peer_id,
+                downstream_stream_id,
+                ..
+            } => (peer_id.clone(), *downstream_stream_id),
+        }
+    }
+}
+
+pub(crate) struct StreamRoute {
+    pub(crate) channel: String,
+    pub(crate) upstream: UpstreamOwner,
+    pub(crate) targets: Vec<DownstreamTarget>,
+}
+
+/// Central zero-copy multiplexed stream routing table owned by [`HubInner`].
+#[derive(Default)]
+pub(crate) struct StreamTable {
+    /// `(src_id, upstream_stream_id) -> StreamRoute`
+    pub(crate) routes: HashMap<(String, u32), StreamRoute>,
+    /// `(dst_id, downstream_stream_id) -> (src_id, upstream_stream_id)` for O(1) reject/cancel lookup.
+    pub(crate) downstream_index: HashMap<(String, u32), (String, u32)>,
+}
+
+impl StreamTable {
+    pub(crate) fn active_count(&self) -> usize {
+        self.routes.len()
+    }
+
+    pub(crate) fn insert_route(&mut self, src_id: String, upstream_stream_id: u32, route: StreamRoute) {
+        for target in &route.targets {
+            self.downstream_index
+                .insert(target.dst_key(), (src_id.clone(), upstream_stream_id));
+        }
+        self.routes.insert((src_id, upstream_stream_id), route);
+    }
+
+    pub(crate) fn remove_upstream(
+        &mut self,
+        src_id: &str,
+        upstream_stream_id: u32,
+    ) -> Option<StreamRoute> {
+        let route = self.routes.remove(&(src_id.to_string(), upstream_stream_id))?;
+        for target in &route.targets {
+            self.downstream_index.remove(&target.dst_key());
+        }
+        Some(route)
+    }
+
+    /// Removes a single downstream receiver (e.g. on `reject` / `cancel` / disconnect).
+    /// Returns `Some((src_id, upstream_stream_id, route))` ONLY when the last receiver was removed
+    /// so the caller can notify upstream to stop sending.
+    pub(crate) fn remove_downstream(
+        &mut self,
+        dst_id: &str,
+        downstream_stream_id: u32,
+    ) -> Option<(String, u32, StreamRoute)> {
+        let key = (dst_id.to_string(), downstream_stream_id);
+        let upstream_key = self.downstream_index.remove(&key)?;
+        let should_remove_route = if let Some(route) = self.routes.get_mut(&upstream_key) {
+            route.targets.retain(|t| t.dst_key() != key);
+            route.targets.is_empty()
+        } else {
+            false
+        };
+        if should_remove_route {
+            let route = self.routes.remove(&upstream_key)?;
+            Some((upstream_key.0, upstream_key.1, route))
+        } else {
+            None
+        }
+    }
+}
+
+/// Builds a `STREAM_CHUNK` frame with ZERO JSON header (`header_len == 0`) and zero-copy `Bytes`.
+#[inline]
+pub(crate) fn build_chunk_frame(stream_id: u32, payload: Bytes) -> Frame {
+    Frame {
+        version: crate::protocol::PROTOCOL_VERSION,
+        frame_type: FrameType::StreamChunk,
+        flags: 0,
+        req_id: 0,
+        stream_id,
+        header: Bytes::new(),
+        payload,
+    }
+}
+
+/// Builds a `STREAM_CLOSE` frame. Clean EOF has zero JSON header (`header_len == 0`).
+pub(crate) fn build_close_frame(
+    stream_id: u32,
+    channel: &str,
+    error: Option<(ErrorCode, String)>,
+) -> Frame {
+    match error {
+        None => Frame::new(FrameType::StreamClose).with_stream_id(stream_id),
+        Some((code, msg)) => {
+            let hdr = RouteHeader {
+                src: String::new(),
+                dst: String::new(),
+                dsts: Vec::new(),
+                ch: channel.to_string(),
+                meta: BTreeMap::new(),
+                err_code: Some(code),
+                err_msg: Some(msg),
+            };
+            Frame::with_json_header(FrameType::StreamClose, &hdr, Bytes::new())
+                .unwrap_or_else(|_| Frame::new(FrameType::StreamClose))
+                .with_stream_id(stream_id)
+                .with_flags(FLAG_IS_ERROR)
+        }
+    }
+}
+
+/// Sender handle for a unidirectional outbound stream opened from the PC Hub.
+///
+/// Automatically chunks writes larger than `chunk_size` (default 64 KiB) via zero-copy `Bytes::slice`
+/// so concurrent streams and heartbeats are never blocked.
+pub struct OutboundStream {
+    inner: Arc<HubInner>,
+    stream_id: u32,
+    channel: String,
+    chunk_size: usize,
+    close_state: Arc<OutboundCloseState>,
+}
+
+impl OutboundStream {
+    pub(crate) fn new(
+        inner: Arc<HubInner>,
+        stream_id: u32,
+        channel: String,
+        chunk_size: usize,
+        close_state: Arc<OutboundCloseState>,
+    ) -> Self {
+        Self {
+            inner,
+            stream_id,
+            channel,
+            chunk_size: chunk_size.max(1024),
+            close_state,
+        }
+    }
+
+    pub fn stream_id(&self) -> u32 {
+        self.stream_id
+    }
+
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.close_state.is_terminated()
+    }
+
+    /// Returns a future that resolves as soon as the stream terminates (either locally closed or
+    /// remotely rejected/cancelled/disconnected). Returns `Some((code, msg))` on remote error.
+    pub fn watch_closed(
+        &self,
+    ) -> impl Future<Output = Option<(ErrorCode, String)>> + Send + 'static {
+        let state = self.close_state.clone();
+        async move { state.wait_terminated().await }
+    }
+
+    /// Reliably writes bytes to the stream with full backpressure.
+    /// Automatically slices payloads larger than `chunk_size` with zero-copy `Bytes::slice`.
+    pub async fn write(&self, data: impl Into<Bytes>) -> Result<()> {
+        if self.close_state.is_terminated() {
+            return Err(self.close_state.current_error());
+        }
+        let bytes = data.into();
+        if bytes.is_empty() {
+            return Ok(());
+        }
+
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            if self.close_state.is_terminated() {
+                return Err(self.close_state.current_error());
+            }
+            let end = (offset + self.chunk_size).min(bytes.len());
+            let slice = bytes.slice(offset..end);
+            offset = end;
+
+            let delivered = self
+                .inner
+                .write_pc_stream_chunk(self.stream_id, slice, false)
+                .await?;
+            if !delivered {
+                return Err(self.close_state.current_error());
+            }
+        }
+        Ok(())
+    }
+
+    /// Non-blocking write mirroring `post()`: drops and returns `Ok(false)` if any target link
+    /// queue is currently full, or returns `Err(...)` if the stream was closed/rejected.
+    pub async fn try_write(&self, data: impl Into<Bytes>) -> Result<bool> {
+        if self.close_state.is_terminated() {
+            return Err(self.close_state.current_error());
+        }
+        let bytes = data.into();
+        if bytes.is_empty() {
+            return Ok(true);
+        }
+
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            if self.close_state.is_terminated() {
+                return Err(self.close_state.current_error());
+            }
+            let end = (offset + self.chunk_size).min(bytes.len());
+            let slice = bytes.slice(offset..end);
+            offset = end;
+
+            let queued = self
+                .inner
+                .write_pc_stream_chunk(self.stream_id, slice, true)
+                .await?;
+            if !queued {
+                if self.close_state.is_terminated() {
+                    return Err(self.close_state.current_error());
+                }
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Cleanly closes the stream, sending EOF (`STREAM_CLOSE`) to all receivers.
+    pub async fn close(self) -> Result<()> {
+        if self.close_state.mark_local_closed() {
+            self.inner
+                .close_pc_outbound_stream(self.stream_id, None)
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Aborts the stream with an error so receivers fail instead of observing a clean EOF.
+    pub async fn abort(self, reason: impl Into<String>) -> Result<()> {
+        if self.close_state.mark_local_closed() {
+            self.inner
+                .close_pc_outbound_stream(
+                    self.stream_id,
+                    Some((ErrorCode::HandlerError, reason.into())),
+                )
+                .await;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OutboundStream {
+    fn drop(&mut self) {
+        if self.close_state.mark_local_closed() {
+            let inner = self.inner.clone();
+            let stream_id = self.stream_id;
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    inner
+                        .close_pc_outbound_stream(
+                            stream_id,
+                            Some((
+                                ErrorCode::StreamCancelled,
+                                "outbound stream dropped before close".to_string(),
+                            )),
+                        )
+                        .await;
+                });
+            }
+        }
+    }
+}
+
+/// Receiver handle for an incoming unidirectional stream addressed to the PC Hub.
+///
+/// Inspect [`InboundStream::meta`] immediately upon arrival; call [`InboundStream::reject`] to
+/// decline unwanted streams or [`InboundStream::cancel`] to stop mid-stream. Dropping before EOF
+/// automatically sends `STREAM_CANCELLED` upstream so no zombie routes leak.
+pub struct InboundStream {
+    inner: Arc<HubInner>,
+    local_stream_id: u32,
+    src: String,
+    channel: String,
+    meta: StreamMeta,
+    rx: mpsc::Receiver<StreamItem>,
+    finished: bool,
+}
+
+impl InboundStream {
+    pub(crate) fn new(
+        inner: Arc<HubInner>,
+        local_stream_id: u32,
+        src: String,
+        channel: String,
+        meta: StreamMeta,
+        rx: mpsc::Receiver<StreamItem>,
+    ) -> Self {
+        Self {
+            inner,
+            local_stream_id,
+            src,
+            channel,
+            meta,
+            rx,
+            finished: false,
+        }
+    }
+
+    pub fn stream_id(&self) -> u32 {
+        self.local_stream_id
+    }
+
+    pub fn src(&self) -> &str {
+        &self.src
+    }
+
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    pub fn meta(&self) -> &StreamMeta {
+        &self.meta
+    }
+
+    /// Receives the next zero-copy `Bytes` chunk.
+    ///
+    /// Returns `None` on clean EOF, `Some(Ok(chunk))` on data, or `Some(Err(...))` if the sender
+    /// aborted or disconnected mid-stream.
+    pub async fn recv(&mut self) -> Option<Result<Bytes>> {
+        if self.finished {
+            return None;
+        }
+        match self.rx.recv().await {
+            Some(StreamItem::Chunk(bytes)) => Some(Ok(bytes)),
+            Some(StreamItem::Closed(None)) => {
+                self.finished = true;
+                None
+            }
+            Some(StreamItem::Closed(Some((code, message)))) => {
+                self.finished = true;
+                Some(Err(ConnektError::Remote { code, message }))
+            }
+            None => {
+                self.finished = true;
+                None
+            }
+        }
+    }
+
+    /// Rejects this stream (typically right after inspecting [`meta`](Self::meta)).
+    /// Drops any in-flight chunks locally and notifies upstream with `STREAM_REJECTED`.
+    pub async fn reject(self, reason: impl Into<String>) {
+        self.terminate_with_code(ErrorCode::StreamRejected, reason.into())
+            .await;
+    }
+
+    /// Cancels this stream mid-transfer and notifies upstream with `STREAM_CANCELLED`.
+    pub async fn cancel(self, reason: impl Into<String>) {
+        self.terminate_with_code(ErrorCode::StreamCancelled, reason.into())
+            .await;
+    }
+
+    /// Terminates this inbound stream with an explicit protocol [`ErrorCode`] (e.g. `NO_HANDLER`).
+    pub async fn terminate_with_code(mut self, code: ErrorCode, reason: impl Into<String>) {
+        if !self.finished {
+            self.finished = true;
+            self.rx.close();
+            self.inner
+                .cancel_pc_inbound_stream(self.local_stream_id, code, reason.into())
+                .await;
+        }
+    }
+}
+
+impl Drop for InboundStream {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finished = true;
+            self.rx.close();
+            let inner = self.inner.clone();
+            let local_stream_id = self.local_stream_id;
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    inner
+                        .cancel_pc_inbound_stream(
+                            local_stream_id,
+                            ErrorCode::StreamCancelled,
+                            "inbound stream dropped before EOF".to_string(),
+                        )
+                        .await;
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::FIXED_HEADER_LEN;
+
+    #[test]
+    fn stream_chunk_encodes_with_zero_json_header() {
+        let payload = Bytes::from_static(b"raw-video-chunk-1234");
+        let frame = build_chunk_frame(42, payload.clone());
+        assert_eq!(frame.frame_type, FrameType::StreamChunk);
+        assert_eq!(frame.stream_id, 42);
+        assert!(frame.header.is_empty());
+
+        let wire = frame.encode().expect("encode chunk");
+        // Strictly 19-byte binary header + payload, zero JSON overhead.
+        assert_eq!(wire.len(), FIXED_HEADER_LEN + payload.len());
+
+        let decoded = Frame::decode(&wire).expect("decode chunk");
+        assert_eq!(decoded.frame_type, FrameType::StreamChunk);
+        assert_eq!(decoded.stream_id, 42);
+        assert!(decoded.header.is_empty());
+        assert_eq!(decoded.payload, payload);
+    }
+
+    #[test]
+    fn stream_close_eof_has_zero_header_and_error_roundtrips() {
+        let eof = build_close_frame(7, "files", None);
+        assert!(!eof.is_error());
+        assert!(eof.header.is_empty());
+        let wire_eof = eof.encode().expect("encode eof");
+        assert_eq!(wire_eof.len(), FIXED_HEADER_LEN);
+
+        let rej = build_close_frame(
+            7,
+            "files",
+            Some((ErrorCode::StreamRejected, "unsupported mime".to_string())),
+        );
+        assert!(rej.is_error());
+        let wire_rej = rej.encode().expect("encode reject");
+        let dec = Frame::decode(&wire_rej).expect("decode reject");
+        assert!(dec.is_error());
+        assert_eq!(dec.stream_id, 7);
+        let hdr: RouteHeader = dec.parse_header().expect("parse close header");
+        assert_eq!(hdr.err_code, Some(ErrorCode::StreamRejected));
+        assert_eq!(hdr.err_msg.as_deref(), Some("unsupported mime"));
+    }
+
+    #[test]
+    fn stream_table_multicast_partial_remove_only_exhausts_on_last_target() {
+        let mut table = StreamTable::default();
+        let (tx_a, _rx_a) = mpsc::channel(4);
+        let (tx_b, _rx_b) = mpsc::channel(4);
+
+        table.insert_route(
+            PEER_PC.to_string(),
+            10,
+            StreamRoute {
+                channel: "files".to_string(),
+                upstream: UpstreamOwner::LocalPc {
+                    close_state: Arc::new(OutboundCloseState::new()),
+                },
+                targets: vec![
+                    DownstreamTarget::Peer {
+                        peer_id: "peerA".to_string(),
+                        downstream_stream_id: 101,
+                        tx: tx_a,
+                    },
+                    DownstreamTarget::Peer {
+                        peer_id: "peerB".to_string(),
+                        downstream_stream_id: 102,
+                        tx: tx_b,
+                    },
+                ],
+            },
+        );
+        assert_eq!(table.active_count(), 1);
+        assert_eq!(table.downstream_index.len(), 2);
+
+        // Removing peerA must leave the route alive for peerB.
+        assert!(table.remove_downstream("peerA", 101).is_none());
+        assert_eq!(table.active_count(), 1);
+        assert_eq!(table.downstream_index.len(), 1);
+
+        // Removing peerB exhausts the route and notifies upstream.
+        let exhausted = table.remove_downstream("peerB", 102);
+        assert!(exhausted.is_some());
+        assert_eq!(table.active_count(), 0);
+        assert_eq!(table.downstream_index.len(), 0);
+    }
+}

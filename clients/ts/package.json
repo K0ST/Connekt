@@ -1,7 +1,7 @@
 {
-  "name": "@adbcom/client",
+  "name": "@connekt/client",
   "version": "0.1.0",
-  "description": "Zero-dependency TypeScript/Node/Electron/Browser client SDK for adbcom-daemon",
+  "description": "Zero-dependency TypeScript/Node/Electron/Browser client SDK for connekt-daemon",
   "type": "module",
   "license": "MIT",
   "exports": {

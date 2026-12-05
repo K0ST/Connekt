@@ -1,0 +1,764 @@
+use crate::error::{ConnektError, Result};
+use crate::protocol::TransportKind;
+use crate::transport::{into_tcp_frame_connection, ConnectionMeta, InboundConnection, Transport};
+use async_trait::async_trait;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+
+/// Default loopback TCP port bound on each Android device via `adb reverse`.
+pub const DEFAULT_DEVICE_REVERSE_PORT: u16 = 19527;
+
+/// Configuration for [`AdbTransport`].
+#[derive(Debug, Clone)]
+pub struct AdbConfig {
+    /// Local ADB server TCP address. Defaults to `127.0.0.1:${ANDROID_ADB_SERVER_PORT:-5037}`.
+    pub adb_server_addr: String,
+    /// Loopback TCP port exposed inside each Android device (`127.0.0.1:<port>`).
+    pub device_reverse_port: u16,
+    /// Automatically invoke `adb start-server` if the local ADB server is not running.
+    pub auto_start_server: bool,
+    /// Path or executable name of the `adb` binary used when `auto_start_server` is enabled.
+    pub adb_binary: String,
+    /// Backoff interval before reconnecting if the ADB server restarts or disconnects.
+    pub reconnect_interval: Duration,
+}
+
+impl Default for AdbConfig {
+    fn default() -> Self {
+        let port = std::env::var("ANDROID_ADB_SERVER_PORT")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "5037".to_string());
+        Self {
+            adb_server_addr: format!("127.0.0.1:{port}"),
+            device_reverse_port: DEFAULT_DEVICE_REVERSE_PORT,
+            auto_start_server: true,
+            adb_binary: "adb".to_string(),
+            reconnect_interval: Duration::from_secs(2),
+        }
+    }
+}
+
+/// Device entry parsed from ADB `host:track-devices-l` or `host:track-devices`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdbDevice {
+    pub serial: String,
+    pub state: String,
+    pub product: Option<String>,
+    pub model: Option<String>,
+    pub device: Option<String>,
+    pub transport_id: Option<String>,
+}
+
+/// Low-level async client speaking the official ADB server socket protocol (`127.0.0.1:5037`).
+#[derive(Debug, Clone)]
+pub struct AdbClient {
+    server_addr: String,
+}
+
+impl AdbClient {
+    pub fn new(server_addr: impl Into<String>) -> Self {
+        Self {
+            server_addr: server_addr.into(),
+        }
+    }
+
+    /// Encodes a command using the 4-byte ASCII hexadecimal length prefix.
+    pub fn encode_request(cmd: &str) -> Result<Vec<u8>> {
+        if cmd.len() > 0xFFFF {
+            return Err(ConnektError::Adb(format!(
+                "ADB command too long: {} bytes",
+                cmd.len()
+            )));
+        }
+        Ok(format!("{:04x}{}", cmd.len(), cmd).into_bytes())
+    }
+
+    /// Sends a length-prefixed command and checks for the 4-byte `OKAY` / `FAIL` response.
+    pub async fn send_command(stream: &mut TcpStream, cmd: &str) -> Result<()> {
+        let wire = Self::encode_request(cmd)?;
+        stream.write_all(&wire).await?;
+        stream.flush().await?;
+        Self::read_status(stream).await
+    }
+
+    /// Reads the 4-byte ADB status (`OKAY` or `FAIL` + length-prefixed error message).
+    pub async fn read_status(stream: &mut TcpStream) -> Result<()> {
+        let mut status = [0u8; 4];
+        stream.read_exact(&mut status).await?;
+        match &status {
+            b"OKAY" => Ok(()),
+            b"FAIL" => {
+                let reason = Self::read_length_prefixed(stream)
+                    .await?
+                    .unwrap_or_else(|| "unknown ADB error".to_string());
+                Err(ConnektError::Adb(reason))
+            }
+            other => Err(ConnektError::Adb(format!(
+                "unexpected ADB status bytes: {:02x?}",
+                other
+            ))),
+        }
+    }
+
+    /// Reads a 4-hex-digit length-prefixed UTF-8 payload.
+    /// Returns `Ok(None)` on clean EOF at the start of the 4-byte length prefix.
+    pub async fn read_length_prefixed(stream: &mut TcpStream) -> Result<Option<String>> {
+        let mut len_buf = [0u8; 4];
+        let mut read_so_far = 0usize;
+        while read_so_far < 4 {
+            let n = stream.read(&mut len_buf[read_so_far..]).await?;
+            if n == 0 {
+                if read_so_far == 0 {
+                    return Ok(None);
+                }
+                return Err(ConnektError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "truncated ADB length prefix",
+                )));
+            }
+            read_so_far += n;
+        }
+
+        let len_str = std::str::from_utf8(&len_buf)
+            .map_err(|e| ConnektError::Adb(format!("invalid UTF-8 ADB length: {e}")))?;
+        let payload_len = usize::from_str_radix(len_str, 16)
+            .map_err(|e| ConnektError::Adb(format!("invalid hex ADB length '{len_str}': {e}")))?;
+
+        if payload_len == 0 {
+            return Ok(Some(String::new()));
+        }
+
+        let mut body = vec![0u8; payload_len];
+        stream.read_exact(&mut body).await?;
+        let text = String::from_utf8(body)
+            .map_err(|e| ConnektError::Adb(format!("invalid UTF-8 ADB payload: {e}")))?;
+        Ok(Some(text))
+    }
+
+    /// Parses the textual payload pushed by `host:track-devices-l` or `host:track-devices`.
+    pub fn parse_track_devices(payload: &str) -> Vec<AdbDevice> {
+        let mut devices = Vec::new();
+        for raw_line in payload.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let Some(serial) = parts.next() else {
+                continue;
+            };
+            let Some(state) = parts.next() else {
+                continue;
+            };
+            let mut product = None;
+            let mut model = None;
+            let mut device = None;
+            let mut transport_id = None;
+            for kv in parts {
+                if let Some((k, v)) = kv.split_once(':') {
+                    match k {
+                        "product" => product = Some(v.to_string()),
+                        "model" => model = Some(v.to_string()),
+                        "device" => device = Some(v.to_string()),
+                        "transport_id" => transport_id = Some(v.to_string()),
+                        _ => {}
+                    }
+                }
+            }
+            devices.push(AdbDevice {
+                serial: serial.to_string(),
+                state: state.to_string(),
+                product,
+                model,
+                device,
+                transport_id,
+            });
+        }
+        devices
+    }
+
+    /// Opens a persistent `host:track-devices-l` stream (falling back to `host:track-devices`).
+    pub async fn open_track_devices(&self) -> Result<TcpStream> {
+        let mut stream = TcpStream::connect(&self.server_addr).await?;
+        match Self::send_command(&mut stream, "host:track-devices-l").await {
+            Ok(()) => Ok(stream),
+            Err(ConnektError::Adb(err)) => {
+                debug!("host:track-devices-l rejected ({err}), falling back to host:track-devices");
+                let mut fallback = TcpStream::connect(&self.server_addr).await?;
+                Self::send_command(&mut fallback, "host:track-devices").await?;
+                Ok(fallback)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Sets up `reverse:forward:tcp:<device_port>;tcp:<local_port>` on a specific device.
+    pub async fn setup_reverse(
+        &self,
+        serial: &str,
+        device_port: u16,
+        local_port: u16,
+    ) -> Result<()> {
+        let mut stream = TcpStream::connect(&self.server_addr).await?;
+        Self::send_command(&mut stream, &format!("host:transport:{serial}")).await?;
+        Self::send_command(
+            &mut stream,
+            &format!("reverse:forward:tcp:{device_port};tcp:{local_port}"),
+        )
+        .await?;
+        // Some adbd builds send a second OKAY/length-prefixed port reply for reverse:forward;
+        // we ignore EOF/extra bytes cleanly since the primary status already returned OKAY.
+        Ok(())
+    }
+
+    /// Removes `reverse:killforward:tcp:<device_port>` on a specific device.
+    pub async fn remove_reverse(&self, serial: &str, device_port: u16) -> Result<()> {
+        let mut stream = TcpStream::connect(&self.server_addr).await?;
+        Self::send_command(&mut stream, &format!("host:transport:{serial}")).await?;
+        Self::send_command(&mut stream, &format!("reverse:killforward:tcp:{device_port}")).await?;
+        Ok(())
+    }
+}
+
+struct DeviceBridge {
+    local_port: u16,
+    cancel: CancellationToken,
+}
+
+/// Default ADB transport implementation using direct `127.0.0.1:5037` protocol + per-device reverse bridges.
+pub struct AdbTransport {
+    config: AdbConfig,
+}
+
+impl AdbTransport {
+    pub fn new(config: AdbConfig) -> Self {
+        Self { config }
+    }
+
+    async fn try_start_adb_server(&self) {
+        if !self.config.auto_start_server {
+            return;
+        }
+        info!(
+            binary = %self.config.adb_binary,
+            "ADB server not reachable; attempting `adb start-server`"
+        );
+        match Command::new(&self.config.adb_binary)
+            .arg("start-server")
+            .output()
+            .await
+        {
+            Ok(out) if out.status.success() => {
+                info!("`adb start-server` succeeded");
+            }
+            Ok(out) => {
+                warn!(
+                    status = ?out.status.code(),
+                    stderr = %String::from_utf8_lossy(&out.stderr).trim(),
+                    "`adb start-server` exited with error"
+                );
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to spawn `adb start-server`");
+            }
+        }
+    }
+
+    async fn sync_devices(
+        &self,
+        client: &AdbClient,
+        devices: Vec<AdbDevice>,
+        active: &mut HashMap<String, DeviceBridge>,
+        inbound_tx: &mpsc::Sender<InboundConnection>,
+        shutdown: &CancellationToken,
+    ) {
+        let online_serials: HashSet<String> = devices
+            .into_iter()
+            .filter(|d| d.state == "device")
+            .map(|d| d.serial)
+            .collect();
+
+        // 1. Tear down bridges for unplugged or offline devices.
+        let removed: Vec<String> = active
+            .keys()
+            .filter(|serial| !online_serials.contains(*serial))
+            .cloned()
+            .collect();
+        for serial in removed {
+            if let Some(bridge) = active.remove(&serial) {
+                info!(
+                    serial = %serial,
+                    local_port = bridge.local_port,
+                    "ADB device disconnected; tearing down reverse bridge"
+                );
+                bridge.cancel.cancel();
+            }
+        }
+
+        // 2. Provision per-device ephemeral listeners + reverse tunnels for newly online devices.
+        for serial in online_serials {
+            if active.contains_key(&serial) {
+                continue;
+            }
+            match self
+                .provision_device_bridge(client, &serial, inbound_tx.clone(), shutdown)
+                .await
+            {
+                Ok(bridge) => {
+                    info!(
+                        serial = %serial,
+                        device_port = self.config.device_reverse_port,
+                        local_port = bridge.local_port,
+                        "ADB reverse bridge ready"
+                    );
+                    active.insert(serial, bridge);
+                }
+                Err(err) => {
+                    warn!(
+                        serial = %serial,
+                        error = %err,
+                        "failed to provision ADB reverse bridge"
+                    );
+                }
+            }
+        }
+    }
+
+    async fn provision_device_bridge(
+        &self,
+        client: &AdbClient,
+        serial: &str,
+        inbound_tx: mpsc::Sender<InboundConnection>,
+        shutdown: &CancellationToken,
+    ) -> Result<DeviceBridge> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let local_port = listener.local_addr()?.port();
+
+        client
+            .setup_reverse(serial, self.config.device_reverse_port, local_port)
+            .await?;
+
+        let cancel = shutdown.child_token();
+        let task_cancel = cancel.clone();
+        let serial_owned = serial.to_string();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = task_cancel.cancelled() => {
+                        debug!(serial = %serial_owned, local_port, "ADB device accept loop stopped");
+                        break;
+                    }
+                    accept_res = listener.accept() => {
+                        match accept_res {
+                            Ok((stream, addr)) => {
+                                let meta = ConnectionMeta {
+                                    transport: TransportKind::Adb,
+                                    serial: Some(serial_owned.clone()),
+                                    remote_addr: Some(addr.to_string()),
+                                };
+                                let conn = into_tcp_frame_connection(stream, meta, task_cancel.clone());
+                                if inbound_tx.send(conn).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                warn!(serial = %serial_owned, error = %err, "ADB bridge accept failed");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(DeviceBridge { local_port, cancel })
+    }
+
+    async fn cleanup_all_bridges(
+        &self,
+        client: &AdbClient,
+        active: &mut HashMap<String, DeviceBridge>,
+        remove_remote_reverse: bool,
+    ) {
+        let bridges: Vec<(String, DeviceBridge)> = active.drain().collect();
+        for (serial, bridge) in bridges {
+            bridge.cancel.cancel();
+            if remove_remote_reverse {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    client.remove_reverse(&serial, self.config.device_reverse_port),
+                )
+                .await;
+            }
+        }
+    }
+}
+
+impl Default for AdbTransport {
+    fn default() -> Self {
+        Self::new(AdbConfig::default())
+    }
+}
+
+#[async_trait]
+impl Transport for AdbTransport {
+    fn name(&self) -> &str {
+        "adb"
+    }
+
+    async fn run(
+        self: Box<Self>,
+        inbound_tx: mpsc::Sender<InboundConnection>,
+        shutdown: CancellationToken,
+    ) -> Result<()> {
+        let client = AdbClient::new(self.config.adb_server_addr.clone());
+        let mut active: HashMap<String, DeviceBridge> = HashMap::new();
+        let mut tried_auto_start = false;
+
+        loop {
+            if shutdown.is_cancelled() {
+                break;
+            }
+
+            let mut track_stream = match client.open_track_devices().await {
+                Ok(s) => {
+                    tried_auto_start = false;
+                    info!(addr = %self.config.adb_server_addr, "connected to ADB server");
+                    s
+                }
+                Err(ConnektError::Io(ref io_err))
+                    if io_err.kind() == std::io::ErrorKind::ConnectionRefused
+                        && !tried_auto_start =>
+                {
+                    tried_auto_start = true;
+                    self.try_start_adb_server().await;
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        _ = tokio::time::sleep(Duration::from_millis(500)) => continue,
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        addr = %self.config.adb_server_addr,
+                        error = %err,
+                        "failed to connect to ADB server; retrying"
+                    );
+                    self.cleanup_all_bridges(&client, &mut active, false).await;
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        _ = tokio::time::sleep(self.config.reconnect_interval) => continue,
+                    }
+                }
+            };
+
+            loop {
+                tokio::select! {
+                    _ = shutdown.cancelled() => {
+                        self.cleanup_all_bridges(&client, &mut active, true).await;
+                        return Ok(());
+                    }
+                    read_res = AdbClient::read_length_prefixed(&mut track_stream) => {
+                        match read_res {
+                            Ok(Some(payload)) => {
+                                let devices = AdbClient::parse_track_devices(&payload);
+                                self.sync_devices(&client, devices, &mut active, &inbound_tx, &shutdown).await;
+                            }
+                            Ok(None) => {
+                                warn!("ADB server closed track-devices stream; reconnecting");
+                                self.cleanup_all_bridges(&client, &mut active, false).await;
+                                break;
+                            }
+                            Err(err) => {
+                                warn!(error = %err, "ADB track-devices read error; reconnecting");
+                                self.cleanup_all_bridges(&client, &mut active, false).await;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = tokio::time::sleep(self.config.reconnect_interval) => {}
+            }
+        }
+
+        self.cleanup_all_bridges(&client, &mut active, true).await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{Frame, FrameType};
+    use tokio::sync::Mutex;
+    use std::sync::Arc;
+
+    #[test]
+    fn encodes_adb_commands_with_hex_length() {
+        assert_eq!(
+            AdbClient::encode_request("host:track-devices-l").unwrap(),
+            b"0014host:track-devices-l"
+        );
+        assert_eq!(
+            AdbClient::encode_request("host:transport:AAA").unwrap(),
+            b"0012host:transport:AAA"
+        );
+    }
+
+    #[test]
+    fn parses_track_devices_long_and_short_formats() {
+        let long_payload = "\
+emulator-5554          device product:sdk_gphone64 model:Pixel_8 device:emu64a transport_id:1\n\
+R5CT1234567            unauthorized transport_id:2\n";
+        let parsed = AdbClient::parse_track_devices(long_payload);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].serial, "emulator-5554");
+        assert_eq!(parsed[0].state, "device");
+        assert_eq!(parsed[0].model.as_deref(), Some("Pixel_8"));
+        assert_eq!(parsed[0].transport_id.as_deref(), Some("1"));
+        assert_eq!(parsed[1].serial, "R5CT1234567");
+        assert_eq!(parsed[1].state, "unauthorized");
+
+        let short_payload = "AAA\tdevice\nBBB\toffline\n";
+        let short = AdbClient::parse_track_devices(short_payload);
+        assert_eq!(short.len(), 2);
+        assert_eq!(short[0].serial, "AAA");
+        assert_eq!(short[0].state, "device");
+        assert_eq!(short[1].serial, "BBB");
+        assert_eq!(short[1].state, "offline");
+    }
+
+    /// Verifies end-to-end `AdbTransport` behavior against an in-process mock ADB server:
+    /// device discovery -> reverse port allocation -> multiple apps connecting -> device unplug cleanup.
+    #[tokio::test]
+    async fn mock_adb_server_provisions_reverse_and_accepts_multi_app() {
+        let mock_adb_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_adb_addr = mock_adb_listener.local_addr().unwrap();
+
+        let (reverse_port_tx, reverse_port_rx) = tokio::sync::oneshot::channel::<(String, u16)>();
+        let reverse_port_tx = Arc::new(Mutex::new(Some(reverse_port_tx)));
+        let (unplug_tx, unplug_rx) = tokio::sync::oneshot::channel::<()>();
+        let unplug_rx = Arc::new(Mutex::new(Some(unplug_rx)));
+
+        // Spawn mock ADB server on loopback.
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = mock_adb_listener.accept().await else {
+                    break;
+                };
+                let reverse_port_tx = reverse_port_tx.clone();
+                let unplug_rx = unplug_rx.clone();
+                tokio::spawn(async move {
+                    let Some(cmd) = AdbClient::read_length_prefixed(&mut sock).await.unwrap() else {
+                        return;
+                    };
+                    if cmd == "host:track-devices-l" {
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let list = "SER-001 device model:TestPhone transport_id:1\n";
+                        let msg = format!("{:04x}{}", list.len(), list);
+                        sock.write_all(msg.as_bytes()).await.unwrap();
+                        sock.flush().await.unwrap();
+
+                        // Wait until test triggers unplug, then push empty list.
+                        if let Some(rx) = unplug_rx.lock().await.take() {
+                            let _ = rx.await;
+                            let _ = sock.write_all(b"0000").await;
+                            let _ = sock.flush().await;
+                        }
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    } else if let Some(serial) = cmd.strip_prefix("host:transport:") {
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let Some(next_cmd) =
+                            AdbClient::read_length_prefixed(&mut sock).await.unwrap()
+                        else {
+                            return;
+                        };
+                        sock.write_all(b"OKAY").await.unwrap();
+                        if let Some(rest) = next_cmd.strip_prefix("reverse:forward:tcp:19527;tcp:")
+                        {
+                            let pc_port: u16 = rest.parse().unwrap();
+                            if let Some(tx) = reverse_port_tx.lock().await.take() {
+                                let _ = tx.send((serial.to_string(), pc_port));
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let transport = Box::new(AdbTransport::new(AdbConfig {
+            adb_server_addr: mock_adb_addr.to_string(),
+            device_reverse_port: 19527,
+            auto_start_server: false,
+            adb_binary: "adb".into(),
+            reconnect_interval: Duration::from_millis(100),
+        }));
+
+        let (inbound_tx, mut inbound_rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+        let transport_shutdown = shutdown.clone();
+        let transport_handle = tokio::spawn(async move {
+            let _ = transport.run(inbound_tx, transport_shutdown).await;
+        });
+
+        // 1. Wait for mock ADB server to receive `reverse:forward:tcp:19527;tcp:<pc_port>`.
+        let (serial, pc_port) = tokio::time::timeout(Duration::from_secs(2), reverse_port_rx)
+            .await
+            .expect("timed out waiting for reverse command")
+            .unwrap();
+        assert_eq!(serial, "SER-001");
+
+        // 2. Simulate TWO different Android apps connecting concurrently through the reverse bridge.
+        let mut app1 = TcpStream::connect(("127.0.0.1", pc_port)).await.unwrap();
+        let mut app2 = TcpStream::connect(("127.0.0.1", pc_port)).await.unwrap();
+
+        let mut conn1 = tokio::time::timeout(Duration::from_secs(2), inbound_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut conn2 = tokio::time::timeout(Duration::from_secs(2), inbound_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(conn1.meta.transport, TransportKind::Adb);
+        assert_eq!(conn1.meta.serial.as_deref(), Some("SER-001"));
+        assert_eq!(conn2.meta.serial.as_deref(), Some("SER-001"));
+
+        // Verify frames flow cleanly on both connections.
+        crate::protocol::write_frame(&mut app1, &Frame::new(FrameType::Ping))
+            .await
+            .unwrap();
+        crate::protocol::write_frame(&mut app2, &Frame::new(FrameType::Pong))
+            .await
+            .unwrap();
+        assert_eq!(
+            conn1.reader.read_frame().await.unwrap().unwrap().frame_type,
+            FrameType::Ping
+        );
+        assert_eq!(
+            conn2.reader.read_frame().await.unwrap().unwrap().frame_type,
+            FrameType::Pong
+        );
+
+        // 3. Simulate USB unplug -> both connections' disconnect tokens should cancel promptly.
+        unplug_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), conn1.disconnect.cancelled())
+            .await
+            .expect("conn1 disconnect token should cancel on unplug");
+        assert!(conn2.disconnect.is_cancelled());
+
+        shutdown.cancel();
+        let _ = transport_handle.await;
+    }
+
+    /// Verifies fallback from `host:track-devices-l` (FAIL) to `host:track-devices` and
+    /// distinct reverse bridges provisioned concurrently for two independent devices.
+    #[tokio::test]
+    async fn track_devices_fallback_and_multi_device_isolation() {
+        let mock_adb_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_adb_addr = mock_adb_listener.local_addr().unwrap();
+
+        let (ports_tx, mut ports_rx) = mpsc::channel::<(String, u16)>(8);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = mock_adb_listener.accept().await else {
+                    break;
+                };
+                let ports_tx = ports_tx.clone();
+                tokio::spawn(async move {
+                    let Some(cmd) = AdbClient::read_length_prefixed(&mut sock).await.unwrap() else {
+                        return;
+                    };
+                    if cmd == "host:track-devices-l" {
+                        // Simulate legacy ADB server rejecting `-l`.
+                        let reason = "unknown host service";
+                        let fail = format!("FAIL{:04x}{}", reason.len(), reason);
+                        let _ = sock.write_all(fail.as_bytes()).await;
+                    } else if cmd == "host:track-devices" {
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let list = "DEV-A\tdevice\nDEV-B\tdevice\n";
+                        let msg = format!("{:04x}{}", list.len(), list);
+                        sock.write_all(msg.as_bytes()).await.unwrap();
+                        sock.flush().await.unwrap();
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    } else if let Some(serial) = cmd.strip_prefix("host:transport:") {
+                        sock.write_all(b"OKAY").await.unwrap();
+                        let Some(next_cmd) =
+                            AdbClient::read_length_prefixed(&mut sock).await.unwrap()
+                        else {
+                            return;
+                        };
+                        sock.write_all(b"OKAY").await.unwrap();
+                        if let Some(rest) = next_cmd.strip_prefix("reverse:forward:tcp:19527;tcp:")
+                        {
+                            let pc_port: u16 = rest.parse().unwrap();
+                            let _ = ports_tx.send((serial.to_string(), pc_port)).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let transport = Box::new(AdbTransport::new(AdbConfig {
+            adb_server_addr: mock_adb_addr.to_string(),
+            device_reverse_port: 19527,
+            auto_start_server: false,
+            adb_binary: "adb".into(),
+            reconnect_interval: Duration::from_millis(100),
+        }));
+
+        let (inbound_tx, mut inbound_rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+        let handle = tokio::spawn({
+            let shutdown = shutdown.clone();
+            async move {
+                let _ = transport.run(inbound_tx, shutdown).await;
+            }
+        });
+
+        let mut device_ports = HashMap::new();
+        for _ in 0..2 {
+            let (serial, port) = tokio::time::timeout(Duration::from_secs(2), ports_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            device_ports.insert(serial, port);
+        }
+
+        assert_eq!(device_ports.len(), 2);
+        let port_a = device_ports["DEV-A"];
+        let port_b = device_ports["DEV-B"];
+        assert_ne!(port_a, port_b, "each device must get a distinct PC loopback port");
+
+        // Connect one app to DEV-A and one app to DEV-B and confirm exact serial attribution.
+        let _s_a = TcpStream::connect(("127.0.0.1", port_a)).await.unwrap();
+        let conn_a = tokio::time::timeout(Duration::from_secs(2), inbound_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(conn_a.meta.serial.as_deref(), Some("DEV-A"));
+
+        let _s_b = TcpStream::connect(("127.0.0.1", port_b)).await.unwrap();
+        let conn_b = tokio::time::timeout(Duration::from_secs(2), inbound_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(conn_b.meta.serial.as_deref(), Some("DEV-B"));
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+}

@@ -1,4 +1,4 @@
-"""Integration tests verifying the zero-dependency Python SDK against the real adbcom-daemon binary."""
+"""Integration tests verifying the zero-dependency Python SDK against the real connekt-daemon binary."""
 
 import json
 import pathlib
@@ -6,11 +6,11 @@ import struct
 import threading
 import unittest
 
-from adbcom import AdbcomError, Payload, Target, spawn_daemon
-from adbcom._ws import OPCODE_BINARY, SimpleWebSocket
+from connekt import ConnektError, Payload, Target, spawn_daemon
+from connekt._ws import OPCODE_BINARY, SimpleWebSocket
 
 DAEMON_BIN = str(
-    pathlib.Path(__file__).resolve().parents[3] / "pc" / "target" / "debug" / "adbcom-daemon"
+    pathlib.Path(__file__).resolve().parents[3] / "pc" / "target" / "debug" / "connekt-daemon"
 )
 
 
@@ -23,7 +23,7 @@ def encode_frame(
     stream_id: int = 0,
 ) -> bytes:
     hdr = json.dumps(header_obj).encode("utf-8") if header_obj is not None else b""
-    fixed = struct.pack(">2sBBBIIHI", b"AC", 1, frame_type, flags, req_id, stream_id, len(hdr), len(payload))
+    fixed = struct.pack(">2sBBBIIHI", b"CK", 1, frame_type, flags, req_id, stream_id, len(hdr), len(payload))
     return fixed + hdr + payload
 
 
@@ -160,8 +160,8 @@ class PythonClientIntegrationTest(unittest.TestCase):
             self.assertEqual(dev_resp_holder, [b"py-mock:/v1/health"])
             req_sub.cancel()
 
-            # 4. Offline peer raises structured AdbcomError.
-            with self.assertRaises(AdbcomError) as ctx:
+            # 4. Offline peer raises structured ConnektError.
+            with self.assertRaises(ConnektError) as ctx:
                 client.channel("log").send("missing/app", "hi")
             self.assertEqual(ctx.exception.code, "PEER_OFFLINE")
 

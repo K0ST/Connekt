@@ -1,10 +1,10 @@
 /**
- * Zero-dependency TypeScript client SDK for `adbcom-daemon`.
+ * Zero-dependency TypeScript client SDK for `connekt-daemon`.
  *
  * Orthogonal API surface mirroring the Android SDK:
- * - Root `AdbcomClient`: `connect`, `close`, `health`, `peers`, `refreshPeers`, `onPeersChanged`,
+ * - Root `ConnektClient`: `connect`, `close`, `health`, `peers`, `refreshPeers`, `onPeersChanged`,
  *   `subscribeFilter`, `channel(name)`, and `onAnyMessage`
- * - Channel `AdbcomChannel`: `send`, `request`, `onMessage`, `onRequest`
+ * - Channel `ConnektChannel`: `send`, `request`, `onMessage`, `onRequest`
  * - Unified `Payload` (`.bytes`, `.text`, `.json()`), `Target.ALL`, and `Subscription.cancel()`
  */
 
@@ -163,18 +163,18 @@ export interface Subscription {
   cancel(): void;
 }
 
-export class AdbcomError extends Error {
+export class ConnektError extends Error {
   readonly code: string;
 
   constructor(code: string, message: string) {
     super(`[${code}] ${message}`);
-    this.name = "AdbcomError";
+    this.name = "ConnektError";
     this.code = code;
   }
 }
 
-export interface AdbcomClientOptions {
-  /** Base HTTP URL of `adbcom-daemon`, e.g. `"http://127.0.0.1:9527"`. */
+export interface ConnektClientOptions {
+  /** Base HTTP URL of `connekt-daemon`, e.g. `"http://127.0.0.1:9527"`. */
   baseUrl?: string;
   /** Default request timeout in milliseconds. */
   defaultTimeoutMs?: number;
@@ -199,11 +199,11 @@ function toRawBytes(input: PayloadInput): Uint8Array {
 export class OutboundStream {
   readonly streamId: number;
   readonly channel: string;
-  private readonly client: AdbcomClient;
+  private readonly client: ConnektClient;
   private closed = false;
-  private remoteError: AdbcomError | null = null;
+  private remoteError: ConnektError | null = null;
 
-  constructor(client: AdbcomClient, streamId: number, channel: string) {
+  constructor(client: ConnektClient, streamId: number, channel: string) {
     this.client = client;
     this.streamId = streamId;
     this.channel = channel;
@@ -216,18 +216,18 @@ export class OutboundStream {
   /** @internal */
   _onRemoteClose(code: string, message: string): void {
     this.closed = true;
-    this.remoteError = new AdbcomError(code, message);
+    this.remoteError = new ConnektError(code, message);
   }
 
   /** Reliably writes bytes/text/Payload, auto-slicing into 64 KiB binary WS chunks. */
   async write(data: PayloadInput): Promise<void> {
     if (this.closed) {
-      throw this.remoteError ?? new AdbcomError("STREAM_CANCELLED", "Stream is already closed");
+      throw this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream is already closed");
     }
     const bytes = toRawBytes(data);
     for (let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE) {
       if (this.closed) {
-        throw this.remoteError ?? new AdbcomError("STREAM_CANCELLED", "Stream closed mid-write");
+        throw this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream closed mid-write");
       }
       const slice = bytes.subarray(offset, Math.min(offset + DEFAULT_STREAM_CHUNK_SIZE, bytes.byteLength));
       this.client._sendStreamChunk(this.streamId, slice);
@@ -264,7 +264,7 @@ export class OutboundStream {
 type StreamQueueItem =
   | { kind: "chunk"; payload: Payload }
   | { kind: "eof" }
-  | { kind: "error"; err: AdbcomError };
+  | { kind: "error"; err: ConnektError };
 
 /** Receiver handle for an incoming unidirectional stream (`for await (const chunk of stream)`). */
 export class InboundStream implements AsyncIterable<Payload> {
@@ -272,13 +272,13 @@ export class InboundStream implements AsyncIterable<Payload> {
   readonly src: string;
   readonly channel: string;
   readonly meta: StreamMeta;
-  private readonly client: AdbcomClient;
+  private readonly client: ConnektClient;
   private readonly queue: StreamQueueItem[] = [];
   private waiter: ((item: StreamQueueItem) => void) | null = null;
   private finished = false;
 
   constructor(
-    client: AdbcomClient,
+    client: ConnektClient,
     streamId: number,
     src: string,
     channel: string,
@@ -310,7 +310,7 @@ export class InboundStream implements AsyncIterable<Payload> {
     } else {
       this.enqueue({
         kind: "error",
-        err: new AdbcomError(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error"),
+        err: new ConnektError(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error"),
       });
     }
   }
@@ -375,11 +375,11 @@ export class InboundStream implements AsyncIterable<Payload> {
  * Channel-scoped handle exposing the PC-side communication verbs:
  * `send`, `request`, `openStream`, `onMessage`, `onRequest`, and `onStream`.
  */
-export class AdbcomChannel {
+export class ConnektChannel {
   readonly name: string;
-  private readonly client: AdbcomClient;
+  private readonly client: ConnektClient;
 
-  constructor(client: AdbcomClient, name: string) {
+  constructor(client: ConnektClient, name: string) {
     this.client = client;
     this.name = name;
   }
@@ -416,9 +416,9 @@ export class AdbcomChannel {
 }
 
 /**
- * High-level client for `adbcom-daemon` combining HTTP REST and real-time WebSocket Control API.
+ * High-level client for `connekt-daemon` combining HTTP REST and real-time WebSocket Control API.
  */
-export class AdbcomClient {
+export class ConnektClient {
   private readonly baseUrl: string;
   private readonly defaultTimeoutMs: number;
   private ws: WebSocket | null = null;
@@ -442,7 +442,7 @@ export class AdbcomClient {
     }
   >();
 
-  constructor(options: AdbcomClientOptions = {}) {
+  constructor(options: ConnektClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "http://127.0.0.1:9527").replace(/\/+$/, "");
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 5_000;
   }
@@ -453,8 +453,8 @@ export class AdbcomClient {
   }
 
   /** Returns a modular, channel-scoped handle for `name`. */
-  channel(name: string): AdbcomChannel {
-    return new AdbcomChannel(this, name);
+  channel(name: string): ConnektChannel {
+    return new ConnektChannel(this, name);
   }
 
   /** Connects the real-time `/api/v1/control` WebSocket and resolves once initial peer list arrives. */
@@ -479,7 +479,7 @@ export class AdbcomClient {
       ws.addEventListener("error", () => {
         if (!settled) {
           settled = true;
-          reject(new AdbcomError("INTERNAL_ERROR", `Failed to connect to ${wsUrl}`));
+          reject(new ConnektError("INTERNAL_ERROR", `Failed to connect to ${wsUrl}`));
         }
       });
 
@@ -487,7 +487,7 @@ export class AdbcomClient {
         if (this.ws === ws) this.ws = null;
         for (const [id, pending] of this.pendingCalls) {
           clearTimeout(pending.timer);
-          pending.reject(new AdbcomError("INTERNAL_ERROR", "Control WebSocket closed"));
+          pending.reject(new ConnektError("INTERNAL_ERROR", "Control WebSocket closed"));
           this.pendingCalls.delete(id);
         }
         for (const [sid, stream] of this.outboundStreams) {
@@ -540,7 +540,7 @@ export class AdbcomClient {
   async health(): Promise<HealthInfo> {
     const resp = await fetch(`${this.baseUrl}/api/v1/health`);
     if (!resp.ok) {
-      throw new AdbcomError("INTERNAL_ERROR", `Health check failed with HTTP ${resp.status}`);
+      throw new ConnektError("INTERNAL_ERROR", `Health check failed with HTTP ${resp.status}`);
     }
     return (await resp.json()) as HealthInfo;
   }
@@ -549,7 +549,7 @@ export class AdbcomClient {
   async refreshPeers(): Promise<PeerInfo[]> {
     const resp = await fetch(`${this.baseUrl}/api/v1/peers`);
     if (!resp.ok) {
-      throw new AdbcomError("INTERNAL_ERROR", `refreshPeers failed with HTTP ${resp.status}`);
+      throw new ConnektError("INTERNAL_ERROR", `refreshPeers failed with HTTP ${resp.status}`);
     }
     const data = (await resp.json()) as { peers: PeerInfo[] };
     this.peersCache = data.peers;
@@ -571,7 +571,7 @@ export class AdbcomClient {
   /** Applies an optional server-side subscription filter on the active Control WebSocket. */
   subscribeFilter(channels: string[] = [], peers: string[] = []): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new AdbcomError("INTERNAL_ERROR", "Control WebSocket is not connected");
+      throw new ConnektError("INTERNAL_ERROR", "Control WebSocket is not connected");
     }
     this.ws.send(JSON.stringify({ action: "subscribe", channels, peers }));
   }
@@ -591,7 +591,7 @@ export class AdbcomClient {
       err_msg?: string;
     };
     if (!data.ok) {
-      throw new AdbcomError(data.err_code ?? "INTERNAL_ERROR", data.err_msg ?? "send failed");
+      throw new ConnektError(data.err_code ?? "INTERNAL_ERROR", data.err_msg ?? "send failed");
     }
     return data.delivered_count ?? 0;
   }
@@ -609,7 +609,7 @@ export class AdbcomClient {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           this.pendingCalls.delete(callId);
-          reject(new AdbcomError("TIMEOUT", `Request timed out after ${timeoutMs}ms`));
+          reject(new ConnektError("TIMEOUT", `Request timed out after ${timeoutMs}ms`));
         }, timeoutMs + 500);
 
         this.pendingCalls.set(callId, { resolve, reject, timer });
@@ -639,7 +639,7 @@ export class AdbcomClient {
       err_msg?: string;
     };
     if (!data.ok) {
-      throw new AdbcomError(data.err_code ?? "INTERNAL_ERROR", data.err_msg ?? "request failed");
+      throw new ConnektError(data.err_code ?? "INTERNAL_ERROR", data.err_msg ?? "request failed");
     }
     return decodeInbound(data.payload ?? "", data.payload_encoding ?? "utf8");
   }
@@ -670,7 +670,7 @@ export class AdbcomClient {
   /** @internal */
   _openStream(dst: TargetInput, ch: string, meta: StreamMeta): OutboundStream {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new AdbcomError("PEER_OFFLINE", "Control WebSocket is not connected");
+      throw new ConnektError("PEER_OFFLINE", "Control WebSocket is not connected");
     }
     const streamId = this.streamSeq++;
     const stream = new OutboundStream(this, streamId, ch);
@@ -687,7 +687,7 @@ export class AdbcomClient {
   /** @internal */
   _sendStreamChunk(streamId: number, payload: Uint8Array): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      throw new AdbcomError("PEER_OFFLINE", "Control WebSocket is not connected");
+      throw new ConnektError("PEER_OFFLINE", "Control WebSocket is not connected");
     }
     const frame = new Uint8Array(4 + payload.byteLength);
     new DataView(frame.buffer).setUint32(0, streamId, false);
@@ -819,7 +819,7 @@ export class AdbcomClient {
           pending.resolve(decodeInbound(String(msg.payload ?? ""), encoding));
         } else {
           pending.reject(
-            new AdbcomError(
+            new ConnektError(
               String(msg.err_code ?? "INTERNAL_ERROR"),
               String(msg.err_msg ?? "request failed"),
             ),
@@ -893,7 +893,7 @@ export class AdbcomClient {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const code = err instanceof AdbcomError ? err.code : "HANDLER_ERROR";
+      const code = err instanceof ConnektError ? err.code : "HANDLER_ERROR";
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(
           JSON.stringify({

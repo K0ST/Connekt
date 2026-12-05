@@ -1,9 +1,9 @@
-# `adbcom` Python Client SDK
+# `connekt` Python Client SDK
 
-Zero-dependency Python 3.9+ client for `adbcom-daemon` (pure Python standard library) with the same orthogonal API model as the Android and TypeScript SDKs:
+Zero-dependency Python 3.9+ client for `connekt-daemon` (pure Python standard library) with the same orthogonal API model as the Android and TypeScript SDKs:
 
-- **Root `AdbcomClient`**: `connect`, `close`, `health`, `peers`, `refresh_peers`, `on_peers_changed`, `subscribe_filter`, `channel(name)`, `on_any_message`
-- **Channel `AdbcomChannel`**:
+- **Root `ConnektClient`**: `connect`, `close`, `health`, `peers`, `refresh_peers`, `on_peers_changed`, `subscribe_filter`, `channel(name)`, `on_any_message`
+- **Channel `ConnektChannel`**:
   - `send(to, data)` — single `peer_id`, multicast sequence `Sequence[str]`, or `Target.ALL` (`"*"`)
   - `request(to, data="", timeout_ms=None)` — strict 1-to-1 RPC returning `Payload`
   - `open_stream(to, meta=None)` — 0-RTT binary WebSocket stream (`with ... as s:`, `write`, `try_write`, `close`, `abort`) supporting single peer, subset list, or `Target.ALL`
@@ -13,9 +13,9 @@ Zero-dependency Python 3.9+ client for `adbcom-daemon` (pure Python standard lib
 ## Quick Start (Managed Sidecar)
 
 ```python
-from adbcom import Target, spawn_daemon
+from connekt import Target, spawn_daemon
 
-with spawn_daemon(binary_path="./adbcom-daemon") as daemon:
+with spawn_daemon(binary_path="./connekt-daemon") as daemon:
     client = daemon.client
 
     # 1. Incoming DATA & stream handler with early meta reject
@@ -50,8 +50,8 @@ with spawn_daemon(binary_path="./adbcom-daemon") as daemon:
 ## Quick Start (Connect to Running Daemon)
 
 ```python
-from adbcom import AdbcomClient
+from connekt import ConnektClient
 
-with AdbcomClient("http://127.0.0.1:9527") as client:
+with ConnektClient("http://127.0.0.1:9527") as client:
     print(client.refresh_peers())
 ```

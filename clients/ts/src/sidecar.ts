@@ -1,18 +1,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
-  AdbcomClient,
-  AdbcomError,
+  ConnektClient,
+  ConnektError,
   InboundStream,
   OutboundStream,
   Payload,
   Target,
 } from "./index.ts";
 
-export { AdbcomClient, AdbcomError, InboundStream, OutboundStream, Payload, Target };
+export { ConnektClient, ConnektError, InboundStream, OutboundStream, Payload, Target };
 
 export interface SpawnDaemonOptions {
-  /** Path to the `adbcom-daemon` binary (defaults to `"adbcom-daemon"` on PATH). */
+  /** Path to the `connekt-daemon` binary (defaults to `"connekt-daemon"` on PATH). */
   binaryPath?: string;
   /** Listen address. Defaults to `"127.0.0.1:0"` for zero port conflicts. */
   listen?: string;
@@ -40,13 +40,13 @@ export interface DaemonReadyInfo {
   lan_ws_enabled: boolean;
 }
 
-/** Managed Sidecar handle wrapping an `adbcom-daemon` child process and connected client. */
+/** Managed Sidecar handle wrapping an `connekt-daemon` child process and connected client. */
 export class ManagedDaemon {
   readonly ready: DaemonReadyInfo;
-  readonly client: AdbcomClient;
+  readonly client: ConnektClient;
   readonly child: ChildProcess;
 
-  constructor(ready: DaemonReadyInfo, client: AdbcomClient, child: ChildProcess) {
+  constructor(ready: DaemonReadyInfo, client: ConnektClient, child: ChildProcess) {
     this.ready = ready;
     this.client = client;
     this.child = child;
@@ -72,11 +72,11 @@ export class ManagedDaemon {
 }
 
 /**
- * Spawns `adbcom-daemon` with `--ready-json`, waits for its bound port, connects an
- * [`AdbcomClient`], and returns a [`ManagedDaemon`] handle.
+ * Spawns `connekt-daemon` with `--ready-json`, waits for its bound port, connects an
+ * [`ConnektClient`], and returns a [`ManagedDaemon`] handle.
  */
 export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<ManagedDaemon> {
-  const binary = options.binaryPath ?? "adbcom-daemon";
+  const binary = options.binaryPath ?? "connekt-daemon";
   const args: string[] = ["--listen", options.listen ?? "127.0.0.1:0", "--ready-json"];
   if (options.noAdb) args.push("--no-adb");
   if (options.noLanWs) args.push("--no-lan-ws");
@@ -100,16 +100,16 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
     const timer = setTimeout(() => {
       rl.close();
       child.kill("SIGKILL");
-      reject(new AdbcomError("TIMEOUT", `adbcom-daemon did not become ready within ${timeoutMs}ms`));
+      reject(new ConnektError("TIMEOUT", `connekt-daemon did not become ready within ${timeoutMs}ms`));
     }, timeoutMs);
 
     child.once("exit", (code) => {
       clearTimeout(timer);
       rl.close();
       reject(
-        new AdbcomError(
+        new ConnektError(
           "INTERNAL_ERROR",
-          `adbcom-daemon exited early (code=${code}): ${stderrBuf.trim()}`,
+          `connekt-daemon exited early (code=${code}): ${stderrBuf.trim()}`,
         ),
       );
     });
@@ -130,7 +130,7 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
     });
   });
 
-  const client = new AdbcomClient({ baseUrl: ready.http_url });
+  const client = new ConnektClient({ baseUrl: ready.http_url });
   await client.connect();
   return new ManagedDaemon(ready, client, child);
 }

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 572" width="1200" height="572" role="img" aria-label="AdbCom System Architecture Overview">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 572" width="1200" height="572" role="img" aria-label="Connekt System Architecture Overview">
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; }
@@ -32,7 +32,7 @@
   <rect x="16" y="72" width="1168" height="482" rx="12" fill="url(#dots-dark)" opacity="0.75" />
 
   <!-- Top Header -->
-  <text x="28" y="32" class="mono overline" fill="#FF7A45">HOW ADBCOM WORKS</text>
+  <text x="28" y="32" class="mono overline" fill="#FF7A45">HOW CONNEKT WORKS</text>
   <text x="28" y="55" class="sans title" fill="#F4F4F6">One Rust Hub bridging Android apps &amp; PC tools over USB + LAN</text>
 
   <!-- Top-right Legend -->
@@ -44,8 +44,8 @@
   <text x="1082" y="50" class="sans sub" fill="#A1A1AC">Control API</text>
 
   <!-- Column Headers -->
-  <text x="32" y="96" class="mono col-hdr" fill="#71717C">ANDROID PEERS  ·  adbcom-sdk</text>
-  <text x="386" y="96" class="mono col-hdr" fill="#71717C">PC HUB  ·  adbcom-core + adbcom-daemon (RUST)</text>
+  <text x="32" y="96" class="mono col-hdr" fill="#71717C">ANDROID PEERS  ·  connekt-sdk</text>
+  <text x="386" y="96" class="mono col-hdr" fill="#71717C">PC HUB  ·  connekt-core + connekt-daemon (RUST)</text>
   <text x="892" y="96" class="mono col-hdr" fill="#71717C">PC ECOSYSTEM  ·  ZERO-DEP</text>
 
   <!-- ===================================================================== -->
@@ -94,7 +94,7 @@
   <text x="74" y="478" class="sans card-title" style="font-size:12.5px" fill="#F4F4F6">App D  (Inspector)</text>
   <text x="74" y="494" class="mono mono-sm" fill="#A1A1AC">UDP discovery or ws://&lt;pc&gt;:9527</text>
 
-  <text x="48" y="521" class="sans sub" style="font-size:10.5px" fill="#71717C">Release builds swap in adbcom-sdk-no-op</text>
+  <text x="48" y="521" class="sans sub" style="font-size:10.5px" fill="#71717C">Release builds swap in connekt-sdk-no-op</text>
 
   <!-- ===================================================================== -->
   <!-- COLUMN 2: PC HUB (RUST)                                               -->
@@ -105,8 +105,8 @@
   <!-- Hub Inner Top Header -->
   <rect x="402" y="124" width="408" height="40" rx="9" fill="#1D1D22" stroke="#2A2A32" stroke-width="1" />
   <circle cx="420" cy="144" r="5" fill="#FF5A1F" />
-  <text x="434" y="148" class="sans card-title" fill="#F4F4F6">AdbCom Hub</text>
-  <text x="526" y="148" class="mono mono-sm" fill="#A1A1AC">adbcom-daemon</text>
+  <text x="434" y="148" class="sans card-title" fill="#F4F4F6">Connekt Hub</text>
+  <text x="526" y="148" class="mono mono-sm" fill="#A1A1AC">connekt-daemon</text>
   <rect x="676" y="134" width="122" height="20" rx="5" fill="#26262E" />
   <text x="737" y="147.5" text-anchor="middle" class="mono tag" fill="#A1A1AC">SINGLE BINARY</text>
 
@@ -173,7 +173,7 @@
   <text x="918" y="268" class="sans card-title" style="font-size:13px" fill="#F4F4F6">TypeScript / Electron</text>
   <rect x="1084" y="255" width="60" height="18" rx="4" fill="#26262E" />
   <text x="1114" y="267.5" text-anchor="middle" class="mono tag" fill="#A1A1AC">0 DEPS</text>
-  <text x="918" y="288" class="mono mono-sm" fill="#60A5FA">@adbcom/client</text>
+  <text x="918" y="288" class="mono mono-sm" fill="#60A5FA">@connekt/client</text>
   <text x="918" y="308" class="sans sub" style="font-size:11px" fill="#A1A1AC">Node 22+, Browser &amp; Sidecar</text>
 
   <!-- Client 3: Python -->
@@ -181,7 +181,7 @@
   <text x="918" y="356" class="sans card-title" style="font-size:13px" fill="#F4F4F6">Python 3.9+</text>
   <rect x="1084" y="343" width="60" height="18" rx="4" fill="#26262E" />
   <text x="1114" y="355.5" text-anchor="middle" class="mono tag" fill="#A1A1AC">STDLIB</text>
-  <text x="918" y="376" class="mono mono-sm" fill="#60A5FA">import adbcom</text>
+  <text x="918" y="376" class="mono mono-sm" fill="#60A5FA">import connekt</text>
   <text x="918" y="396" class="sans sub" style="font-size:11px" fill="#A1A1AC">Pure stdlib SDK &amp; Sidecar</text>
 
   <!-- Client 4: Rust / Tauri (In-Process) -->
@@ -189,7 +189,7 @@
   <text x="908" y="464" class="sans card-title" fill="#F4F4F6">Rust / Tauri</text>
   <rect x="1080" y="449" width="74" height="20" rx="5" fill="rgba(255, 90, 31, 0.14)" />
   <text x="1117" y="462.5" text-anchor="middle" class="mono tag" fill="#FF7A45">IN-PROC</text>
-  <text x="908" y="487" class="mono mono-sm" fill="#FF7A45">use adbcom_core::AdbcomHub;</text>
+  <text x="908" y="487" class="mono mono-sm" fill="#FF7A45">use connekt_core::ConnektHub;</text>
   <text x="908" y="510" class="sans sub" fill="#A1A1AC">Embed Hub directly with Tokio async</text>
 
   <!-- ===================================================================== -->

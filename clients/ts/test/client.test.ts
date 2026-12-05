@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 import { Payload, Target, spawnDaemon } from "../src/sidecar.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DAEMON_BIN = path.resolve(__dirname, "../../../pc/target/debug/adbcom-daemon");
+const DAEMON_BIN = path.resolve(__dirname, "../../../pc/target/debug/connekt-daemon");
 
-/** Encodes a v1 adbcom binary frame matching `docs/protocol.md`. */
+/** Encodes a v1 connekt binary frame matching `docs/protocol.md`. */
 function encodeFrame(
   frameType: number,
   headerObj: Record<string, unknown> | null,
@@ -19,8 +19,8 @@ function encodeFrame(
   const hdrBytes = headerObj ? new TextEncoder().encode(JSON.stringify(headerObj)) : new Uint8Array(0);
   const out = new Uint8Array(19 + hdrBytes.length + payload.length);
   const view = new DataView(out.buffer);
-  out[0] = 0x41; // 'A'
-  out[1] = 0x43; // 'C'
+  out[0] = 0x43; // 'C'
+  out[1] = 0x4b; // 'K'
   out[2] = 0x01; // version
   out[3] = frameType;
   out[4] = flags;
@@ -58,7 +58,7 @@ function decodeFrame(buf: Uint8Array): {
   };
 }
 
-test("TypeScript Sidecar client spawns adbcom-daemon on ephemeral port and runs full bidirectional flow", async () => {
+test("TypeScript Sidecar client spawns connekt-daemon on ephemeral port and runs full bidirectional flow", async () => {
   const managed = await spawnDaemon({
     binaryPath: DAEMON_BIN,
     listen: "127.0.0.1:0",
