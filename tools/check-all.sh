@@ -22,6 +22,23 @@ with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=True) as tf:
         print("Web JS syntax error:\n" + res.stderr, file=sys.stderr)
         sys.exit(1)
 
+mobile_html = pathlib.Path("pc/connekt-daemon/src/web/mobile.html").read_text()
+mm = re.search(r'<script type="module">([\s\S]*?)</script>', mobile_html)
+assert mm, "missing inline module <script> block in mobile.html"
+with tempfile.NamedTemporaryFile(suffix=".mjs", mode="w", delete=True) as tf:
+    tf.write(mm.group(1))
+    tf.flush()
+    res = subprocess.run(["node", "--check", tf.name], capture_output=True, text=True)
+    if res.returncode != 0:
+        print("Mobile H5 JS syntax error:\n" + res.stderr, file=sys.stderr)
+        sys.exit(1)
+
+for jsf in ("pc/connekt-daemon/src/web/connekt-peer.js", "pc/connekt-daemon/src/web/connekt-renderers.js"):
+    res = subprocess.run(["node", "--check", jsf], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"{jsf} syntax error:\n" + res.stderr, file=sys.stderr)
+        sys.exit(1)
+
 exts = {".rs", ".kt", ".kts", ".ts", ".py", ".swift"}
 bad = []
 for f in pathlib.Path(".").rglob("*"):

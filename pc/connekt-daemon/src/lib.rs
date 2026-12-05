@@ -6,7 +6,8 @@ use connekt_core::{
     ConnektHub, ErrorCode, InboundStream, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
 };
 use axum::extract::DefaultBodyLimit;
-use axum::response::Html;
+use axum::http::header;
+use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use axum::Router;
 use bytes::Bytes;
@@ -21,6 +22,9 @@ use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 
 const INDEX_HTML: &str = include_str!("web/index.html");
+const MOBILE_HTML: &str = include_str!("web/mobile.html");
+const PEER_SDK_JS: &str = include_str!("web/connekt-peer.js");
+const RENDERERS_JS: &str = include_str!("web/connekt-renderers.js");
 
 /// Runtime configuration metadata exposed via `/api/v1/health` and used by Control API handlers.
 #[derive(Debug, Clone)]
@@ -170,6 +174,9 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
 
     Router::new()
         .route("/", get(serve_web_ui))
+        .route("/m", get(serve_mobile_h5))
+        .route("/sdk/connekt-peer.js", get(serve_peer_sdk_js))
+        .route("/sdk/connekt-renderers.js", get(serve_renderers_js))
         .route("/ws", get(ws_device::device_ws_handler))
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/peers", get(api::list_peers))
@@ -183,6 +190,30 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
 
 async fn serve_web_ui() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+async fn serve_mobile_h5() -> Html<&'static str> {
+    Html(MOBILE_HTML)
+}
+
+async fn serve_peer_sdk_js() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        PEER_SDK_JS,
+    )
+}
+
+async fn serve_renderers_js() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        RENDERERS_JS,
+    )
 }
 
 /// Binds a TCP listener on `addr` and serves the Control API until `shutdown` is cancelled.

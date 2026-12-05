@@ -1,0 +1,2312 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0E0E10" id="metaThemeColor" />
+  <title>Connekt</title>
+  <!-- FAVICON:BEGIN --><link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxNjE2MTkiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzMiAzMikgc2NhbGUoMS4xNCkgdHJhbnNsYXRlKC0zMiAtMzIpIj48ZGVmcz48Y2xpcFBhdGggaWQ9ImNraS12YiI+PHBhdGggZD0iTTAgMEg2NEwzMiAzMlogTTAgNjRINjRMMzIgMzJaIi8+PC9jbGlwUGF0aD48Y2xpcFBhdGggaWQ9ImNraS1oYiI+PHBhdGggZD0iTTAgMFY2NEwzMiAzMlogTTY0IDBWNjRMMzIgMzJaIi8+PC9jbGlwUGF0aD48bWFzayBpZD0iY2tpLW1hIiBtYXNrVW5pdHM9InVzZXJTcGFjZU9uVXNlIiB4PSIwIiB5PSIwIiB3aWR0aD0iNjQiIGhlaWdodD0iNjQiPjxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgZmlsbD0iI2ZmZiIvPjxnIGNsaXAtcGF0aD0idXJsKCNja2ktdmIpIj48cmVjdCB4PSIxMCIgeT0iMjIiIHdpZHRoPSI0NCIgaGVpZ2h0PSIyMCIgcng9IjEwIiB0cmFuc2Zvcm09InJvdGF0ZSgtNDUgMzIgMzIpIiBmaWxsPSJub25lIiBzdHJva2U9IiMwMDAiIHN0cm9rZS13aWR0aD0iMTAiLz48L2c+PC9tYXNrPjxtYXNrIGlkPSJja2ktbWIiIG1hc2tVbml0cz0idXNlclNwYWNlT25Vc2UiIHg9IjAiIHk9IjAiIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSIjZmZmIi8+PGcgY2xpcC1wYXRoPSJ1cmwoI2NraS1oYikiPjxyZWN0IHg9IjEwIiB5PSIyMiIgd2lkdGg9IjQ0IiBoZWlnaHQ9IjIwIiByeD0iMTAiIHRyYW5zZm9ybT0icm90YXRlKDQ1IDMyIDMyKSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMDAwIiBzdHJva2Utd2lkdGg9IjEwIi8+PC9nPjwvbWFzaz48L2RlZnM+PGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSI0LjgiPjxnIG1hc2s9InVybCgjY2tpLW1hKSIgc3Ryb2tlPSIjRjRGNEY2Ij48cmVjdCB4PSIxMCIgeT0iMjIiIHdpZHRoPSI0NCIgaGVpZ2h0PSIyMCIgcng9IjEwIiB0cmFuc2Zvcm09InJvdGF0ZSg0NSAzMiAzMikiLz48L2c+PGcgbWFzaz0idXJsKCNja2ktbWIpIiBzdHJva2U9IiNGRjVBMUYiPjxyZWN0IHg9IjEwIiB5PSIyMiIgd2lkdGg9IjQ0IiBoZWlnaHQ9IjIwIiByeD0iMTAiIHRyYW5zZm9ybT0icm90YXRlKC00NSAzMiAzMikiLz48L2c+PC9nPjwvZz48L3N2Zz4=" /><!-- FAVICON:END -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet" />
+  <style>
+    /* Design tokens: exact parity with docs/design-system.md */
+    :root {
+      --font-sans: 'Inter', ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+      --font-display: 'Space Grotesk', 'Inter', ui-sans-serif, sans-serif;
+      --r-tag: 4px;
+      --r-ctl: 8px;
+      --r-card: 16px;
+      --ease: cubic-bezier(.2, .7, .2, 1);
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0E0E10;
+      --surface: #161619;
+      --surface-2: #1D1D22;
+      --surface-3: #27272D;
+      --border-subtle: #202025;
+      --border: #27272D;
+      --border-strong: #3A3A42;
+      --text-1: #F4F4F6;
+      --text-2: #9A9AA5;
+      --text-3: #6E6E79;
+      --accent: #FF5A1F;
+      --accent-hover: #FF6E3A;
+      --accent-text: #FF7A45;
+      --accent-subtle: rgba(255, 90, 31, .14);
+      --on-accent: #1A0B04;
+      --success: #4ADE80;
+      --success-bg: rgba(34, 197, 94, .12);
+      --warning: #FACC15;
+      --warning-bg: rgba(234, 179, 8, .12);
+      --danger: #F87171;
+      --danger-bg: rgba(239, 68, 68, .12);
+      --info: #60A5FA;
+      --info-bg: rgba(59, 130, 246, .12);
+      --card-shadow: none;
+    }
+    html[data-theme="light"] {
+      color-scheme: light;
+      --bg: #FAFAFB;
+      --surface: #FFFFFF;
+      --surface-2: #F4F4F6;
+      --surface-3: #ECECEF;
+      --border-subtle: #ECECEF;
+      --border: #DEDEE3;
+      --border-strong: #C4C4CC;
+      --text-1: #0E0E10;
+      --text-2: #52525C;
+      --text-3: #82828E;
+      --accent: #FF5A1F;
+      --accent-hover: #F04E14;
+      --accent-text: #C2410C;
+      --accent-subtle: rgba(255, 90, 31, .09);
+      --on-accent: #FFFFFF;
+      --success: #15803D;
+      --success-bg: rgba(34, 197, 94, .10);
+      --warning: #A16207;
+      --warning-bg: rgba(234, 179, 8, .12);
+      --danger: #DC2626;
+      --danger-bg: rgba(239, 68, 68, .10);
+      --info: #2563EB;
+      --info-bg: rgba(59, 130, 246, .10);
+      --card-shadow: 0 1px 2px rgba(14, 14, 16, .04);
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text-1);
+      font: 400 14px/20px var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      overscroll-behavior: none;
+    }
+    body {
+      min-height: 100dvh;
+      padding-bottom: calc(76px + env(safe-area-inset-bottom));
+    }
+    [hidden] { display: none !important; }
+    .i {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .display { font-family: var(--font-display); font-variant-numeric: tabular-nums; }
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--surface-2);
+      color: var(--text-1);
+    }
+
+    /* ---------- Top Bar ---------- */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding-top: env(safe-area-inset-top);
+    }
+    .topbar-inner {
+      max-width: 560px;
+      margin: 0 auto;
+      height: 54px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-1);
+    }
+    .brand-logo {
+      height: 22px;
+      width: auto;
+      display: block;
+    }
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: var(--r-tag);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font: 500 10.5px/12px var(--font-mono);
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      color: var(--text-2);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .tag-accent {
+      background: var(--accent-subtle);
+      border-color: transparent;
+      color: var(--accent-text);
+    }
+    .top-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--r-ctl);
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 140ms var(--ease), color 140ms var(--ease);
+    }
+    .icon-btn:active { background: var(--surface-3); color: var(--text-1); }
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      font: 500 12px/16px var(--font-mono);
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .conn-pill.ok { color: var(--success); background: var(--success-bg); border-color: transparent; }
+    .conn-pill.warn { color: var(--warning); background: var(--warning-bg); border-color: transparent; }
+    .conn-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+    /* ---------- Viewport & Cards ---------- */
+    .viewport {
+      max-width: 560px;
+      margin: 0 auto;
+      padding: 14px 14px 8px;
+    }
+    .page-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .page-head > div:first-child { min-width: 0; flex: 1; }
+    .page-title {
+      font: 600 22px/28px var(--font-display);
+      letter-spacing: -0.02em;
+      color: var(--text-1);
+    }
+    .page-desc {
+      font: 400 13px/18px var(--font-sans);
+      color: var(--text-2);
+      margin-top: 2px;
+    }
+    .overline {
+      font: 600 11px/14px var(--font-sans);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-3);
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-card);
+      padding: 16px;
+      margin-bottom: 12px;
+      box-shadow: var(--card-shadow);
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .card-head > div:first-child { min-width: 0; flex: 1; }
+    .card-title { font: 600 15px/20px var(--font-sans); color: var(--text-1); }
+    .card-desc { font: 400 12px/16px var(--font-sans); color: var(--text-2); }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .between { justify-content: space-between; }
+
+    /* ---------- Controls ---------- */
+    .input {
+      flex: 1;
+      min-width: 0;
+      height: 36px;
+      padding: 0 11px;
+      border-radius: var(--r-ctl);
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-1);
+      font: 400 13.5px/18px var(--font-sans);
+      outline: none;
+      transition: border-color 140ms var(--ease);
+    }
+    .input:focus { border-color: var(--accent); background: var(--surface); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: var(--r-ctl);
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-1);
+      font: 500 13px/18px var(--font-sans);
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+      transition: transform 100ms var(--ease), background 140ms var(--ease);
+    }
+    .btn:active { transform: scale(0.98); background: var(--surface-3); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--on-accent);
+      font-weight: 600;
+    }
+    .btn-primary:active { background: var(--accent-hover); }
+    .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .seg {
+      display: inline-flex;
+      height: 32px;
+      padding: 2px;
+      border-radius: var(--r-ctl);
+      background: var(--surface-2);
+      border: 1px solid var(--border-subtle);
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      font: 500 12px/16px var(--font-sans);
+      padding: 0 11px;
+      border-radius: 6px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .seg button.on {
+      background: var(--surface);
+      color: var(--text-1);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, .12);
+    }
+    html[data-theme="dark"] .seg button.on { background: var(--surface-3); box-shadow: none; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      font: 500 12px/16px var(--font-sans);
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .chip.on {
+      background: var(--accent-subtle);
+      border-color: rgba(255, 90, 31, .35);
+      color: var(--accent-text);
+    }
+    .chip-sub { font: 500 10px/12px var(--font-mono); text-transform: uppercase; opacity: 0.78; }
+
+    /* ---------- Topology Card ---------- */
+    .topo-canvas {
+      width: 100%;
+      border-radius: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    .topo-canvas svg { width: 100%; height: auto; display: block; }
+
+    .reply-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--r-ctl);
+      background: var(--bg);
+      border: 1px solid var(--border-subtle);
+      font: 400 12.5px/18px var(--font-mono);
+      color: var(--text-1);
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+
+    /* ---------- Apps 2x2 Grid ---------- */
+    .apps-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .app-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 16px;
+      border-radius: var(--r-card);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-1);
+      text-align: left;
+      cursor: pointer;
+      box-shadow: var(--card-shadow);
+      transition: border-color 140ms var(--ease), transform 100ms var(--ease);
+    }
+    .app-card:active { transform: scale(0.98); border-color: var(--accent); }
+    .app-ic {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--accent-subtle);
+      color: var(--accent-text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .app-ic .i { width: 19px; height: 19px; }
+    .app-name { font: 600 15px/20px var(--font-display); letter-spacing: -0.01em; }
+    .app-desc { font: 400 12.5px/17px var(--font-sans); color: var(--text-2); }
+
+    .scene-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .back-crumb {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 11px 0 7px;
+      border-radius: var(--r-ctl);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-1);
+      font: 600 13px/18px var(--font-display);
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    /* ---------- File Drop ---------- */
+    .dropzone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 22px 14px;
+      border: 1.5px dashed rgba(255, 90, 31, .45);
+      border-radius: 12px;
+      background: var(--accent-subtle);
+      text-align: center;
+      cursor: pointer;
+    }
+    .dropzone strong { color: var(--accent-text); font: 600 14px/20px var(--font-sans); }
+    .progress-track { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; margin: 6px 0 4px; }
+    .progress-track > div { height: 100%; width: 0%; background: var(--accent); transition: width 70ms linear; }
+    .file-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+    .file-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px;
+      border-radius: 12px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-subtle);
+    }
+    .file-thumb { width: 42px; height: 42px; border-radius: 8px; object-fit: cover; border: 1px solid var(--border); flex-shrink: 0; }
+    .file-meta { min-width: 0; flex: 1; }
+    .file-name { font: 600 13px/18px var(--font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* ---------- Video Stream ---------- */
+    .video-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 12px;
+      background: #09090D;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .video-stage canvas { width: 100%; height: 100%; display: block; object-fit: contain; }
+    .video-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      color: #9A9AA5;
+      font-size: 13px;
+      text-align: center;
+      padding: 16px;
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .metric-cell {
+      padding: 10px 11px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-subtle);
+    }
+    .metric-val {
+      font: 600 18px/22px var(--font-display);
+      font-variant-numeric: tabular-nums;
+      color: var(--text-1);
+      margin-top: 4px;
+    }
+
+    /* ---------- Shared Game Stage & Controls ---------- */
+    .score-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .score-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font: 500 11.5px/14px var(--font-mono);
+      color: var(--text-1);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .score-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .game-stage {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      max-height: 45dvh;
+      border-radius: 14px;
+      background: #09090D;
+      border: 1px solid var(--border);
+      overflow: hidden;
+      position: relative;
+      margin: 0 auto 12px;
+    }
+    .game-stage canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+
+    .arena-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      gap: 12px;
+      padding: 4px 2px;
+      user-select: none;
+      touch-action: none;
+    }
+    .joy-zone {
+      position: relative;
+      width: clamp(144px, 42vw, 174px);
+      height: clamp(144px, 42vw, 174px);
+      border-radius: 50%;
+      background: radial-gradient(circle at center, var(--surface-2) 0%, var(--surface) 76%);
+      border: 1.5px solid var(--border-strong);
+      touch-action: none;
+      flex-shrink: 0;
+    }
+    .joy-ring {
+      position: absolute;
+      inset: 17%;
+      border-radius: 50%;
+      border: 1px dashed var(--border-strong);
+      pointer-events: none;
+    }
+    .joy-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 38%;
+      height: 38%;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: var(--surface-3);
+      border: 2.5px solid var(--accent);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, .32);
+      pointer-events: none;
+    }
+    .fire-zone {
+      position: relative;
+      width: clamp(114px, 32vw, 132px);
+      height: clamp(114px, 32vw, 132px);
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      background: radial-gradient(circle at 35% 28%, #FF7A45, var(--accent));
+      color: var(--on-accent);
+      font: 600 15px/18px var(--font-display);
+      letter-spacing: 0.04em;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      box-shadow: 0 10px 24px rgba(255, 90, 31, .28);
+      touch-action: none;
+      user-select: none;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 80ms var(--ease);
+    }
+    .fire-zone.charging { transform: scale(0.95); filter: brightness(1.08); }
+    .fire-sub { font: 500 10.5px/12px var(--font-mono); opacity: 0.85; letter-spacing: 0; white-space: nowrap; }
+    .fire-ring { position: absolute; inset: -6px; pointer-events: none; }
+
+    .pong-ctl-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      padding: 0 2px;
+    }
+    .pong-controls {
+      display: flex;
+      align-items: stretch;
+      gap: 10px;
+      touch-action: none;
+      user-select: none;
+    }
+    .pong-pad {
+      flex: 1;
+      height: 68px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1.5px solid var(--border-strong);
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+      overflow: hidden;
+    }
+    .pong-pad-rail {
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--surface-3);
+      pointer-events: none;
+    }
+    .pong-pad-thumb {
+      position: absolute;
+      top: 10px;
+      bottom: 10px;
+      width: 52px;
+      border-radius: 10px;
+      background: var(--accent-subtle);
+      border: 2px solid var(--accent);
+      left: 50%;
+      transform: translateX(-50%);
+      pointer-events: none;
+    }
+    .smash-btn {
+      width: 92px;
+      height: 68px;
+      border-radius: 14px;
+      border: none;
+      background: var(--accent);
+      color: var(--on-accent);
+      font: 600 13px/16px var(--font-display);
+      letter-spacing: 0.03em;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      touch-action: none;
+    }
+    .smash-btn:active { transform: scale(0.96); }
+
+    /* ---------- Bench & Logs ---------- */
+    .bench-banner {
+      padding: 11px 13px;
+      border-radius: 12px;
+      background: var(--accent-subtle);
+      border: 1px solid rgba(255, 90, 31, .35);
+      margin-bottom: 12px;
+      display: none;
+    }
+    .bench-banner.show { display: block; }
+    .log-list { display: flex; flex-direction: column; gap: 6px; max-height: 58dvh; overflow-y: auto; }
+    .log-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-subtle);
+      font-size: 12.5px;
+    }
+    .log-body { flex: 1; word-break: break-word; color: var(--text-1); }
+    .log-ts { font: 400 10.5px/14px var(--font-mono); color: var(--text-3); flex-shrink: 0; }
+
+    /* ---------- Bottom Navigation (Section 4: 64px, 32x56 accent-subtle pill) ---------- */
+    .bottom-nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding-bottom: env(safe-area-inset-bottom);
+      z-index: 40;
+    }
+    .bottom-nav-inner {
+      max-width: 560px;
+      height: 64px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+    }
+    .nav-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+      font: 500 11px/14px var(--font-sans);
+      cursor: pointer;
+    }
+    .nav-pill {
+      width: 56px;
+      height: 32px;
+      border-radius: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 140ms var(--ease), color 140ms var(--ease);
+    }
+    .nav-pill .i { width: 20px; height: 20px; }
+    .nav-btn.on { color: var(--accent-text); }
+    .nav-btn.on .nav-pill { background: var(--accent-subtle); color: var(--accent-text); }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(80px + env(safe-area-inset-bottom));
+      transform: translateX(-50%) translateY(10px);
+      background: var(--text-1);
+      color: var(--bg);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font: 500 12.5px/16px var(--font-sans);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 150ms var(--ease), transform 150ms var(--ease);
+      z-index: 60;
+      white-space: nowrap;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  </style>
+</head>
+<body>
+  <!-- ICONS:BEGIN --><svg xmlns="http://www.w3.org/2000/svg" style="display:none"><symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0 -1.93 1.46l-2.35 8.36a.25 .25 0 0 1 -.48 0L9.24 2.18a.25 .25 0 0 0 -.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol><symbol id="i-arrow-down-left" viewBox="0 0 24 24"><path d="M17 7 7 17"/><path d="M17 17H7V7"/></symbol><symbol id="i-arrow-left-right" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4 -4 -4 -4"/><path d="M20 17H4"/></symbol><symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7 -7 7"/></symbol><symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></symbol><symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0 -2 2v5a2 2 0 0 1 -2 2 2 2 0 0 1 2 2v5c0 1.1 .9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2 -2v-5c0 -1.1 .9 -2 2 -2a2 2 0 0 1 -2 -2V5a2 2 0 0 0 -2 -2h-1"/></symbol><symbol id="i-cable" viewBox="0 0 24 24"><path d="M17 21v-2a1 1 0 0 1 -1 -1v-1a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v1a1 1 0 0 1 -1 1"/><path d="M19 15V6.5a1 1 0 0 0 -7 0v11a1 1 0 0 1 -7 0V9"/><path d="M21 21v-2h-4"/><path d="M3 5h4V3"/><path d="M7 5a1 1 0 0 1 1 1v1a2 2 0 0 1 -2 2H4a2 2 0 0 1 -2 -2V6a1 1 0 0 1 1 -1V3"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5 -5"/></symbol><symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6 -6 -6 -6"/></symbol><symbol id="i-circle-alert" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="M12 8L12 12"/><path d="M12 16L12.01 16"/></symbol><symbol id="i-circle-check" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0"/><path d="m9 12 2 2 4 -4"/></symbol><symbol id="i-code-xml" viewBox="0 0 24 24"><path d="m18 16 4 -4 -4 -4"/><path d="m6 8 -4 4 4 4"/><path d="m14.5 4 -5 16"/></symbol><symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8H20A2 2 0 0 1 22 10V20A2 2 0 0 1 20 22H10A2 2 0 0 1 8 20V10A2 2 0 0 1 10 8Z"/><path d="M4 16c-1.1 0 -2 -.9 -2 -2V4c0 -1.1 .9 -2 2 -2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4 -4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol><symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12L16 12L14 15L10 15L8 12L2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2 -2v-6l-3.45 -6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0 -1.79 1.11z"/></symbol><symbol id="i-layout-grid" viewBox="0 0 24 24"><path d="M4 3H9A1 1 0 0 1 10 4V9A1 1 0 0 1 9 10H4A1 1 0 0 1 3 9V4A1 1 0 0 1 4 3Z"/><path d="M15 3H20A1 1 0 0 1 21 4V9A1 1 0 0 1 20 10H15A1 1 0 0 1 14 9V4A1 1 0 0 1 15 3Z"/><path d="M15 14H20A1 1 0 0 1 21 15V20A1 1 0 0 1 20 21H15A1 1 0 0 1 14 20V15A1 1 0 0 1 15 14Z"/><path d="M4 14H9A1 1 0 0 1 10 15V20A1 1 0 0 1 9 21H4A1 1 0 0 1 3 20V15A1 1 0 0 1 4 14Z"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54 .54l3 -3a5 5 0 0 0 -7.07 -7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0 -7.54 -.54l-3 3a5 5 0 0 0 7.07 7.07l1.71 -1.71"/></symbol><symbol id="i-monitor" viewBox="0 0 24 24"><path d="M4 3H20A2 2 0 0 1 22 5V15A2 2 0 0 1 20 17H4A2 2 0 0 1 2 15V5A2 2 0 0 1 4 3Z"/><path d="M8 21L16 21"/><path d="M12 17L12 21"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1 -9 -9Z"/></symbol><symbol id="i-network" viewBox="0 0 24 24"><path d="M17 16H21A1 1 0 0 1 22 17V21A1 1 0 0 1 21 22H17A1 1 0 0 1 16 21V17A1 1 0 0 1 17 16Z"/><path d="M3 16H7A1 1 0 0 1 8 17V21A1 1 0 0 1 7 22H3A1 1 0 0 1 2 21V17A1 1 0 0 1 3 16Z"/><path d="M10 2H14A1 1 0 0 1 15 3V7A1 1 0 0 1 14 8H10A1 1 0 0 1 9 7V3A1 1 0 0 1 10 2Z"/><path d="M5 16v-3a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol><symbol id="i-pause" viewBox="0 0 24 24"><path d="M15 4H17A1 1 0 0 1 18 5V19A1 1 0 0 1 17 20H15A1 1 0 0 1 14 19V5A1 1 0 0 1 15 4Z"/><path d="M7 4H9A1 1 0 0 1 10 5V19A1 1 0 0 1 9 20H7A1 1 0 0 1 6 19V5A1 1 0 0 1 7 4Z"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M6 3L20 12L6 21L6 3Z"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1 -4 4h-4a4 4 0 0 1 -4 -4V8Z"/></symbol><symbol id="i-qr-code" viewBox="0 0 24 24"><path d="M4 3H7A1 1 0 0 1 8 4V7A1 1 0 0 1 7 8H4A1 1 0 0 1 3 7V4A1 1 0 0 1 4 3Z"/><path d="M17 3H20A1 1 0 0 1 21 4V7A1 1 0 0 1 20 8H17A1 1 0 0 1 16 7V4A1 1 0 0 1 17 3Z"/><path d="M4 16H7A1 1 0 0 1 8 17V20A1 1 0 0 1 7 21H4A1 1 0 0 1 3 20V17A1 1 0 0 1 4 16Z"/><path d="M21 16h-3a2 2 0 0 0 -2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1 -2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/></symbol><symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3 -2.3 -2.3 -6.1 0 -8.5"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol><symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9 -9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1 -9 9 9.75 9.75 0 0 1 -6.74 -2.74L3 16"/><path d="M8 16H3v5"/></symbol><symbol id="i-scroll-text" viewBox="0 0 24 24"><path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0 -2 -2H4"/><path d="M8 21h12a2 2 0 0 0 2 -2v-1a1 1 0 0 0 -1 -1H11a1 1 0 0 0 -1 1v1a2 2 0 1 1 -4 0V5a2 2 0 1 0 -4 0v2a1 1 0 0 0 1 1h3"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0"/><path d="m21 21 -4.3 -4.3"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5 .5 0 0 0 .937 -.024l6.5 -19a.496 .496 0 0 0 -.635 -.635l-19 6.5a.5 .5 0 0 0 -.024 .937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147 -10.94 10.939"/></symbol><symbol id="i-smartphone" viewBox="0 0 24 24"><path d="M7 2H17A2 2 0 0 1 19 4V20A2 2 0 0 1 17 22H7A2 2 0 0 1 5 20V4A2 2 0 0 1 7 2Z"/><path d="M12 18h.01"/></symbol><symbol id="i-square" viewBox="0 0 24 24"><path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66 -1.41 1.41"/><path d="m19.07 4.93 -1.41 1.41"/></symbol><symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17L10 11L4 5"/><path d="M12 19L20 19"/></symbol><symbol id="i-trash-2" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1 -1 2 -2 2H7c-1 0 -2 -1 -2 -2V6"/><path d="M8 6V4c0 -1 1 -2 2 -2h4c1 0 2 1 2 2v2"/><path d="M10 11L10 17"/><path d="M14 11L14 17"/></symbol><symbol id="i-unlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72 -1.71h-.02a5.004 5.004 0 0 0 -.12 -7.07 5.006 5.006 0 0 0 -6.95 0l-1.72 1.71"/><path d="m5.17 11.75 -1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71 -1.71"/><path d="M8 2L8 5"/><path d="M2 8L5 8"/><path d="M16 19L16 22"/><path d="M19 16L22 16"/></symbol><symbol id="i-usb" viewBox="0 0 24 24"><path d="M9 7a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M3 20a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M4.7 19.3 19 5"/><path d="m21 3 -3 1 2 2Z"/><path d="M9.26 7.68 5 12l2 5"/><path d="m10 14 5 2 3.5 -3.5"/><path d="m18 12 1 -1 1 1 -1 1Z"/></symbol><symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol><symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1 -.78 -1.63l9.9 -10.2a.5 .5 0 0 1 .86 .46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5 .5 0 0 1 -.86 -.46l1.92 -6.02A1 1 0 0 0 11 14z"/></symbol></svg><!-- ICONS:END -->
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <!-- LOGO:BEGIN --><svg class="brand-logo" xmlns="http://www.w3.org/2000/svg" viewBox="11.115 11.115 185.922 41.771" role="img" aria-label="Connekt"><defs><clipPath id="wl-vb"><path d="M0 0H64L32 32Z M0 64H64L32 32Z"/></clipPath><clipPath id="wl-hb"><path d="M0 0V64L32 32Z M64 0V64L32 32Z"/></clipPath><mask id="wl-ma" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><g clip-path="url(#wl-vb)"><rect x="10" y="22" width="44" height="20" rx="10" transform="rotate(-45 32 32)" fill="none" stroke="#000" stroke-width="10"/></g></mask><mask id="wl-mb" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><g clip-path="url(#wl-hb)"><rect x="10" y="22" width="44" height="20" rx="10" transform="rotate(45 32 32)" fill="none" stroke="#000" stroke-width="10"/></g></mask></defs><g fill="none" stroke-width="4.8"><g mask="url(#wl-ma)" stroke="currentColor"><rect x="10" y="22" width="44" height="20" rx="10" transform="rotate(45 32 32)"/></g><g mask="url(#wl-mb)" stroke="#FF5A1F"><rect x="10" y="22" width="44" height="20" rx="10" transform="rotate(-45 32 32)"/></g></g><path fill="currentColor" d="M75.794 43.96Q71.588 43.96 69.091 41.578Q66.594 39.196 66.594 34.727V29.273Q66.594 24.804 69.091 22.422Q71.588 20.04 75.794 20.04Q80 20.04 82.283 22.34Q84.567 24.64 84.567 28.649V28.846H80.69V28.55Q80.69 26.381 79.49 24.985Q78.291 23.589 75.794 23.589Q73.362 23.589 71.966 25.084Q70.57 26.579 70.57 29.207V34.793Q70.57 37.389 71.966 38.9Q73.362 40.411 75.794 40.411Q78.291 40.411 79.49 39.015Q80.69 37.619 80.69 35.45V34.891H84.567V35.351Q84.567 39.36 82.283 41.66Q80 43.96 75.794 43.96ZM95.771 43.96Q93.34 43.96 91.417 42.958Q89.495 41.956 88.395 40.099Q87.294 38.243 87.294 35.647V35.121Q87.294 32.526 88.395 30.653Q89.495 28.78 91.417 27.794Q93.34 26.809 95.771 26.809Q98.202 26.809 100.108 27.794Q102.014 28.78 103.115 30.653Q104.215 32.526 104.215 35.121V35.647Q104.215 38.243 103.115 40.099Q102.014 41.956 100.108 42.958Q98.202 43.96 95.771 43.96ZM95.771 40.609Q97.841 40.609 99.155 39.278Q100.47 37.947 100.47 35.549V35.22Q100.47 32.821 99.155 31.491Q97.841 30.16 95.771 30.16Q93.701 30.16 92.387 31.491Q91.072 32.821 91.072 35.22V35.549Q91.072 37.947 92.387 39.278Q93.701 40.609 95.771 40.609ZM107.895 43.5V27.269H111.608V29.536H112.167Q112.594 28.616 113.711 27.794Q114.828 26.973 117.095 26.973Q118.968 26.973 120.414 27.827Q121.86 28.681 122.665 30.193Q123.47 31.704 123.47 33.774V43.5H119.691V34.07Q119.691 32.099 118.722 31.129Q117.752 30.16 115.978 30.16Q113.974 30.16 112.824 31.491Q111.674 32.821 111.674 35.286V43.5ZM127.774 43.5V27.269H131.487V29.536H132.045Q132.472 28.616 133.59 27.794Q134.707 26.973 136.974 26.973Q138.847 26.973 140.292 27.827Q141.738 28.681 142.543 30.193Q143.348 31.704 143.348 33.774V43.5H139.57V34.07Q139.57 32.099 138.6 31.129Q137.631 30.16 135.857 30.16Q133.852 30.16 132.702 31.491Q131.552 32.821 131.552 35.286V43.5ZM155.078 43.96Q152.647 43.96 150.79 42.925Q148.934 41.89 147.899 40.001Q146.864 38.111 146.864 35.581V35.187Q146.864 32.624 147.882 30.751Q148.901 28.879 150.741 27.844Q152.581 26.809 154.98 26.809Q157.345 26.809 159.12 27.844Q160.894 28.879 161.88 30.751Q162.865 32.624 162.865 35.121V36.469H150.675Q150.741 38.374 152.022 39.524Q153.304 40.674 155.177 40.674Q157.017 40.674 157.904 39.869Q158.791 39.064 159.251 38.046L162.372 39.656Q161.912 40.543 161.042 41.545Q160.171 42.547 158.725 43.254Q157.28 43.96 155.078 43.96ZM150.708 33.61H159.021Q158.89 32 157.789 31.047Q156.688 30.094 154.947 30.094Q153.14 30.094 152.055 31.047Q150.971 32 150.708 33.61ZM166.414 43.5V20.5H170.192V33.413H170.751L176.6 27.269H181.561L173.708 35.121L181.824 43.5H176.928L170.751 36.896H170.192V43.5ZM190.597 43.5Q189.02 43.5 188.083 42.564Q187.147 41.627 187.147 40.017V30.39H182.908V27.269H187.147V22.044H190.925V27.269H195.591V30.39H190.925V39.393Q190.925 40.379 191.845 40.379H195.098V43.5Z"/></svg><!-- LOGO:END -->
+        <span class="tag tag-accent">WEB</span>
+      </div>
+      <div class="top-right">
+        <button id="themeBtn" class="icon-btn" title="Toggle theme"><svg class="i"><use id="themeIcon" href="#i-sun"/></svg></button>
+        <button id="statusPill" class="conn-pill warn" title="Tap to reconnect">
+          <span class="conn-dot"></span>
+          <span id="statusText">Connecting</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="viewport">
+    <div id="inboundBenchBanner" class="bench-banner">
+      <div class="row between">
+        <strong style="font-size:13px; color:var(--accent-text)">PC Benchmark Active</strong>
+        <span id="inboundBenchRate" class="mono" style="font-size:12.5px; font-weight:600; color:var(--text-1)">--</span>
+      </div>
+      <div id="inboundBenchDetail" class="card-desc mono" style="margin-top:2px">--</div>
+    </div>
+
+    <!-- ==================== 1. HUB ==================== -->
+    <main id="tabHub">
+      <div class="page-head">
+        <div>
+          <div class="page-title">Hub</div>
+          <div class="page-desc">Tap any device in the topology to message or call RPC.</div>
+        </div>
+        <button id="topoAllBtn" class="chip mono"><svg class="i" style="width:13px;height:13px"><use href="#i-radio"/></svg>All (*)</button>
+      </div>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Live Topology</div>
+            <div id="topoSub" class="card-desc">Connecting to PC Hub...</div>
+          </div>
+          <span id="peerIdBadge" class="tag mono">--</span>
+        </div>
+        <div class="topo-canvas">
+          <svg id="topoSvg" viewBox="0 0 460 220"></svg>
+        </div>
+        <div id="targetChips" class="chips"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Messaging &amp; RPC</div>
+            <div id="hubTargetLabel" class="card-desc mono">Target: PC Hub</div>
+          </div>
+          <div id="hubModeSeg" class="seg">
+            <button class="on" data-mode="request">RPC</button>
+            <button data-mode="send">Send</button>
+          </div>
+        </div>
+        <div id="hubChChips" class="chips" style="margin-bottom:10px">
+          <button class="chip mono on" data-ch="echo">echo</button>
+          <button class="chip mono" data-ch="device_info">device_info</button>
+          <button class="chip mono" data-ch="chat">chat</button>
+        </div>
+        <div class="row">
+          <input id="hubInput" class="input" type="text" placeholder="Payload text..." value="hello" />
+          <button id="hubSendBtn" class="btn btn-primary"><svg class="i"><use href="#i-send"/></svg>Call</button>
+        </div>
+        <div id="hubReply" class="reply-box" hidden></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Browser Identity</div>
+            <div class="card-desc">Nickname syncs live to PC and Android topologies</div>
+          </div>
+        </div>
+        <div class="row">
+          <input id="nameInput" class="input" type="text" placeholder="Device nickname" maxlength="24" />
+          <button id="saveNameBtn" class="btn">Apply</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== 2. APPS ==================== -->
+    <main id="tabApps" hidden>
+      <div id="appsHome">
+        <div class="page-head">
+          <div>
+            <div class="page-title">Apps</div>
+            <div class="page-desc">Zero-install demos synced live with PC and native phones.</div>
+          </div>
+        </div>
+        <div class="apps-grid">
+          <button class="app-card" data-open-scene="file_drop">
+            <div class="app-ic"><svg class="i"><use href="#i-inbox"/></svg></div>
+            <div>
+              <div class="app-name">File Drop</div>
+              <div class="app-desc">0-RTT binary stream photos and files to any peer.</div>
+            </div>
+          </button>
+          <button class="app-card" data-open-scene="video_stream">
+            <div class="app-ic"><svg class="i"><use href="#i-play"/></svg></div>
+            <div>
+              <div class="app-name">Video Stream</div>
+              <div class="app-desc">Watch live PC video push in 60fps canvas.</div>
+            </div>
+          </button>
+          <button class="app-card" data-open-scene="ember_arena">
+            <div class="app-ic"><svg class="i"><use href="#i-zap"/></svg></div>
+            <div>
+              <div class="app-name">Ember Arena</div>
+              <div class="app-desc">Joystick and plasma cannon multiplayer duel.</div>
+            </div>
+          </button>
+          <button class="app-card" data-open-scene="neon_pong">
+            <div class="app-ic"><svg class="i"><use href="#i-activity"/></svg></div>
+            <div>
+              <div class="app-name">Neon Pong</div>
+              <div class="app-desc">Multi-wall arcade rally with Hyper Smash.</div>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scene: File Drop -->
+      <div id="sceneFileDrop" hidden>
+        <div class="scene-head">
+          <button class="back-crumb" data-back-apps><svg class="i" style="transform:rotate(180deg)"><use href="#i-chevron-right"/></svg>Apps / File Drop</button>
+          <span id="fdTargetPill" class="tag mono">PC</span>
+        </div>
+        <section class="card">
+          <div id="fdTargetChips" class="chips" style="margin-bottom:12px"></div>
+          <label class="dropzone" for="fileInput">
+            <svg class="i" style="width:22px;height:22px;color:var(--accent-text)"><use href="#i-inbox"/></svg>
+            <strong>Tap to pick photo or file</strong>
+            <span class="card-desc">Streams in 64 KiB zero-JSON binary frames</span>
+            <input id="fileInput" type="file" multiple hidden />
+          </label>
+          <div id="sendProgressWrap" hidden style="margin-top:12px">
+            <div class="row between">
+              <span id="sendProgressName" class="card-desc">--</span>
+              <span id="sendProgressPct" class="card-desc mono">0%</span>
+            </div>
+            <div class="progress-track"><div id="sendProgressBar"></div></div>
+          </div>
+          <div id="receivedFiles" class="file-list"></div>
+        </section>
+      </div>
+
+      <!-- Scene: Video Stream -->
+      <div id="sceneVideoStream" hidden>
+        <div class="scene-head">
+          <button class="back-crumb" data-back-apps><svg class="i" style="transform:rotate(180deg)"><use href="#i-chevron-right"/></svg>Apps / Video Stream</button>
+          <span id="vsStatusPill" class="tag mono">WAITING</span>
+        </div>
+        <section class="card">
+          <div class="video-stage">
+            <canvas id="videoCanvas"></canvas>
+            <div id="videoEmpty" class="video-empty">
+              <strong style="color:#F4F4F6; font-family:var(--font-display)">Ready for Live Video Stream</strong>
+              <span>Start Video Stream on PC Web Debugger to push 60fps frames here.</span>
+            </div>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-cell"><div class="overline">FPS</div><div id="vsFps" class="metric-val">0</div></div>
+            <div class="metric-cell"><div class="overline">Resolution</div><div id="vsRes" class="metric-val">--</div></div>
+            <div class="metric-cell"><div class="overline">Bandwidth</div><div id="vsMbps" class="metric-val">0 MB/s</div></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Scene: Ember Arena -->
+      <div id="sceneEmberArena" hidden>
+        <div class="scene-head">
+          <button class="back-crumb" data-back-apps><svg class="i" style="transform:rotate(180deg)"><use href="#i-chevron-right"/></svg>Apps / Ember Arena</button>
+          <button id="arenaMatchBtn" class="btn btn-sm">Match</button>
+        </div>
+        <div class="score-strip">
+          <span id="arenaHudPill" class="tag tag-accent mono">FREE</span>
+          <div id="arenaScoreStrip" class="chips" style="gap:6px"></div>
+        </div>
+        <div id="arenaStage" class="game-stage">
+          <canvas id="arenaCanvas"></canvas>
+        </div>
+        <div class="arena-controls">
+          <div id="arenaJoy" class="joy-zone">
+            <div class="joy-ring"></div>
+            <div id="arenaKnob" class="joy-knob"></div>
+          </div>
+          <button id="arenaFireBtn" class="fire-zone" type="button">
+            <svg class="fire-ring" viewBox="0 0 140 140">
+              <circle cx="70" cy="70" r="65" fill="none" stroke="rgba(255,90,31,0.22)" stroke-width="5" />
+              <circle id="arenaChargeArc" cx="70" cy="70" r="65" fill="none" stroke="#FACC15" stroke-width="5" stroke-linecap="round" stroke-dasharray="408.4" stroke-dashoffset="408.4" transform="rotate(-90 70 70)" />
+            </svg>
+            <span>FIRE</span>
+            <span class="fire-sub">Tap / Hold</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scene: Neon Pong -->
+      <div id="sceneNeonPong" hidden>
+        <div class="scene-head">
+          <button class="back-crumb" data-back-apps><svg class="i" style="transform:rotate(180deg)"><use href="#i-chevron-right"/></svg>Apps / Neon Pong</button>
+          <button id="pongMatchBtn" class="btn btn-sm">Match</button>
+        </div>
+        <div class="score-strip">
+          <span id="pongHudPill" class="tag tag-accent mono">RALLY 0</span>
+          <div id="pongScoreStrip" class="chips" style="gap:6px"></div>
+        </div>
+        <div id="pongStage" class="game-stage">
+          <canvas id="pongCanvas"></canvas>
+        </div>
+        <div class="pong-ctl-head">
+          <span id="pongPadHint" class="overline">SLIDE TO MOVE PADDLE</span>
+          <span class="card-desc mono">60fps touch rail</span>
+        </div>
+        <div class="pong-controls">
+          <div id="pongPad" class="pong-pad">
+            <div class="pong-pad-rail"></div>
+            <div id="pongPadThumb" class="pong-pad-thumb"></div>
+          </div>
+          <button id="pongSmashBtn" class="smash-btn" type="button">
+            <span>SMASH</span>
+            <span id="pongSmashCd" class="mono" style="font-size:10px;opacity:0.85">READY</span>
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================== 3. BENCH ==================== -->
+    <main id="tabBench" hidden>
+      <div class="page-head">
+        <div>
+          <div class="page-title">Bench</div>
+          <div class="page-desc">Measure round-trip latency and binary stream throughput.</div>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Echo RTT Benchmark</div>
+            <div class="card-desc">40 sequential RPC calls over CK v1 WebSocket</div>
+          </div>
+          <button id="benchRttBtn" class="btn btn-primary btn-sm">Run 40x</button>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-cell"><div class="overline">p50</div><div id="benchP50" class="metric-val">--</div></div>
+          <div class="metric-cell"><div class="overline">p95</div><div id="benchP95" class="metric-val">--</div></div>
+          <div class="metric-cell"><div class="overline">Avg</div><div id="benchAvg" class="metric-val">--</div></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Binary Stream Throughput</div>
+            <div class="card-desc">64 KiB chunked <code>stream_demo</code> with IEEE CRC32</div>
+          </div>
+          <span id="benchStreamResult" class="tag mono">IDLE</span>
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn btn-sm" data-stream-mb="1">Stream 1 MB</button>
+          <button class="btn btn-sm" data-stream-mb="4">Stream 4 MB</button>
+        </div>
+        <div class="progress-track"><div id="benchStreamBar"></div></div>
+      </section>
+
+      <section class="card">
+        <div class="card-title" style="margin-bottom:4px">PC Bench Responder Ready</div>
+        <div class="card-desc">Automatically serves <code>bench_echo</code>, <code>bench_sink</code> (CRC32), and <code>stream_demo</code> when driven from PC Web Debugger.</div>
+      </section>
+    </main>
+
+    <!-- ==================== 4. LOGS ==================== -->
+    <main id="tabLogs" hidden>
+      <div class="page-head">
+        <div>
+          <div class="page-title">Logs</div>
+          <div class="page-desc">Live incoming and outgoing Connekt traffic.</div>
+        </div>
+        <button id="clearLogBtn" class="btn btn-sm"><svg class="i" style="width:13px;height:13px"><use href="#i-trash-2"/></svg>Clear</button>
+      </div>
+
+      <section class="card">
+        <div id="logFilterChips" class="chips" style="margin-bottom:12px">
+          <button class="chip on" data-lf="ALL">All</button>
+          <button class="chip mono" data-lf="MSG">MSG</button>
+          <button class="chip mono" data-lf="RPC">RPC</button>
+          <button class="chip mono" data-lf="STREAM">STREAM</button>
+          <button class="chip mono" data-lf="ERR">ERR</button>
+        </div>
+        <div id="logList" class="log-list">
+          <div class="card-desc">No events yet.</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <nav class="bottom-nav" aria-label="Primary Navigation">
+    <div id="bottomNav" class="bottom-nav-inner">
+      <button class="nav-btn on" data-tab="hub"><span class="nav-pill"><svg class="i"><use href="#i-network"/></svg></span><span>Hub</span></button>
+      <button class="nav-btn" data-tab="apps"><span class="nav-pill"><svg class="i"><use href="#i-layout-grid"/></svg></span><span>Apps</span></button>
+      <button class="nav-btn" data-tab="bench"><span class="nav-pill"><svg class="i"><use href="#i-gauge"/></svg></span><span>Bench</span></button>
+      <button class="nav-btn" data-tab="logs"><span class="nav-pill"><svg class="i"><use href="#i-scroll-text"/></svg></span><span>Logs</span></button>
+    </div>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module">
+    import { Connekt, Payload, Target } from '/sdk/connekt-peer.js';
+    import {
+      ARENA_COLORS,
+      ARENA_R,
+      PONG_COLORS,
+      drawEmberArena,
+      drawNeonPong,
+      renderTopologySvg,
+    } from '/sdk/connekt-renderers.js';
+
+    const $ = (id) => document.getElementById(id);
+    const STORAGE_NAME_KEY = 'connekt.h5.display_name';
+    const STORAGE_THEME_KEY = 'connekt.h5.theme';
+
+    // ---------- IEEE 802.3 CRC32 ----------
+    const CRC_TABLE = (() => {
+      const t = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c >>> 0;
+      }
+      return t;
+    })();
+    function crc32Update(crc, u8) {
+      let c = crc >>> 0;
+      for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+      return c >>> 0;
+    }
+    function crc32Hex(u8) {
+      return ((crc32Update(0xffffffff, u8) ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+    }
+
+    function fmtBytes(n) {
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    }
+    function nowClock() { return new Date().toTimeString().slice(0, 8); }
+    function gameTs() { return Math.floor(performance.now()) % 1000000; }
+
+    let toastTimer = null;
+    function toast(msg) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2000);
+    }
+
+    function defaultWebName() {
+      const ua = navigator.userAgent || '';
+      if (/iPhone/i.test(ua)) return 'iPhone Web';
+      if (/iPad/i.test(ua)) return 'iPad Web';
+      if (/Android/i.test(ua)) return 'Android Web';
+      return 'Connekt Web';
+    }
+
+    // ---------- App State ----------
+    const app = {
+      tab: 'hub',
+      scene: 'home',
+      theme: localStorage.getItem(STORAGE_THEME_KEY) || 'dark',
+      myName: localStorage.getItem(STORAGE_NAME_KEY)?.trim() || defaultWebName(),
+      peers: [],
+      aliases: new Map(),
+      target: Target.PC,
+      hubMode: 'request',
+      hubCh: 'echo',
+      logFilter: 'ALL',
+      logs: [],
+      pulses: [],
+      pulseRaf: 0,
+    };
+
+    function peerLabel(p) {
+      if (!p) return 'PC Hub';
+      return app.aliases.get(p.peer_id) || p.app_name || p.model || p.peer_id;
+    }
+
+    function emitTopoPulse(pid, inbound) {
+      const targetPid = pid === 'pc' || pid === '*' ? Connekt.peerId : pid;
+      app.pulses.push({ pid: targetPid, inbound, t0: performance.now(), dur: 520 });
+      if (app.pulses.length > 18) app.pulses.shift();
+      if (!app.pulseRaf && app.tab === 'hub') {
+        const tick = (now) => {
+          app.pulses = app.pulses.filter((pl) => now - pl.t0 < pl.dur);
+          renderTopology(now);
+          if (app.pulses.length > 0 && app.tab === 'hub') {
+            app.pulseRaf = requestAnimationFrame(tick);
+          } else {
+            app.pulseRaf = 0;
+          }
+        };
+        app.pulseRaf = requestAnimationFrame(tick);
+      }
+    }
+
+    function addLog(tag, text) {
+      app.logs.unshift({ tag, text, ts: nowClock() });
+      if (app.logs.length > 80) app.logs.pop();
+      if (app.tab === 'logs') renderLogs();
+    }
+
+    function renderLogs() {
+      const box = $('logList');
+      const items = app.logFilter === 'ALL' ? app.logs : app.logs.filter((x) => x.tag === app.logFilter);
+      box.innerHTML = '';
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'card-desc';
+        empty.textContent = 'No matching events.';
+        box.appendChild(empty);
+        return;
+      }
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'log-row';
+        const t = document.createElement('span');
+        t.className = 'tag mono' + (item.tag === 'ERR' ? '' : ' tag-accent');
+        if (item.tag === 'ERR') { t.style.color = 'var(--danger)'; t.style.background = 'var(--danger-bg)'; t.style.borderColor = 'transparent'; }
+        t.textContent = item.tag;
+        const b = document.createElement('span');
+        b.className = 'log-body';
+        b.textContent = item.text;
+        const ts = document.createElement('span');
+        ts.className = 'log-ts';
+        ts.textContent = item.ts;
+        row.append(t, b, ts);
+        box.appendChild(row);
+      }
+    }
+
+    // ---------- Theme & Navigation Sync ----------
+    function applyTheme(theme, broadcast) {
+      app.theme = theme === 'light' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', app.theme);
+      $('metaThemeColor').setAttribute('content', app.theme === 'dark' ? '#0E0E10' : '#FAFAFB');
+      $('themeIcon').setAttribute('href', app.theme === 'dark' ? '#i-sun' : '#i-moon');
+      try { localStorage.setItem(STORAGE_THEME_KEY, app.theme); } catch (_) {}
+      if (broadcast && Connekt.isConnected) {
+        Connekt.channel('theme_sync').post(JSON.stringify({ theme: app.theme }), Target.ALL);
+      }
+    }
+
+    function setTab(tab, broadcast) {
+      app.tab = tab;
+      $('tabHub').hidden = tab !== 'hub';
+      $('tabApps').hidden = tab !== 'apps';
+      $('tabBench').hidden = tab !== 'bench';
+      $('tabLogs').hidden = tab !== 'logs';
+      $('bottomNav').querySelectorAll('[data-tab]').forEach((b) => {
+        b.classList.toggle('on', b.dataset.tab === tab);
+      });
+      if (tab === 'logs') renderLogs();
+      if (tab === 'hub') renderTopology();
+      if (broadcast && Connekt.isConnected) {
+        Connekt.channel('scene_sync').post(JSON.stringify({ tab, scene: app.scene }), Target.ALL);
+      }
+    }
+
+    function setScene(scene, broadcast) {
+      app.scene = scene;
+      $('appsHome').hidden = scene !== 'home';
+      $('sceneFileDrop').hidden = scene !== 'file_drop';
+      $('sceneVideoStream').hidden = scene !== 'video_stream';
+      $('sceneEmberArena').hidden = scene !== 'ember_arena';
+      $('sceneNeonPong').hidden = scene !== 'neon_pong';
+      if (scene !== 'home' && app.tab !== 'apps') setTab('apps', false);
+      if (scene === 'ember_arena') startArenaLoop();
+      else stopArenaLoop();
+      if (scene === 'neon_pong') startPongLoop();
+      else stopPongLoop();
+      if (broadcast && Connekt.isConnected) {
+        Connekt.channel('scene_sync').post(JSON.stringify({ tab: 'apps', scene }), Target.ALL);
+      }
+    }
+
+    function renderStatus(st) {
+      const pill = $('statusPill');
+      const txt = $('statusText');
+      if (st.status === 'connected') {
+        pill.className = 'conn-pill ok';
+        txt.textContent = st.activeTransport.toUpperCase();
+      } else if (st.status === 'connecting') {
+        pill.className = 'conn-pill warn';
+        txt.textContent = 'Connecting';
+      } else {
+        pill.className = 'conn-pill';
+        txt.textContent = 'Offline';
+      }
+      $('peerIdBadge').textContent = Connekt.peerId.slice(0, 10);
+    }
+
+    function renderTargets() {
+      const others = app.peers.filter((p) => p.peer_id !== Connekt.peerId);
+      const valid = new Set([Target.PC, Target.ALL, ...others.map((p) => p.peer_id)]);
+      if (!valid.has(app.target)) app.target = Target.PC;
+
+      const label = app.target === Target.PC
+        ? 'PC Hub'
+        : app.target === Target.ALL
+          ? 'All (*)'
+          : peerLabel(others.find((p) => p.peer_id === app.target)) || app.target;
+      $('hubTargetLabel').textContent = `Target: ${label}`;
+      $('fdTargetPill').textContent = label.toUpperCase();
+      $('topoAllBtn').classList.toggle('on', app.target === Target.ALL);
+
+      const entries = [
+        { id: Target.PC, label: 'PC Hub', tag: 'hub' },
+        { id: Target.ALL, label: 'All (*)', tag: 'all' },
+        ...others.map((p) => ({
+          id: p.peer_id,
+          label: peerLabel(p),
+          tag: p.platform || 'peer',
+        })),
+      ];
+
+      for (const boxId of ['targetChips', 'fdTargetChips']) {
+        const box = $(boxId);
+        box.innerHTML = '';
+        for (const item of entries) {
+          const btn = document.createElement('button');
+          btn.className = 'chip' + (app.target === item.id ? ' on' : '');
+          const s1 = document.createElement('span');
+          s1.textContent = item.label;
+          const s2 = document.createElement('span');
+          s2.className = 'chip-sub';
+          s2.textContent = item.tag;
+          btn.append(s1, s2);
+          btn.addEventListener('click', () => {
+            app.target = item.id;
+            renderTargets();
+            renderTopology();
+          });
+          box.appendChild(btn);
+        }
+      }
+    }
+
+    function renderTopology(nowMs = performance.now()) {
+      $('topoSub').textContent = `${app.peers.length} peer${app.peers.length === 1 ? '' : 's'} connected over Connekt`;
+      renderTopologySvg($('topoSvg'), {
+        peers: app.peers,
+        myPeerId: Connekt.peerId,
+        target: app.target,
+        peerLabel,
+        pulses: app.pulses,
+        nowMs,
+      });
+    }
+
+    // ---------- Inbound Bench Banner ----------
+    let inboundBenchTimer = null;
+    let inboundBenchBytes = 0;
+    let inboundBenchStart = 0;
+    function showInboundBench(mode, byteLen) {
+      const now = performance.now();
+      if (!inboundBenchStart || now - inboundBenchStart > 3000) {
+        inboundBenchStart = now;
+        inboundBenchBytes = 0;
+      }
+      inboundBenchBytes += byteLen;
+      const sec = Math.max(0.05, (now - inboundBenchStart) / 1000);
+      const mbps = (inboundBenchBytes / (1024 * 1024) / sec).toFixed(1);
+      $('inboundBenchRate').textContent = `${mbps} MB/s`;
+      $('inboundBenchDetail').textContent = `${mode} (${fmtBytes(inboundBenchBytes)})`;
+      $('inboundBenchBanner').classList.add('show');
+      clearTimeout(inboundBenchTimer);
+      inboundBenchTimer = setTimeout(() => {
+        $('inboundBenchBanner').classList.remove('show');
+        inboundBenchStart = 0;
+      }, 1800);
+    }
+
+    // ---------- File Drop Helper ----------
+    function appendReceivedFile(filename, mime, size, src, blob) {
+      const url = URL.createObjectURL(blob);
+      const list = $('receivedFiles');
+      const item = document.createElement('div');
+      item.className = 'file-item';
+      if (mime && mime.startsWith('image/')) {
+        const img = document.createElement('img');
+        img.className = 'file-thumb';
+        img.src = url;
+        img.alt = filename;
+        item.appendChild(img);
+      }
+      const meta = document.createElement('div');
+      meta.className = 'file-meta';
+      const n = document.createElement('div');
+      n.className = 'file-name';
+      n.textContent = filename;
+      const s = document.createElement('div');
+      s.className = 'card-desc mono';
+      s.textContent = `${fmtBytes(size)} from ${src}`;
+      meta.append(n, s);
+      const dl = document.createElement('a');
+      dl.className = 'btn btn-sm';
+      dl.href = url;
+      dl.download = filename;
+      dl.textContent = 'Save';
+      item.append(meta, dl);
+      list.prepend(item);
+    }
+
+    // ---------- Video Stream (ADBF 16-byte MJPEG Binary Parser) ----------
+    const ADBF_MAGIC = 0x41444246;
+    const vs = {
+      buf: new Uint8Array(256 * 1024),
+      readPos: 0,
+      writePos: 0,
+      decoding: false,
+      pendingJpeg: null,
+      frames: 0,
+      bytes: 0,
+      winStart: performance.now(),
+    };
+
+    function vsFeedChunk(chunk) {
+      if (!chunk.byteLength) return;
+      vs.bytes += chunk.byteLength;
+      const needed = vs.writePos + chunk.byteLength;
+      if (needed > vs.buf.byteLength) {
+        const avail = vs.writePos - vs.readPos;
+        let nextSize = vs.buf.byteLength;
+        while (nextSize < avail + chunk.byteLength) nextSize *= 2;
+        const next = new Uint8Array(nextSize);
+        if (avail > 0) next.set(vs.buf.subarray(vs.readPos, vs.writePos), 0);
+        vs.buf = next;
+        vs.readPos = 0;
+        vs.writePos = avail;
+      }
+      vs.buf.set(chunk, vs.writePos);
+      vs.writePos += chunk.byteLength;
+
+      const view = new DataView(vs.buf.buffer, vs.buf.byteOffset, vs.buf.byteLength);
+      while (vs.writePos - vs.readPos >= 16) {
+        const magic = view.getUint32(vs.readPos, false);
+        if (magic !== ADBF_MAGIC) { vs.readPos += 1; continue; }
+        const len = view.getUint32(vs.readPos + 4, false);
+        if (len <= 0 || len > 4 * 1024 * 1024) { vs.readPos += 4; continue; }
+        if (vs.writePos - vs.readPos < 16 + len) break;
+        const jpeg = vs.buf.slice(vs.readPos + 16, vs.readPos + 16 + len);
+        vs.readPos += 16 + len;
+        vs.pendingJpeg = jpeg;
+        if (!vs.decoding) { vs.decoding = true; void vsDrainFrames(); }
+      }
+      if (vs.readPos === vs.writePos) {
+        vs.readPos = 0;
+        vs.writePos = 0;
+      } else if (vs.readPos > vs.buf.byteLength / 2) {
+        const rem = vs.writePos - vs.readPos;
+        vs.buf.copyWithin(0, vs.readPos, vs.writePos);
+        vs.readPos = 0;
+        vs.writePos = rem;
+      }
+    }
+
+    async function vsDrainFrames() {
+      const canvas = $('videoCanvas');
+      const ctx = canvas.getContext('2d');
+      while (vs.pendingJpeg) {
+        const bytes = vs.pendingJpeg;
+        vs.pendingJpeg = null;
+        try {
+          const blob = new Blob([bytes], { type: 'image/jpeg' });
+          const bmp = await createImageBitmap(blob);
+          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+            $('vsRes').textContent = `${bmp.width}x${bmp.height}`;
+          }
+          ctx.drawImage(bmp, 0, 0);
+          bmp.close();
+          $('videoEmpty').hidden = true;
+          $('vsStatusPill').textContent = 'LIVE';
+          vs.frames += 1;
+          const now = performance.now();
+          if (now - vs.winStart >= 500) {
+            const sec = (now - vs.winStart) / 1000;
+            $('vsFps').textContent = String(Math.round(vs.frames / sec));
+            $('vsMbps').textContent = `${(vs.bytes / (1024 * 1024) / sec).toFixed(1)} MB/s`;
+            vs.frames = 0;
+            vs.bytes = 0;
+            vs.winStart = now;
+          }
+        } catch (_) {}
+      }
+      vs.decoding = false;
+    }
+
+    // ---------- Ember Arena Client State (uses shared drawEmberArena) ----------
+    const arena = {
+      raf: 0,
+      lastFrameMs: 0,
+      waiting: true,
+      mode: 'free',
+      timeLeft: 45,
+      countdown: 0,
+      winner: '',
+      receivedAt: 0,
+      rttMs: 0,
+      shake: 0,
+      playersMap: new Map(),
+      bulletsMap: new Map(),
+      orbs: [],
+      rings: [],
+      particles: [],
+      popups: [],
+      joyVx: 0,
+      joyVy: 0,
+      lastVelSent: 0,
+      charging: false,
+      chargeStart: 0,
+      chargeVal: 0,
+      lastChargeSent: 0,
+    };
+
+    function spawnArenaFx(kind, x, y, colorIdx, val) {
+      const col = ARENA_COLORS[colorIdx % ARENA_COLORS.length];
+      if (kind === 'hit' || kind === 'blast' || kind === 'ko') {
+        arena.shake = Math.min(1, arena.shake + (kind === 'blast' ? 0.55 : 0.35));
+        arena.rings.push({ x, y, r: ARENA_R * 0.6, maxR: kind === 'blast' ? 0.19 : 0.12, life: 1, col: kind === 'blast' ? '#FACC15' : col });
+        const count = kind === 'blast' ? 20 : 12;
+        for (let i = 0; i < count; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 0.14 + Math.random() * 0.34;
+          arena.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, sz: 2.2 + Math.random() * 2.2, col: i % 3 === 0 ? '#FFFFFF' : col });
+        }
+        if (val) arena.popups.push({ x, y: y - 0.03, vy: -0.09, life: 1.1, text: `+${val}`, col: '#FACC15' });
+      } else if (kind === 'orb') {
+        arena.rings.push({ x, y, r: 0.015, maxR: 0.085, life: 1, col: val >= 3 ? '#FACC15' : '#FF5A1F' });
+        for (let i = 0; i < 8; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 0.08 + Math.random() * 0.18;
+          arena.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, sz: 2.2, col: val >= 3 ? '#FACC15' : '#FF5A1F' });
+        }
+        arena.popups.push({ x, y: y - 0.02, vy: -0.08, life: 0.95, text: `+${val || 1}`, col: val >= 3 ? '#FACC15' : '#FF7A45' });
+      }
+    }
+
+    function handleArenaState(text) {
+      let obj;
+      try { obj = JSON.parse(text); } catch (_) { return; }
+      const now = performance.now();
+      const modNow = Math.floor(now) % 1000000;
+      const seenPlayers = new Set();
+
+      for (const r of (obj.p || [])) {
+        const id = String(r[0] || '');
+        seenPlayers.add(id);
+        const echoTs = Number(r[12] || 0);
+        if (id === Connekt.peerId && echoTs > 0) {
+          let diff = modNow - echoTs;
+          if (diff < -500000) diff += 1000000;
+          if (diff >= 0 && diff <= 2000) {
+            arena.rttMs = arena.rttMs <= 0.1 ? diff : arena.rttMs * 0.7 + diff * 0.3;
+          }
+        }
+        const prev = arena.playersMap.get(id);
+        const x = Number(r[2] ?? 0.5);
+        const y = Number(r[3] ?? 0.5);
+        const charge = Number(r[7] ?? 0);
+        const trail = prev ? prev.trail : [];
+        trail.push({ x, y, hot: charge > 0.5 });
+        if (trail.length > 12) trail.shift();
+        arena.playersMap.set(id, {
+          id,
+          name: String(r[1] || id),
+          baseX: x, baseY: y,
+          x, y,
+          vx: Number(r[4] ?? 0), vy: Number(r[5] ?? 0),
+          angle: Number(r[6] ?? 0),
+          charge,
+          hitFlash: Number(r[8] ?? 0),
+          score: Number(r[9] ?? 0),
+          combo: Number(r[10] ?? 0),
+          colorIdx: Number(r[11] ?? 0),
+          trail,
+        });
+      }
+      for (const id of arena.playersMap.keys()) {
+        if (!seenPlayers.has(id)) arena.playersMap.delete(id);
+      }
+
+      const seenBullets = new Set();
+      for (const r of (obj.b || [])) {
+        const id = Number(r[0] ?? 0);
+        seenBullets.add(id);
+        const prev = arena.bulletsMap.get(id);
+        const x = Number(r[2] ?? 0.5);
+        const y = Number(r[3] ?? 0.5);
+        const power = Number(r[6] ?? 0);
+        const trail = prev ? prev.trail : [];
+        trail.push({ x, y });
+        if (trail.length > (power > 0 ? 12 : 8)) trail.shift();
+        arena.bulletsMap.set(id, {
+          id,
+          owner: String(r[1] || ''),
+          baseX: x, baseY: y,
+          x, y,
+          vx: Number(r[4] ?? 0), vy: Number(r[5] ?? 0),
+          power,
+          r: 0.013 + power * 0.017,
+          colorIdx: Number(r[7] ?? 0),
+          trail,
+        });
+      }
+      for (const id of arena.bulletsMap.keys()) {
+        if (!seenBullets.has(id)) arena.bulletsMap.delete(id);
+      }
+
+      arena.orbs = (obj.o || []).map((r, i) => ({
+        id: Number(r[0] ?? i), x: Number(r[1] ?? 0.5), y: Number(r[2] ?? 0.5), val: Number(r[3] ?? 1),
+      }));
+
+      for (const r of (obj.e || [])) {
+        spawnArenaFx(String(r[0] || ''), Number(r[1] ?? 0.5), Number(r[2] ?? 0.5), Number(r[3] ?? 0), Number(r[5] ?? 0));
+      }
+
+      arena.waiting = false;
+      arena.mode = String(obj.m || 'free');
+      arena.timeLeft = Number(obj.t ?? 45);
+      arena.countdown = Number(obj.cd ?? 0);
+      arena.winner = String(obj.w || '');
+      arena.receivedAt = now;
+
+      const rttStr = arena.rttMs > 0.5 ? ` / ${Math.round(arena.rttMs)}ms` : '';
+      const modeStr = arena.mode === 'match' ? `${Math.ceil(arena.timeLeft)}s` : 'FREE';
+      $('arenaHudPill').textContent = `${modeStr}${rttStr}`;
+      renderArenaScores();
+    }
+
+    function renderArenaScores() {
+      const strip = $('arenaScoreStrip');
+      const sorted = Array.from(arena.playersMap.values()).sort((a, b) => b.score - a.score);
+      strip.innerHTML = sorted.map((p) => {
+        const col = ARENA_COLORS[p.colorIdx % ARENA_COLORS.length];
+        return `<span class="score-pill"><span class="score-dot" style="background:${col}"></span>${p.name.replace(/[<>&]/g, '')} <strong>${p.score}</strong></span>`;
+      }).join('');
+    }
+
+    function tickArenaFrame(now) {
+      if (app.scene !== 'ember_arena') { arena.raf = 0; return; }
+      arena.raf = requestAnimationFrame(tickArenaFrame);
+      const frameDt = arena.lastFrameMs ? Math.min(0.05, (now - arena.lastFrameMs) / 1000) : 0.016;
+      arena.lastFrameMs = now;
+
+      if (arena.charging) {
+        arena.chargeVal = Math.min(1, (now - arena.chargeStart) / 900);
+        $('arenaChargeArc').setAttribute('stroke-dashoffset', (408.4 * (1 - arena.chargeVal)).toFixed(1));
+        if (now - arena.lastChargeSent > 40) {
+          arena.lastChargeSent = now;
+          Connekt.channel('game_in').post(JSON.stringify({ k: 'chg', v: Number(arena.chargeVal.toFixed(2)), ts: gameTs() }), Target.PC);
+        }
+      }
+      if ((Math.abs(arena.joyVx) > 0.01 || Math.abs(arena.joyVy) > 0.01) && now - arena.lastVelSent > 20) {
+        arena.lastVelSent = now;
+        Connekt.channel('game_in').post(JSON.stringify({
+          k: 'vel', vx: Number(arena.joyVx.toFixed(3)), vy: Number(arena.joyVy.toFixed(3)), ts: gameTs(),
+        }), Target.PC);
+      }
+
+      // Dead-reckoning & particle simulation at display refresh rate
+      const extDt = Math.min(0.06, Math.max(0, (now - arena.receivedAt) / 1000));
+      const players = [];
+      for (const pl of arena.playersMap.values()) {
+        pl.x = Math.min(1 - ARENA_R, Math.max(ARENA_R, pl.baseX + pl.vx * extDt));
+        pl.y = Math.min(1 - ARENA_R, Math.max(ARENA_R, pl.baseY + pl.vy * extDt));
+        players.push(pl);
+      }
+      const bullets = [];
+      for (const b of arena.bulletsMap.values()) {
+        b.x = b.baseX + b.vx * extDt;
+        b.y = b.baseY + b.vy * extDt;
+        bullets.push(b);
+      }
+
+      arena.shake = Math.max(0, arena.shake - frameDt * 2.8);
+      for (let i = arena.rings.length - 1; i >= 0; i--) {
+        const rg = arena.rings[i];
+        rg.life -= frameDt * 2.4;
+        rg.r = ARENA_R * 0.6 + (rg.maxR - ARENA_R * 0.6) * (1 - Math.max(0, rg.life));
+        if (rg.life <= 0) arena.rings.splice(i, 1);
+      }
+      for (let i = arena.particles.length - 1; i >= 0; i--) {
+        const pt = arena.particles[i];
+        pt.x += pt.vx * frameDt;
+        pt.y += pt.vy * frameDt;
+        pt.life -= frameDt * 2.2;
+        if (pt.life <= 0) arena.particles.splice(i, 1);
+      }
+      for (let i = arena.popups.length - 1; i >= 0; i--) {
+        const pp = arena.popups[i];
+        pp.y += pp.vy * frameDt;
+        pp.life -= frameDt * 1.4;
+        if (pp.life <= 0) arena.popups.splice(i, 1);
+      }
+
+      drawEmberArena($('arenaCanvas'), $('arenaStage'), {
+        waiting: arena.waiting,
+        shake: arena.shake,
+        rings: arena.rings,
+        orbs: arena.orbs,
+        bullets,
+        players,
+        particles: arena.particles,
+        popups: arena.popups,
+        countdown: arena.countdown,
+        winner: arena.winner,
+      }, now, { myPeerId: Connekt.peerId });
+    }
+
+    function startArenaLoop() {
+      arena.lastFrameMs = performance.now();
+      if (!arena.raf) arena.raf = requestAnimationFrame(tickArenaFrame);
+    }
+    function stopArenaLoop() {
+      if (arena.raf) { cancelAnimationFrame(arena.raf); arena.raf = 0; }
+    }
+
+    // ---------- Neon Pong Client State (uses shared drawNeonPong) ----------
+    const pong = {
+      raf: 0,
+      lastFrameMs: 0,
+      waiting: true,
+      mode: 'free',
+      countdown: 0,
+      winner: '',
+      rally: 0,
+      bestRally: 0,
+      receivedAt: 0,
+      rttMs: 0,
+      shake: 0,
+      wallFlash: [0, 0, 0, 0],
+      paddles: [],
+      ball: { baseX: 0.5, baseY: 0.5, x: 0.5, y: 0.5, vx: 0, vy: 0, hot: 0, colorIdx: 0, serveTimer: 0, serveAngle: 1.57, trail: [] },
+      rings: [],
+      particles: [],
+      popups: [],
+      padPos: 0.5,
+      lastPadSent: 0,
+    };
+
+    function spawnPongFx(kind, x, y, colorIdx, val) {
+      const col = PONG_COLORS[colorIdx % PONG_COLORS.length];
+      if (kind === 'wall') {
+        if (y < 0.08) pong.wallFlash[0] = 1;
+        else if (y > 0.92) pong.wallFlash[1] = 1;
+        else if (x < 0.08) pong.wallFlash[2] = 1;
+        else if (x > 0.92) pong.wallFlash[3] = 1;
+        for (let i = 0; i < 7; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 0.08 + Math.random() * 0.2;
+          pong.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.9, sz: 2.0, col: '#CBD5E1' });
+        }
+      } else if (kind === 'hit' || kind === 'smash' || kind === 'goal') {
+        pong.shake = Math.min(1, pong.shake + (kind === 'smash' || kind === 'goal' ? 0.5 : 0.22));
+        pong.rings.push({ x, y, r: 0.02, maxR: kind === 'goal' ? 0.22 : 0.12, life: 1, col: kind === 'smash' ? '#FACC15' : col });
+        const count = kind === 'goal' ? 18 : 11;
+        for (let i = 0; i < count; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 0.12 + Math.random() * 0.3;
+          pong.particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, sz: 2.3, col: kind === 'smash' ? '#FACC15' : col });
+        }
+        if (kind === 'smash') pong.popups.push({ x, y: y - 0.03, vy: -0.08, life: 1.0, text: 'SMASH!', col: '#FACC15' });
+        else if (kind === 'goal') pong.popups.push({ x: 0.5, y: 0.44, vy: -0.06, life: 1.1, text: 'POINT!', col: '#FF5A1F' });
+      }
+    }
+
+    function handlePongState(text) {
+      let obj;
+      try { obj = JSON.parse(text); } catch (_) { return; }
+      const now = performance.now();
+      const modNow = Math.floor(now) % 1000000;
+      pong.paddles = (obj.p || []).map((r, i) => {
+        const pid = String(r[0] || '');
+        const echoTs = Number(r[9] || 0);
+        if (pid === Connekt.peerId && echoTs > 0) {
+          let diff = modNow - echoTs;
+          if (diff < -500000) diff += 1000000;
+          if (diff >= 0 && diff <= 2000) {
+            pong.rttMs = pong.rttMs <= 0.1 ? diff : pong.rttMs * 0.7 + diff * 0.3;
+          }
+        }
+        return {
+          id: pid, name: String(r[1] || pid), edge: Number(r[2] ?? i),
+          pos: Number(r[3] ?? 0.5), halfLen: Number(r[4] ?? 0.115),
+          score: Number(r[5] ?? 0), smashGlow: Number(r[6] ?? 0),
+          smashCd: Number(r[7] ?? 0), colorIdx: Number(r[8] ?? i),
+        };
+      });
+      const b = obj.b || [0.5, 0.5, 0, 0, 0, 0, 0, 1.57];
+      pong.ball.baseX = Number(b[0] ?? 0.5);
+      pong.ball.baseY = Number(b[1] ?? 0.5);
+      pong.ball.vx = Number(b[2] ?? 0);
+      pong.ball.vy = Number(b[3] ?? 0);
+      pong.ball.hot = Number(b[4] ?? 0);
+      pong.ball.colorIdx = Number(b[5] ?? 0);
+      pong.ball.serveTimer = Number(b[6] ?? 0);
+      pong.ball.serveAngle = Number(b[7] ?? 1.57);
+
+      for (const r of (obj.e || [])) {
+        spawnPongFx(String(r[0] || ''), Number(r[1] ?? 0.5), Number(r[2] ?? 0.5), Number(r[3] ?? 0), Number(r[5] ?? 0));
+      }
+
+      pong.waiting = false;
+      pong.mode = String(obj.m || 'free');
+      pong.countdown = Number(obj.cd ?? 0);
+      pong.winner = String(obj.w || '');
+      pong.rally = Number(obj.r ?? 0);
+      pong.bestRally = Number(obj.br ?? 0);
+      pong.receivedAt = now;
+
+      const rttStr = pong.rttMs > 0.5 ? ` / ${Math.round(pong.rttMs)}ms` : '';
+      $('pongHudPill').textContent = `RALLY ${pong.rally} (BEST ${pong.bestRally})${rttStr}`;
+      const me = pong.paddles.find((p) => p.id === Connekt.peerId);
+      if (me) {
+        const edgeName = ['TOP', 'BOTTOM', 'LEFT', 'RIGHT'][me.edge] || 'WALL';
+        $('pongPadHint').textContent = `${edgeName} WALL`;
+        $('pongSmashCd').textContent = me.smashCd > 0.1 ? `${me.smashCd.toFixed(1)}s` : 'READY';
+      }
+      const strip = $('pongScoreStrip');
+      strip.innerHTML = pong.paddles.map((p) => {
+        const col = PONG_COLORS[p.colorIdx % PONG_COLORS.length];
+        return `<span class="score-pill"><span class="score-dot" style="background:${col}"></span>${p.name.replace(/[<>&]/g, '')} <strong>${p.score}</strong></span>`;
+      }).join('');
+    }
+
+    function tickPongFrame(now) {
+      if (app.scene !== 'neon_pong') { pong.raf = 0; return; }
+      pong.raf = requestAnimationFrame(tickPongFrame);
+      const frameDt = pong.lastFrameMs ? Math.min(0.05, (now - pong.lastFrameMs) / 1000) : 0.016;
+      pong.lastFrameMs = now;
+
+      const extDt = Math.min(0.05, Math.max(0, (now - pong.receivedAt) / 1000));
+      pong.ball.x = Math.min(0.985, Math.max(0.015, pong.ball.baseX + pong.ball.vx * extDt));
+      pong.ball.y = Math.min(0.985, Math.max(0.015, pong.ball.baseY + pong.ball.vy * extDt));
+      if (!pong.waiting) {
+        pong.ball.trail.push({ x: pong.ball.x, y: pong.ball.y });
+        if (pong.ball.trail.length > 12) pong.ball.trail.shift();
+      }
+
+      pong.shake = Math.max(0, pong.shake - frameDt * 2.8);
+      for (let e = 0; e < 4; e++) pong.wallFlash[e] = Math.max(0, pong.wallFlash[e] - frameDt * 3.2);
+      for (let i = pong.rings.length - 1; i >= 0; i--) {
+        const rg = pong.rings[i];
+        rg.life -= frameDt * 2.5;
+        rg.r = 0.02 + (rg.maxR - 0.02) * (1 - Math.max(0, rg.life));
+        if (rg.life <= 0) pong.rings.splice(i, 1);
+      }
+      for (let i = pong.particles.length - 1; i >= 0; i--) {
+        const pt = pong.particles[i];
+        pt.x += pt.vx * frameDt;
+        pt.y += pt.vy * frameDt;
+        pt.life -= frameDt * 2.3;
+        if (pt.life <= 0) pong.particles.splice(i, 1);
+      }
+      for (let i = pong.popups.length - 1; i >= 0; i--) {
+        const pp = pong.popups[i];
+        pp.y += pp.vy * frameDt;
+        pp.life -= frameDt * 1.4;
+        if (pp.life <= 0) pong.popups.splice(i, 1);
+      }
+
+      drawNeonPong($('pongCanvas'), $('pongStage'), pong, now);
+    }
+
+    function startPongLoop() {
+      pong.lastFrameMs = performance.now();
+      if (!pong.raf) pong.raf = requestAnimationFrame(tickPongFrame);
+    }
+    function stopPongLoop() {
+      if (pong.raf) { cancelAnimationFrame(pong.raf); pong.raf = 0; }
+    }
+
+    // ---------- Register ALL Connekt Peer Handlers BEFORE connect() ----------
+    Connekt.onStateChanged((st) => renderStatus(st));
+    Connekt.onPeersChanged((list) => {
+      app.peers = list;
+      renderTargets();
+      renderTopology();
+    });
+
+    Connekt.channel('peer_alias').onMessage((msg) => {
+      try {
+        const o = JSON.parse(msg.text);
+        const pid = o.peer_id || msg.src;
+        if (pid && o.name) {
+          app.aliases.set(pid, String(o.name).trim());
+          renderTargets();
+          renderTopology();
+        }
+      } catch (_) {}
+    });
+
+    Connekt.channel('theme_sync').onMessage((msg) => {
+      if (msg.src === Connekt.peerId) return;
+      try {
+        const o = JSON.parse(msg.text);
+        if (o.theme === 'dark' || o.theme === 'light') applyTheme(o.theme, false);
+      } catch (_) {}
+    });
+
+    Connekt.channel('scene_sync').onMessage((msg) => {
+      if (msg.src === Connekt.peerId) return;
+      try {
+        const o = JSON.parse(msg.text);
+        const validTabs = new Set(['hub', 'apps', 'bench', 'logs']);
+        const validScenes = new Set(['home', 'file_drop', 'video_stream', 'ember_arena', 'neon_pong']);
+        if (o.scene && validScenes.has(o.scene)) {
+          setScene(o.scene, false);
+          if (o.scene === 'home' && o.tab && validTabs.has(o.tab)) setTab(o.tab, false);
+        } else if (o.tab && validTabs.has(o.tab)) {
+          setTab(o.tab, false);
+        }
+      } catch (_) {}
+    });
+
+    Connekt.channel('game_state').onMessage((msg) => handleArenaState(msg.text));
+    Connekt.channel('pong_state').onMessage((msg) => handlePongState(msg.text));
+
+    Connekt.onAnyMessage((msg) => {
+      if (msg.channel === 'game_state' || msg.channel === 'pong_state' || msg.channel === 'scene_sync' || msg.channel === 'theme_sync' || msg.channel === 'peer_alias') {
+        return;
+      }
+      emitTopoPulse(msg.src, true);
+      addLog('MSG', `[${msg.channel}] ${msg.src}: ${msg.text}`);
+    });
+
+    Connekt.channel('echo').onRequest((req) => {
+      emitTopoPulse(req.src, true);
+      addLog('RPC', `echo from ${req.src}: ${req.text}`);
+      return req.payload;
+    });
+
+    Connekt.channel('device_info').onRequest((req) => {
+      emitTopoPulse(req.src, true);
+      addLog('RPC', `device_info from ${req.src}`);
+      return Payload.json({
+        peer_id: Connekt.peerId,
+        name: app.myName,
+        platform: 'web',
+        user_agent: navigator.userAgent,
+        language: navigator.language,
+        screen: `${window.screen.width}x${window.screen.height}`,
+      });
+    });
+
+    Connekt.channel('bench_echo').onRequest((req) => {
+      showInboundBench('bench_echo', req.bytes.byteLength * 2);
+      return req.payload;
+    });
+
+    Connekt.channel('bench_sink').onRequest((req) => {
+      showInboundBench('bench_sink', req.bytes.byteLength);
+      return Payload.json({ bytes: req.bytes.byteLength, crc32: crc32Hex(req.bytes) });
+    });
+
+    Connekt.channel('theme_state').onRequest(() => Payload.json({ theme: app.theme }));
+
+    Connekt.channel('file_drop').onStream(async (stream) => {
+      const filename = stream.meta.filename || `file-${stream.streamId}.bin`;
+      const mime = stream.meta.mime || 'application/octet-stream';
+      emitTopoPulse(stream.src, true);
+      addLog('STREAM', `Receiving ${filename} from ${stream.src}...`);
+      try {
+        const blob = await stream.readToBlob(mime);
+        appendReceivedFile(filename, mime, blob.size, stream.src, blob);
+        addLog('STREAM', `Received ${filename} (${fmtBytes(blob.size)})`);
+        toast(`Received ${filename}`);
+      } catch (err) {
+        addLog('ERR', `File Drop failed: ${err.message || err}`);
+      }
+    });
+
+    Connekt.channel('video_stream').onStream(async (stream) => {
+      vs.readPos = 0; vs.writePos = 0; vs.frames = 0; vs.bytes = 0; vs.winStart = performance.now();
+      addLog('STREAM', `Video stream opened from ${stream.src}`);
+      if (app.scene !== 'video_stream') setScene('video_stream', false);
+      try {
+        for await (const chunk of stream) vsFeedChunk(chunk.bytes);
+        $('vsStatusPill').textContent = 'ENDED';
+      } catch (err) {
+        $('vsStatusPill').textContent = 'STOPPED';
+        addLog('ERR', `Video stream error: ${err.message || err}`);
+      }
+    });
+
+    Connekt.channel('stream_demo').onStream(async (stream) => {
+      if (stream.meta.reject === 'true') { stream.reject('rejected by meta flag'); return; }
+      let total = 0;
+      let crc = 0xffffffff;
+      try {
+        for await (const chunk of stream) {
+          total += chunk.bytes.byteLength;
+          crc = crc32Update(crc, chunk.bytes);
+          showInboundBench('stream_demo', chunk.bytes.byteLength);
+        }
+        const hex = ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+        addLog('STREAM', `stream_demo ok: ${fmtBytes(total)} crc32=${hex}`);
+      } catch (err) {
+        addLog('ERR', `stream_demo failed: ${err.message || err}`);
+      }
+    });
+
+    // ---------- UI Event Wiring ----------
+    $('themeBtn').addEventListener('click', () => applyTheme(app.theme === 'dark' ? 'light' : 'dark', true));
+    $('statusPill').addEventListener('click', () => { Connekt.disconnect(); void connectHub(); });
+    $('bottomNav').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-tab]');
+      if (b) setTab(b.dataset.tab, true);
+    });
+
+    $('topoAllBtn').addEventListener('click', () => { app.target = Target.ALL; renderTargets(); renderTopology(); });
+    $('topoSvg').addEventListener('click', (e) => {
+      const g = e.target.closest('[data-topo-id]');
+      if (g) {
+        app.target = g.getAttribute('data-topo-id');
+        renderTargets();
+        renderTopology();
+      }
+    });
+
+    $('hubModeSeg').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-mode]');
+      if (!b) return;
+      app.hubMode = b.dataset.mode;
+      $('hubModeSeg').querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('on', x === b));
+      $('hubSendBtn').innerHTML = `<svg class="i"><use href="#i-send"/></svg>${app.hubMode === 'request' ? 'Call' : 'Send'}`;
+    });
+
+    $('hubChChips').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ch]');
+      if (!b) return;
+      app.hubCh = b.dataset.ch;
+      $('hubChChips').querySelectorAll('[data-ch]').forEach((x) => x.classList.toggle('on', x === b));
+    });
+
+    $('hubSendBtn').addEventListener('click', async () => {
+      const text = $('hubInput').value;
+      const box = $('hubReply');
+      if (app.hubMode === 'send') {
+        try {
+          await Connekt.channel(app.hubCh).send(text, app.target);
+          emitTopoPulse(app.target, false);
+          box.hidden = false;
+          box.textContent = `Sent DATA [${app.hubCh} -> ${app.target}]`;
+          addLog('MSG', `sent [${app.hubCh} -> ${app.target}] ${text}`);
+        } catch (err) {
+          box.hidden = false;
+          box.textContent = `ERR: ${err.message || err}`;
+          addLog('ERR', err.message || String(err));
+        }
+      } else {
+        const dst = app.target === Target.ALL ? Target.PC : app.target;
+        const t0 = performance.now();
+        box.hidden = false;
+        box.textContent = `Calling ${app.hubCh} on ${dst}...`;
+        try {
+          emitTopoPulse(dst, false);
+          const resp = await Connekt.channel(app.hubCh).request(text, dst, 5000);
+          emitTopoPulse(dst, true);
+          const dt = (performance.now() - t0).toFixed(1);
+          box.textContent = `OK (${dt} ms)\n${resp.text}`;
+          addLog('RPC', `${app.hubCh} -> ${dst} (${dt} ms): ${resp.text.slice(0, 80)}`);
+        } catch (err) {
+          box.textContent = `ERR: ${err.message || err}`;
+          addLog('ERR', err.message || String(err));
+        }
+      }
+    });
+
+    $('saveNameBtn').addEventListener('click', () => {
+      const n = $('nameInput').value.trim();
+      if (!n) return;
+      app.myName = n;
+      try { localStorage.setItem(STORAGE_NAME_KEY, n); } catch (_) {}
+      if (Connekt.isConnected) {
+        app.aliases.set(Connekt.peerId, n);
+        Connekt.channel('peer_alias').post(JSON.stringify({ peer_id: Connekt.peerId, name: n }), Target.ALL);
+        renderTopology();
+        toast(`Renamed to ${n}`);
+      }
+    });
+
+    document.querySelectorAll('[data-open-scene]').forEach((b) => {
+      b.addEventListener('click', () => setScene(b.dataset.openScene, true));
+    });
+    document.querySelectorAll('[data-back-apps]').forEach((b) => {
+      b.addEventListener('click', () => setScene('home', true));
+    });
+
+    $('fileInput').addEventListener('change', async (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';
+      if (!files.length) return;
+      const wrap = $('sendProgressWrap');
+      const bar = $('sendProgressBar');
+      const nameEl = $('sendProgressName');
+      const pctEl = $('sendProgressPct');
+      for (const file of files) {
+        wrap.hidden = false;
+        nameEl.textContent = `Sending ${file.name} (${fmtBytes(file.size)})`;
+        pctEl.textContent = '0%';
+        bar.style.width = '0%';
+        const t0 = performance.now();
+        try {
+          const stream = Connekt.channel('file_drop').openStream(app.target, {
+            filename: file.name,
+            mime: file.type || 'application/octet-stream',
+            size: String(file.size),
+            source: 'h5-peer',
+          });
+          const step = 64 * 1024;
+          let sent = 0;
+          for (let offset = 0; offset < file.size; offset += step) {
+            const slice = file.slice(offset, Math.min(offset + step, file.size));
+            const bytes = new Uint8Array(await slice.arrayBuffer());
+            await stream.write(bytes);
+            sent += bytes.byteLength;
+            const pct = file.size > 0 ? Math.round((sent / file.size) * 100) : 100;
+            bar.style.width = `${pct}%`;
+            pctEl.textContent = `${pct}%`;
+          }
+          stream.close();
+          const sec = Math.max(0.001, (performance.now() - t0) / 1000);
+          const mbps = (file.size / (1024 * 1024) / sec).toFixed(1);
+          addLog('STREAM', `Sent ${file.name} (${fmtBytes(file.size)}, ${mbps} MB/s) -> ${app.target}`);
+          toast(`Sent ${file.name} (${mbps} MB/s)`);
+        } catch (err) {
+          addLog('ERR', `File Drop send failed: ${err.message || err}`);
+          toast('Send failed');
+        }
+      }
+      setTimeout(() => { wrap.hidden = true; }, 900);
+    });
+
+    // Ember Arena Joystick & Charge/Fire Controls
+    (() => {
+      const joy = $('arenaJoy');
+      const knob = $('arenaKnob');
+      let activePid = null;
+      function updateJoy(clientX, clientY) {
+        const r = joy.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const maxR = r.width * 0.36;
+        let dx = clientX - cx;
+        let dy = clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
+        knob.style.transform = `translate(calc(-50% + ${dx.toFixed(1)}px), calc(-50% + ${dy.toFixed(1)}px))`;
+        arena.joyVx = dx / maxR;
+        arena.joyVy = dy / maxR;
+      }
+      function resetJoy() {
+        activePid = null;
+        knob.style.transform = 'translate(-50%, -50%)';
+        arena.joyVx = 0;
+        arena.joyVy = 0;
+        Connekt.channel('game_in').post(JSON.stringify({ k: 'vel', vx: 0, vy: 0, ts: gameTs() }), Target.PC);
+      }
+      joy.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        activePid = e.pointerId;
+        joy.setPointerCapture(e.pointerId);
+        updateJoy(e.clientX, e.clientY);
+      });
+      joy.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== activePid) return;
+        e.preventDefault();
+        updateJoy(e.clientX, e.clientY);
+      });
+      joy.addEventListener('pointerup', (e) => { if (e.pointerId === activePid) resetJoy(); });
+      joy.addEventListener('pointercancel', (e) => { if (e.pointerId === activePid) resetJoy(); });
+
+      const fireBtn = $('arenaFireBtn');
+      function endFire() {
+        if (!arena.charging) return;
+        const heldMs = performance.now() - arena.chargeStart;
+        const power = heldMs < 180 ? 0 : Math.min(1, heldMs / 900);
+        arena.charging = false;
+        arena.chargeVal = 0;
+        fireBtn.classList.remove('charging');
+        $('arenaChargeArc').setAttribute('stroke-dashoffset', '408.4');
+        Connekt.channel('game_in').post(JSON.stringify({ k: 'fire', p: Number(power.toFixed(2)), ts: gameTs() }), Target.PC);
+        if (navigator.vibrate) navigator.vibrate(power > 0.5 ? 24 : 10);
+      }
+      fireBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        arena.charging = true;
+        arena.chargeStart = performance.now();
+        fireBtn.classList.add('charging');
+      });
+      window.addEventListener('pointerup', endFire);
+      window.addEventListener('pointercancel', endFire);
+
+      $('arenaMatchBtn').addEventListener('click', () => {
+        Connekt.channel('game_in').post(JSON.stringify({ k: 'ctl', a: 'match' }), Target.PC);
+      });
+    })();
+
+    // Neon Pong Touch Pad & Hyper Smash
+    (() => {
+      const pad = $('pongPad');
+      const thumb = $('pongPadThumb');
+      let padPid = null;
+      function updatePad(clientX) {
+        const r = pad.getBoundingClientRect();
+        const p = Math.min(0.95, Math.max(0.05, (clientX - r.left) / Math.max(1, r.width)));
+        pong.padPos = p;
+        thumb.style.left = `${(p * 100).toFixed(1)}%`;
+        const now = performance.now();
+        if (now - pong.lastPadSent >= 16) {
+          pong.lastPadSent = now;
+          Connekt.channel('pong_in').post(JSON.stringify({ k: 'pad', p: Number(p.toFixed(4)), ts: gameTs() }), Target.PC);
+        }
+      }
+      pad.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        padPid = e.pointerId;
+        pad.setPointerCapture(e.pointerId);
+        updatePad(e.clientX);
+      });
+      pad.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== padPid) return;
+        e.preventDefault();
+        updatePad(e.clientX);
+      });
+      pad.addEventListener('pointerup', (e) => { if (e.pointerId === padPid) padPid = null; });
+      pad.addEventListener('pointercancel', (e) => { if (e.pointerId === padPid) padPid = null; });
+
+      $('pongSmashBtn').addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        Connekt.channel('pong_in').post(JSON.stringify({ k: 'smash', ts: gameTs() }), Target.PC);
+        if (navigator.vibrate) navigator.vibrate(20);
+      });
+      $('pongMatchBtn').addEventListener('click', () => {
+        Connekt.channel('pong_in').post(JSON.stringify({ k: 'ctl', a: 'match' }), Target.PC);
+      });
+    })();
+
+    // Bench Actions
+    $('benchRttBtn').addEventListener('click', async () => {
+      const btn = $('benchRttBtn');
+      const dst = app.target === Target.ALL ? Target.PC : app.target;
+      btn.disabled = true;
+      const samples = [];
+      try {
+        for (let i = 0; i < 40; i++) {
+          const t0 = performance.now();
+          await Connekt.channel('echo').request(`rtt:${i}`, dst, 4000);
+          samples.push(performance.now() - t0);
+        }
+        samples.sort((a, b) => a - b);
+        const p50 = samples[Math.floor(samples.length * 0.5)];
+        const p95 = samples[Math.floor(samples.length * 0.95)];
+        const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+        $('benchP50').textContent = `${p50.toFixed(1)}ms`;
+        $('benchP95').textContent = `${p95.toFixed(1)}ms`;
+        $('benchAvg').textContent = `${avg.toFixed(1)}ms`;
+        addLog('RPC', `RTT 40x to ${dst}: p50=${p50.toFixed(1)}ms p95=${p95.toFixed(1)}ms`);
+      } catch (err) {
+        toast(`RTT failed: ${err.message || err}`);
+        addLog('ERR', err.message || String(err));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.querySelectorAll('[data-stream-mb]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const mb = Number(btn.dataset.streamMb);
+        const total = mb * 1024 * 1024;
+        const bar = $('benchStreamBar');
+        const res = $('benchStreamResult');
+        res.textContent = `STREAMING ${mb} MB`;
+        bar.style.width = '0%';
+        const chunk = new Uint8Array(64 * 1024);
+        for (let i = 0; i < chunk.length; i++) chunk[i] = (i * 17) & 0xff;
+        const t0 = performance.now();
+        try {
+          const stream = Connekt.channel('stream_demo').openStream(app.target, {
+            filename: `bench-${mb}mb.bin`,
+            mime: 'application/octet-stream',
+            size: String(total),
+          });
+          let sent = 0;
+          while (sent < total) {
+            await stream.write(chunk);
+            sent += chunk.byteLength;
+            bar.style.width = `${Math.round((sent / total) * 100)}%`;
+          }
+          stream.close();
+          const sec = Math.max(0.001, (performance.now() - t0) / 1000);
+          const mbps = (mb / sec).toFixed(1);
+          res.textContent = `${mbps} MB/S`;
+          addLog('STREAM', `Bench stream ${mb} MB -> ${app.target}: ${mbps} MB/s`);
+        } catch (err) {
+          res.textContent = 'FAILED';
+          addLog('ERR', err.message || String(err));
+        }
+      });
+    });
+
+    $('logFilterChips').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-lf]');
+      if (!b) return;
+      app.logFilter = b.dataset.lf;
+      $('logFilterChips').querySelectorAll('[data-lf]').forEach((x) => x.classList.toggle('on', x === b));
+      renderLogs();
+    });
+    $('clearLogBtn').addEventListener('click', () => { app.logs.length = 0; renderLogs(); });
+
+    async function connectHub() {
+      $('nameInput').value = app.myName;
+      try {
+        await Connekt.connect({ appName: app.myName, autoReconnect: true });
+        addLog('SYS', `Connected as ${app.myName} (${Connekt.peerId})`);
+        Connekt.channel('peer_alias').post(JSON.stringify({ peer_id: Connekt.peerId, name: app.myName }), Target.ALL);
+      } catch (err) {
+        addLog('ERR', err.message || String(err));
+      }
+    }
+
+    applyTheme(app.theme, false);
+    renderTargets();
+    renderTopology();
+    renderStatus(Connekt.state);
+    void connectHub();
+  </script>
+</body>
+</html>

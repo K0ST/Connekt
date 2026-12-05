@@ -429,17 +429,24 @@ def main():
         inner = "".join(f'<path d="{d}"/>' for d in paths)
         symbols.append(f'<symbol id="i-{name}" viewBox="0 0 24 24">{inner}</symbol>')
 
-    with open(WEB_INDEX, "r", encoding="utf-8") as f:
-        html = f.read()
     sprite = '<svg xmlns="http://www.w3.org/2000/svg" style="display:none">' + "".join(symbols) + "</svg>"
-    html = inject(html, "ICONS", sprite)
     web_logo, _ = lockup_svg(args.name, "wl", "currentColor", "currentColor", title=False)
-    html = inject(html, "LOGO", web_logo.replace("<svg ", '<svg class="brand-logo" ', 1))
+    web_logo_tag = web_logo.replace("<svg ", '<svg class="brand-logo" ', 1)
     favicon = base64.b64encode(app_icon.encode("utf-8")).decode("ascii")
-    html = inject(html, "FAVICON", f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{favicon}" />')
-    with open(WEB_INDEX, "w", encoding="utf-8") as f:
-        f.write(html)
-    print("updated", os.path.relpath(WEB_INDEX, ROOT))
+    favicon_tag = f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{favicon}" />'
+
+    web_mobile = os.path.join(ROOT, "pc", "connekt-daemon", "src", "web", "mobile.html")
+    for target_html in (WEB_INDEX, web_mobile):
+        if not os.path.exists(target_html):
+            continue
+        with open(target_html, "r", encoding="utf-8") as f:
+            html = f.read()
+        html = inject(html, "ICONS", sprite)
+        html = inject(html, "LOGO", web_logo_tag)
+        html = inject(html, "FAVICON", favicon_tag)
+        with open(target_html, "w", encoding="utf-8") as f:
+            f.write(html)
+        print("updated", os.path.relpath(target_html, ROOT))
 
 
 if __name__ == "__main__":

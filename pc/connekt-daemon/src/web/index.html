@@ -1167,9 +1167,13 @@
       <div class="modal-head">
         <div>
           <div class="card-title">Connect over Wi-Fi</div>
-          <div class="card-desc">Scan with ConnektDemo on your phone</div>
+          <div id="qrModeDesc" class="card-desc">Scan with your phone camera to join instantly in browser</div>
         </div>
         <button id="qrCloseBtn" class="icon-btn" title="Close"><svg class="i"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="qrModeChips" class="chips" style="margin-bottom:4px">
+        <button class="chip on" data-qr-mode="h5">Instant H5 (No App)</button>
+        <button class="chip" data-qr-mode="ws">Native App (WS)</button>
       </div>
       <div id="qrIpChips" class="chips" hidden></div>
       <div id="qrFrame" class="qr-frame"></div>
@@ -1257,6 +1261,7 @@
       aliases: {},
       lanUrls: [],
       selectedLanUrl: '',
+      qrMode: 'h5',
       calls: new Map(),
       hub: {
         target: '*',
@@ -4347,8 +4352,25 @@
       return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vb} ${vb}" role="img" aria-label="Wi-Fi Pairing QR Code"><rect width="${vb}" height="${vb}" fill="#FFFFFF"/><path d="${d}" fill="#0E0E10"/></svg>`;
     }
 
+    function activeQrUrl() {
+      if (!state.selectedLanUrl) return '';
+      if (state.qrMode === 'h5') {
+        return state.selectedLanUrl
+          .replace(/^wss:\/\//, 'https://')
+          .replace(/^ws:\/\//, 'http://')
+          .replace(/\/ws(\?.*)?$/, '/m');
+      }
+      return state.selectedLanUrl;
+    }
+
     function renderQrModal() {
       const urls = state.lanUrls.length ? state.lanUrls : [];
+      $('qrModeChips').querySelectorAll('[data-qr-mode]').forEach((b) => {
+        b.classList.toggle('on', b.dataset.qrMode === state.qrMode);
+      });
+      $('qrModeDesc').textContent = state.qrMode === 'h5'
+        ? 'Scan with iPhone or Android camera to join as an H5 Peer (no app install)'
+        : 'Scan with native Connekt Android / iOS app to pair WebSocket';
       if (!urls.length) {
         $('qrIpChips').hidden = true;
         $('qrFrame').innerHTML = `<div class="card-desc" style="padding:28px 12px; color:#52525C; text-align:center">No active LAN IPv4 detected.<br/>Connect this PC to Wi-Fi or Ethernet and reopen.</div>`;
@@ -4367,8 +4389,9 @@
       } else {
         chips.hidden = true;
       }
-      $('qrFrame').innerHTML = renderQrSvg(state.selectedLanUrl);
-      $('qrUrlText').textContent = state.selectedLanUrl;
+      const targetUrl = activeQrUrl();
+      $('qrFrame').innerHTML = renderQrSvg(targetUrl);
+      $('qrUrlText').textContent = targetUrl;
       $('qrCopyBtn').disabled = false;
     }
 
@@ -4640,13 +4663,18 @@
       $('qrCloseBtn').addEventListener('click', () => closeQrModal());
       $('qrModal').addEventListener('click', (e) => { if (e.target === $('qrModal')) closeQrModal(); });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('qrModal').hidden) closeQrModal(); });
+      $('qrModeChips').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-qr-mode]');
+        if (b) { state.qrMode = b.dataset.qrMode; renderQrModal(); }
+      });
       $('qrIpChips').addEventListener('click', (e) => {
         const b = e.target.closest('[data-qr-url]');
         if (b) { state.selectedLanUrl = b.dataset.qrUrl; renderQrModal(); }
       });
       $('qrCopyBtn').addEventListener('click', () => {
-        if (!state.selectedLanUrl) return;
-        navigator.clipboard.writeText(state.selectedLanUrl).then(() => toast('Copied LAN URL')).catch(() => {});
+        const targetUrl = activeQrUrl();
+        if (!targetUrl) return;
+        navigator.clipboard.writeText(targetUrl).then(() => toast('Copied URL')).catch(() => {});
       });
       $('sideNav').addEventListener('click', (e) => {
         const b = e.target.closest('[data-tab]');

@@ -1026,3 +1026,38 @@ async fn ws_control_binary_streaming_multicast_and_early_reject() {
     assert_eq!(rhdr.err_code, Some(ErrorCode::StreamRejected));
     assert_eq!(rhdr.err_msg.as_deref(), Some("no videos"));
 }
+
+#[tokio::test]
+async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
+    let daemon = TestDaemon::start().await;
+    let client = reqwest::Client::new();
+
+    let mobile = client.get(daemon.http_url("/m")).send().await.unwrap();
+    assert_eq!(mobile.status(), 200);
+    let mobile_body = mobile.text().await.unwrap();
+    assert!(mobile_body.contains("/sdk/connekt-peer.js"));
+
+    let sdk = client
+        .get(daemon.http_url("/sdk/connekt-peer.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sdk.status(), 200);
+    let ct = sdk
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.contains("javascript"), "unexpected content-type: {ct}");
+    let sdk_body = sdk.text().await.unwrap();
+    assert!(sdk_body.contains("ConnektPeer"));
+
+    let renderers = client
+        .get(daemon.http_url("/sdk/connekt-renderers.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renderers.status(), 200);
+    let r_body = renderers.text().await.unwrap();
+    assert!(r_body.contains("drawEmberArena") && r_body.contains("drawNeonPong"));
+}
