@@ -1,38 +1,42 @@
-# Connekt PC Control API Specification (v1)
+# PC Control API Specification (v1)
 
-> 本文档定义了 `connekt-hub` 对外暴露的本地 **HTTP + WebSocket Control API**。
-> 任何语言编写的 PC 项目（Electron / Node.js / TypeScript / Python / Go / Swift / Flutter Desktop 等）均可将 `connekt-hub` 作为 **Sidecar 子进程** 拉起，通过本接口快速集成多设备管理与双向通信能力。
+> This document specifies the local **HTTP REST + WebSocket Control API** exposed by `connekt-hub`. Any desktop application or tool (Electron, Node.js, TypeScript, Python, Go, Swift, Flutter Desktop, CLI harnesses) can spawn `connekt-hub` as a managed **Sidecar** and control every connected device through this interface.
 
 ---
 
-## 1. 运行方式与默认地址
+## 1. Running `connekt-hub` & Default Endpoints
 
 ```bash
-# 默认监听本机 9527（同时提供 Control API、局域网设备 /ws 接入与内置 Web 调试台）
+# Default: listens on 0.0.0.0:9527 (Control API, LAN /ws device ingress, and Web Debugger)
 connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
+
+# Sidecar mode: ephemeral port + single JSON ready line on stdout
+connekt-hub-headless --listen 127.0.0.1:0 --ready-json
 ```
 
-- **HTTP API Base URL**：`http://127.0.0.1:9527/api/v1`
-- **实时双向事件流 WebSocket**：`ws://127.0.0.1:9527/api/v1/control`
-- **内置 Web 调试台（Demo UI）**：`http://127.0.0.1:9527/`
+- **HTTP REST Base URL**: `http://127.0.0.1:9527/api/v1`
+- **Real-time Control WebSocket**: `ws://127.0.0.1:9527/api/v1/control`
+- **Embedded Web Debugger (full build)**: `http://127.0.0.1:9527/`
+- **Zero-install Mobile H5 Companion (full build)**: `http://127.0.0.1:9527/m`
+- **Browser Peer SDK Module (full & headless)**: `http://127.0.0.1:9527/sdk/connekt-peer.js`
 
-> Payload 编码约定：由于底层协议 `payload` 为任意二进制字节，JSON API 中统一使用 **`payload_encoding`** 字段指明格式：
-> - `"utf8"`（默认，适合 JSON / 文本 / 日志，直接写字符串）
-> - `"base64"`（适合任意二进制数据，如图片、Protobuf、压缩包）
+> **Payload encoding**: Because wire payloads are arbitrary bytes, JSON endpoints accept `payload_encoding`:
+> - `"utf8"` (default) — UTF-8 text or JSON strings.
+> - `"base64"` — Arbitrary binary data (images, Protobuf, archives).
 
 ---
 
 ## 2. HTTP REST API
 
-### 2.1 健康检查与状态
+### 2.1 Health & Transport Status
 
 `GET /api/v1/health`
 
-**响应 `200 OK`：**
 ```json
 {
   "status": "ok",
   "version": "0.1.0",
+  "web_ui": true,
   "uptime_ms": 48210,
   "transports": {
     "adb": { "enabled": true, "connected_devices": 2, "reverse_port": 19527 },
@@ -42,25 +46,25 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-### 2.2 获取在线节点（设备 / App）列表
+### 2.2 List Online Peers
 
 `GET /api/v1/peers`
 
-**响应 `200 OK`：**
 ```json
 {
   "peers": [
     {
       "peer_id": "a1b2c3d4/com.demo.shop",
       "device_id": "dev-9f8e7d6c",
-      "serial": "AAA",
+      "serial": "DEVICE_SERIAL",
       "package_name": "com.demo.shop",
       "app_name": "Demo Shop",
       "process_name": "com.demo.shop",
       "pid": 14820,
-      "model": "Xiaomi 14",
-      "manufacturer": "Xiaomi",
-      "os_version": "14",
+      "platform": "android",
+      "model": "Pixel 9",
+      "manufacturer": "Google",
+      "os_version": "15",
       "transports": ["adb", "lan"],
       "active_transport": "adb",
       "connected_at_ms": 1764759600000
@@ -69,11 +73,10 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-### 2.3 单向发送数据（数据型：`send`）
+### 2.3 Send Unidirectional Message (`send`)
 
 `POST /api/v1/send`
 
-**请求体：**
 ```json
 {
   "dst": "a1b2c3d4/com.demo.shop",
@@ -82,12 +85,13 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
   "payload": "{\"action\":\"refresh\"}"
 }
 ```
-- `dst` 支持三种形式：
-  - 单个 `peer_id`（单播）
-  - `"*"`（广播给全部在线 App）
-  - 字符串数组 `["peerA", "peerB"]`（一对多子集组播，Hub 自动去重并零拷贝扇出）
 
-**响应 `200 OK`：**
+`dst` accepts:
+- A single `peer_id` (unicast)
+- `"*"` (broadcast to all online peers)
+- A string array `["peerA", "peerB"]` (zero-copy subset multicast)
+
+**Response (`200 OK`)**:
 ```json
 {
   "ok": true,
@@ -95,11 +99,10 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-### 2.4 请求-响应命令（命令型：`request`）
+### 2.4 Request / Response (`request`)
 
 `POST /api/v1/request`
 
-**请求体：**
 ```json
 {
   "dst": "a1b2c3d4/com.demo.shop",
@@ -110,7 +113,7 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-**成功响应 `200 OK`：**
+**Success (`200 OK`)**:
 ```json
 {
   "ok": true,
@@ -121,7 +124,7 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-**业务错误 / 节点离线 / 超时响应 `200 OK`（或 `504`/`404` 携带标准错误体）：**
+**Error (`PEER_OFFLINE`, `TIMEOUT`, `NO_HANDLER`, etc.)**:
 ```json
 {
   "ok": false,
@@ -132,33 +135,20 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 
 ---
 
-## 3. WebSocket 实时控制流 (`WS /api/v1/control`)
+## 3. Real-Time Control WebSocket (`WS /api/v1/control`)
 
-适合需要**实时接收高频推送**（如抓包、日志流、拓扑流量遥测、设备上下线事件）、**响应来自 Android 的 `REQ` 请求**，以及进行**零 Base64 开销的双向二进制流式传输**的外部 PC 客户端。控制消息使用 JSON 文本帧，流式数据分片使用 WebSocket **Binary 帧**。
+Use `/api/v1/control` for high-frequency inbound telemetry, peer online/offline events, responding to peer-initiated `REQ` calls, and **zero-Base64 binary streaming** (control commands use JSON text frames; stream chunks use raw WebSocket **Binary frames**).
 
-### 3.1 Daemon → 外部 PC 客户端（事件推送）
+### 3.1 Hub → Control Client (Events)
 
-#### 1) 初始同步 / 节点变更
+#### 1) Peer Topology Events
 ```json
-{
-  "event": "peer_list",
-  "peers": [ ... ]
-}
-```
-```json
-{
-  "event": "peer_online",
-  "peer": { ... }
-}
-```
-```json
-{
-  "event": "peer_offline",
-  "peer_id": "a1b2c3d4/com.demo.shop"
-}
+{ "event": "peer_list", "peers": [ ... ] }
+{ "event": "peer_online", "peer": { ... } }
+{ "event": "peer_offline", "peer_id": "a1b2c3d4/com.demo.shop" }
 ```
 
-#### 2) 收到来自 Android 的单向消息 (`DATA`)
+#### 2) Inbound Message (`DATA`)
 ```json
 {
   "event": "message",
@@ -171,7 +161,7 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-#### 3) 收到来自 Android 的请求 (`REQ`)
+#### 3) Inbound Request (`REQ`)
 ```json
 {
   "event": "request",
@@ -183,7 +173,7 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-#### 4) 路由遥测事件（需 `subscribe` 时开启 `include_traffic: true`）
+#### 4) Routing Traffic Telemetry (opt-in via `include_traffic: true`)
 ```json
 {
   "event": "traffic",
@@ -198,10 +188,10 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
   "ts_ms": 1764759612400
 }
 ```
-> `kind` 取值为 `"data"` / `"req"` / `"resp"` / `"stream"`；`dsts` 仅在子集组播时出现。
+`kind` is `"data"`, `"req"`, `"resp"`, or `"stream"`.
 
-#### 5) 实时流生命周期事件（`stream_open` / Binary 分片 / `stream_close`）
-- **收到对端开流**（客户端已通过 `register_stream` 注册该 `ch`）：
+#### 5) Binary Stream Lifecycle (`stream_open` / Binary Chunks / `stream_close`)
+- **Inbound stream open** (after calling `register_stream` for `ch`):
   ```json
   {
     "event": "stream_open",
@@ -211,11 +201,11 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
     "meta": { "name": "dump.hprof", "mime": "application/octet-stream" }
   }
   ```
-- **收到流数据分片（WebSocket Binary Frame，零 Base64 / 零 JSON）**：
+- **Inbound chunk (WebSocket Binary Frame — zero Base64 / zero JSON)**:
   ```text
-  [ 4 字节大端序 stream_id (u32) ][ 原始分片字节 (raw payload) ]
+  [ 4-byte Big-Endian stream_id (u32) ][ raw chunk payload bytes ]
   ```
-- **流结束或被远端拒绝/取消**：
+- **Stream close / reject / cancel**:
   ```json
   {
     "event": "stream_close",
@@ -226,9 +216,9 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
   }
   ```
 
-### 3.2 外部 PC 客户端 → Daemon（控制指令）
+### 3.2 Control Client → Hub (Actions)
 
-#### 1) 按频道/节点过滤订阅及开启流量遥测
+#### 1) Subscribe & Filter
 ```json
 {
   "action": "subscribe",
@@ -238,7 +228,7 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-#### 2) 发送单向消息 (`send`，支持单播 / 子集数组 / `"*"`)
+#### 2) Send Message (`send` — unicast, array, or `"*"`)
 ```json
 {
   "action": "send",
@@ -249,7 +239,7 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 }
 ```
 
-#### 3) 发起请求并等待结果 (`request`)
+#### 3) Initiate Request (`request`)
 ```json
 {
   "action": "request",
@@ -261,7 +251,7 @@ connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
   "timeout_ms": 5000
 }
 ```
-Daemon 收到响应后返回：
+The Hub replies with:
 ```json
 {
   "event": "request_result",
@@ -272,7 +262,7 @@ Daemon 收到响应后返回：
 }
 ```
 
-#### 4) 回复 Android 发起的请求 (`respond`)
+#### 4) Respond to Peer Request (`respond`)
 ```json
 {
   "action": "respond",
@@ -285,9 +275,9 @@ Daemon 收到响应后返回：
 }
 ```
 
-#### 5) 二进制流式发送与接收 (`stream_open` / `register_stream` / Binary / `stream_close`)
-- **注册入站流处理器**：`{"action":"register_stream","ch":"files"}`（反注册：`unregister_stream`）。
-- **发起 0-RTT 出站流**（`dst` 支持单个 `peer_id`、数组或 `"*"`）：
+#### 5) Binary Streams (`register_stream` / `stream_open` / Binary / `stream_close`)
+- Register inbound stream channel: `{"action":"register_stream","ch":"files"}` (`unregister_stream` to remove).
+- Open 0-RTT outbound stream (`dst` supports single `peer_id`, array, or `"*"`):
   ```json
   {
     "action": "stream_open",
@@ -297,39 +287,37 @@ Daemon 收到响应后返回：
     "meta": { "mime": "image/png" }
   }
   ```
-- **发送数据分片**：直接发送 WebSocket **Binary Frame**：`[4-byte BE stream_id][raw bytes]`（建议每片 ≤ 64 KiB）。
-- **正常关闭 / 异常中止 / 拒绝入站流**：
+- Write chunks via WebSocket **Binary Frame**: `[4-byte BE stream_id][raw bytes]` (recommended ≤ 64 KiB per frame).
+- Close cleanly or abort/reject:
   ```json
   { "action": "stream_close", "stream_id": 10, "ok": true }
-  ```
-  ```json
   { "action": "stream_close", "stream_id": 7, "ok": false, "err_code": "STREAM_REJECTED", "err_msg": "unsupported mime" }
   ```
 
 ---
 
-## 4. 跨语言集成极简示例
+## 4. Minimal Raw Examples
 
-### TypeScript / Electron
+::: tip Prefer the Official SDKs
+For production integrations, use [`@connekt/client`](/sdks/typescript) or [`connekt` (Python)](/sdks/python) instead of writing raw HTTP/WS code by hand.
+:::
+
+### Raw Browser / Node WebSocket
 ```ts
 const ws = new WebSocket("ws://127.0.0.1:9527/api/v1/control");
 ws.onmessage = (e) => {
   const msg = JSON.parse(e.data);
   if (msg.event === "message" && msg.ch === "network") {
-    console.log("抓包数据:", msg.src, msg.payload);
+    console.log("Packet:", msg.src, msg.payload);
   }
 };
 ```
 
-### Python
+### Raw Python HTTP
 ```python
-import requests
+import json, urllib.request
 
-peers = requests.get("http://127.0.0.1:9527/api/v1/peers").json()["peers"]
-resp = requests.post("http://127.0.0.1:9527/api/v1/request", json={
-    "dst": peers[0]["peer_id"],
-    "ch": "layout",
-    "payload": '{"cmd":"dump"}',
-    "timeout_ms": 3000,
-}).json()
+with urllib.request.urlopen("http://127.0.0.1:9527/api/v1/peers") as r:
+    peers = json.loads(r.read())["peers"]
+print("Online peers:", [p["peer_id"] for p in peers])
 ```

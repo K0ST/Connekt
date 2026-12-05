@@ -1,6 +1,6 @@
 # Releasing Connekt SDKs
 
-Connekt uses a single canonical version stored in [`VERSION`](../VERSION) across the Rust Hub and all client SDKs:
+Connekt uses a single canonical version stored in [`VERSION`](https://github.com/K0ST/Connekt/blob/main/VERSION) across the Rust Hub and all client SDKs:
 
 | Component | Path | Artifact / Package | Registry / Channel |
 | :--- | :--- | :--- | :--- |

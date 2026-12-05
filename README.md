@@ -25,12 +25,12 @@
 </p>
 
 <p align="center">
+  <a href="https://connekt.mobra.dev"><strong>Website &amp; Docs</strong></a> &nbsp;&middot;&nbsp;
   <a href="#why-connekt">Why Connekt</a> &nbsp;&middot;&nbsp;
   <a href="#primitives">Primitives</a> &nbsp;&middot;&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp;
   <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
-  <a href="#interactive-demos">Demos</a> &nbsp;&middot;&nbsp;
-  <a href="#documentation">Docs</a>
+  <a href="#interactive-demos">Demos</a>
 </p>
 
 <br />
@@ -395,11 +395,13 @@ connekt/
 
 ## Documentation
 
-- **[Unified API Contract](docs/api.md)** — Cross-platform API across all 6 targets.
-- **[Wire Protocol Specification](docs/protocol.md)** — Compact binary framing, header layout, and stream lifecycle.
-- **[PC Control API](docs/control-api.md)** — REST endpoints, `/api/v1/control` WS events, and binary streams.
-- **[Releasing Guide](docs/releasing.md)** — Local staging, consumer tests, and registry publishing.
-- **[JS / TS SDK Guide](clients/js/README.md)** · **[Python SDK Guide](clients/python/README.md)** · **[Design System](docs/design-system.md)**
+Full guides, SDK tutorials, and searchable specs are hosted at **[connekt.mobra.dev](https://connekt.mobra.dev)**:
+
+- **[Unified API Contract](https://connekt.mobra.dev/api)** ([`docs/api.md`](docs/api.md)) — Cross-platform API across all 6 targets.
+- **[Wire Protocol Specification](https://connekt.mobra.dev/protocol)** ([`docs/protocol.md`](docs/protocol.md)) — Compact binary framing, header layout, and stream lifecycle.
+- **[PC Control API](https://connekt.mobra.dev/control-api)** ([`docs/control-api.md`](docs/control-api.md)) — REST endpoints, `/api/v1/control` WS events, and binary streams.
+- **[Releasing Guide](https://connekt.mobra.dev/releasing)** ([`docs/releasing.md`](docs/releasing.md)) — Local staging, consumer tests, and automated CI publishing.
+- **[Design System](https://connekt.mobra.dev/design-system)** ([`docs/design-system.md`](docs/design-system.md)) · **[JS / TS SDK](https://connekt.mobra.dev/sdks/typescript)** · **[Python SDK](https://connekt.mobra.dev/sdks/python)** · **[Android SDK](https://connekt.mobra.dev/sdks/android)** · **[iOS SDK](https://connekt.mobra.dev/sdks/ios)** · **[Rust Core](https://connekt.mobra.dev/sdks/rust)**
 
 ---
 

@@ -1,4 +1,4 @@
-.PHONY: help check release-local server server-headless demo-android demo-ios ios-sim build-js brand e2e
+.PHONY: help check release-local server server-headless demo-android demo-ios ios-sim docs docs-build build-js brand e2e
 
 help:
 	@echo "Connekt Developer Shortcuts:"
@@ -9,6 +9,8 @@ help:
 	@echo "  make demo-android     Install Android demo apps (appA & appB) to connected device via ADB"
 	@echo "  make demo-ios         Open ConnektDemo.xcodeproj in Xcode"
 	@echo "  make ios-sim          Build ConnektDemo for iOS Simulator via CLI"
+	@echo "  make docs             Run Connekt VitePress documentation site locally"
+	@echo "  make docs-build       Build static Connekt documentation site"
 	@echo "  make build-js         Compile @connekt/client dist/ and embedded browser bundle"
 	@echo "  make brand            Regenerate brand SVG/PNG/Android/Web icons"
 	@echo "  make e2e              Run live Android device E2E regression (tools/check/e2e-device.py)"
@@ -42,3 +44,9 @@ demo-ios:
 
 ios-sim:
 	xcodebuild -project examples/ios-demo/ConnektDemo.xcodeproj -scheme ConnektDemo -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/connekt-ios-dd build
+
+docs:
+	npm --prefix docs run dev
+
+docs-build:
+	npm --prefix docs run build
