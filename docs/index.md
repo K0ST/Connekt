@@ -17,8 +17,8 @@ hero:
       text: API Reference
       link: /api
     - theme: alt
-      text: Interactive Demos
-      link: /guide/demos
+      text: Architecture
+      link: /guide/architecture
     - theme: alt
       text: GitHub
       link: https://github.com/K0ST/Connekt

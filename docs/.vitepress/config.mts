@@ -6,6 +6,7 @@ export default defineConfig({
   lang: 'en-US',
   cleanUrls: true,
   lastUpdated: true,
+  srcExclude: ['releasing.md'],
 
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
@@ -47,16 +48,13 @@ export default defineConfig({
       },
       {
         text: 'Reference',
-        activeMatch: '/(api|protocol|control-api|design-system|releasing)',
+        activeMatch: '/(api|protocol|control-api)',
         items: [
           { text: 'Unified API Contract', link: '/api' },
           { text: 'Wire Protocol (CK v1)', link: '/protocol' },
           { text: 'PC Control API', link: '/control-api' },
-          { text: 'Design System', link: '/design-system' },
-          { text: 'Releasing & Verification', link: '/releasing' },
         ],
       },
-      { text: 'Demos', link: '/guide/demos' },
       {
         text: 'v0.1.0',
         items: [
@@ -77,7 +75,6 @@ export default defineConfig({
           { text: 'Getting Started', link: '/guide/getting-started' },
           { text: 'Architecture & Failover', link: '/guide/architecture' },
           { text: 'Production No-Op Builds', link: '/guide/no-op' },
-          { text: 'Interactive Demos', link: '/guide/demos' },
         ],
       },
       {
@@ -96,8 +93,6 @@ export default defineConfig({
           { text: 'Unified API Contract', link: '/api' },
           { text: 'Wire Protocol (CK v1)', link: '/protocol' },
           { text: 'PC Control API', link: '/control-api' },
-          { text: 'Design System', link: '/design-system' },
-          { text: 'Releasing & Verification', link: '/releasing' },
         ],
       },
     ],

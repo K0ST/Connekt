@@ -10,7 +10,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/K0ST/Connekt"
-homepage = "https://github.com/K0ST/Connekt"
+homepage = "https://connekt.mobra.dev"
 
 [workspace.dependencies]
 async-trait = "0.1"

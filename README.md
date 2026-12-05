@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://github.com/K0ST/Connekt/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/K0ST/Connekt/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
   <a href="https://github.com/K0ST/Connekt/releases/latest"><img src="https://img.shields.io/github/v/release/K0ST/Connekt?style=flat-square&label=release&color=FF5A1F" alt="Latest Release" /></a>
+  <a href="https://connekt.mobra.dev"><img src="https://img.shields.io/badge/docs-connekt.mobra.dev-1D4ED8?style=flat-square" alt="Documentation Website" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/K0ST/Connekt?style=flat-square&color=161619" alt="MIT License" /></a>
 </p>
 
@@ -387,21 +388,21 @@ connekt/
 │   ├── js/                  # @connekt/client
 │   └── python/              # connekt
 ├── examples/                # Isolated demos (android-demo, ios-demo, web-demo)
-├── docs/                    # Protocol, API contract, Control API, releasing & design docs
-└── tools/                   # check, release, brand asset generation & dev utilities
+├── docs/                    # Website & SDK documentation (https://connekt.mobra.dev)
+└── tools/                   # Verification & release scripts
 ```
 
 ---
 
 ## Documentation
 
-Full guides, SDK tutorials, and searchable specs are hosted at **[connekt.mobra.dev](https://connekt.mobra.dev)**:
+Full guides, SDK tutorials, and searchable API references are hosted at **[connekt.mobra.dev](https://connekt.mobra.dev)**:
 
+- **[Getting Started](https://connekt.mobra.dev/guide/getting-started)** & **[Architecture & Failover](https://connekt.mobra.dev/guide/architecture)**
 - **[Unified API Contract](https://connekt.mobra.dev/api)** ([`docs/api.md`](docs/api.md)) — Cross-platform API across all 6 targets.
 - **[Wire Protocol Specification](https://connekt.mobra.dev/protocol)** ([`docs/protocol.md`](docs/protocol.md)) — Compact binary framing, header layout, and stream lifecycle.
 - **[PC Control API](https://connekt.mobra.dev/control-api)** ([`docs/control-api.md`](docs/control-api.md)) — REST endpoints, `/api/v1/control` WS events, and binary streams.
-- **[Releasing Guide](https://connekt.mobra.dev/releasing)** ([`docs/releasing.md`](docs/releasing.md)) — Local staging, consumer tests, and automated CI publishing.
-- **[Design System](https://connekt.mobra.dev/design-system)** ([`docs/design-system.md`](docs/design-system.md)) · **[JS / TS SDK](https://connekt.mobra.dev/sdks/typescript)** · **[Python SDK](https://connekt.mobra.dev/sdks/python)** · **[Android SDK](https://connekt.mobra.dev/sdks/android)** · **[iOS SDK](https://connekt.mobra.dev/sdks/ios)** · **[Rust Core](https://connekt.mobra.dev/sdks/rust)**
+- **SDK Guides**: **[iOS](https://connekt.mobra.dev/sdks/ios)** · **[Android](https://connekt.mobra.dev/sdks/android)** · **[TypeScript & Web](https://connekt.mobra.dev/sdks/typescript)** · **[Python](https://connekt.mobra.dev/sdks/python)** · **[Rust](https://connekt.mobra.dev/sdks/rust)**
 
 ---
 

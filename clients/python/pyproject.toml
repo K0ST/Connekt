@@ -25,7 +25,7 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/K0ST/Connekt"
+Homepage = "https://connekt.mobra.dev"
 Repository = "https://github.com/K0ST/Connekt"
 
 [tool.setuptools.packages.find]

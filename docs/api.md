@@ -4,42 +4,17 @@
 
 ---
 
-## 1. Repository Layout & Published Artifacts
+## 1. Published SDK Packages
 
-```text
-connekt/
-├── Package.swift                  # Root SwiftPM entry point (https://github.com/K0ST/Connekt.git)
-├── server/
-│   ├── connekt-core/              # Rust Hub library (crates.io: connekt-core)
-│   └── connekt-hub/               # PC Hub / Sidecar binaries (GitHub Releases)
-├── clients/
-│   ├── android/                   # Maven Central: dev.mobra.connekt:connekt-sdk & connekt-sdk-no-op
-│   │   ├── connekt-sdk/           # Android Peer SDK (Kotlin: dev.mobra.connekt)
-│   │   └── connekt-sdk-no-op/     # Android Release No-Op stub (100% API mirror)
-│   ├── ios/                       # SwiftPM: Connekt & ConnektNoOp
-│   │   ├── Package.swift          # Local development Swift Package
-│   │   ├── Sources/Connekt/       # iOS Peer SDK (Swift, zero dependencies + PrivacyInfo)
-│   │   ├── Sources/ConnektNoOp/   # iOS Release No-Op stub (100% API mirror)
-│   │   └── Tests/                 # ConnektTests + ConnektNoOpTests contract suites
-│   ├── js/                        # npm: @connekt/client
-│   │   └── src/
-│   │       ├── common.ts          # Shared value types (Target / Payload / Error / PeerInfo)
-│   │       ├── index.ts           # PC Control SDK (@connekt/client)
-│   │       ├── peer.ts            # Browser / H5 Peer SDK (@connekt/client/peer)
-│   │       └── sidecar.ts         # Node Sidecar supervisor (@connekt/client/sidecar)
-│   └── python/                    # PyPI: connekt (Python Control SDK + Sidecar)
-├── examples/                      # Isolated demos (android-demo / ios-demo / web-demo)
-├── docs/
-│   ├── api.md                     # This document: Cross-platform API contract
-│   ├── protocol.md                # CK v1 binary wire protocol
-│   ├── control-api.md             # Hub HTTP + Control WebSocket API
-│   ├── releasing.md               # Release & verification guide
-│   └── design-system.md           # Visual & brand specification
-└── tools/
-    ├── check/check-all.sh         # Full cross-platform verification suite
-    ├── release/release-local.sh   # Local packaging & isolated consumer tests
-    └── brand/                     # Brand icon & asset generator
-```
+| Target | Package / Artifact | Registry | Role |
+| :--- | :--- | :--- | :--- |
+| **Android (Kotlin)** | `dev.mobra.connekt:connekt-sdk`<br>`dev.mobra.connekt:connekt-sdk-no-op` | Maven Central | Peer SDK (+ Release No-Op) |
+| **iOS / macOS (Swift)** | `Connekt` / `ConnektNoOp` (`https://github.com/K0ST/Connekt.git`) | SwiftPM | Peer SDK (+ Release No-Op) |
+| **Browser / H5 (TS)** | `@connekt/client/peer` (or `/sdk/connekt-peer.js`) | npm | Peer SDK |
+| **PC TypeScript / Node** | `@connekt/client` & `@connekt/client/sidecar` | npm | Control SDK & Sidecar |
+| **PC Python 3.9+** | `connekt` | PyPI | Control SDK & Sidecar |
+| **PC Rust** | `connekt-core` | crates.io | Embedded Hub Core |
+| **PC Hub Binary** | `connekt-hub` & `connekt-hub-headless` | GitHub Releases | Standalone Hub / Sidecar |
 
 ---
 

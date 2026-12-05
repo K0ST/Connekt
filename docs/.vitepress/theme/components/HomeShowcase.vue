@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import ThemeDiagram from './ThemeDiagram.vue'
-import MobileShowcase from './MobileShowcase.vue'
 </script>
 
 <template>
@@ -74,12 +73,48 @@ import MobileShowcase from './MobileShowcase.vue'
   </section>
 
   <section class="ck-home-section" style="margin-bottom: 64px;">
-    <div class="ck-section-kicker">NATIVE REFERENCE APPS</div>
-    <h2 class="ck-section-title">Battle-tested across real iOS, Android, Web &amp; PC hardware.</h2>
+    <div class="ck-section-kicker">CHOOSE YOUR SDK</div>
+    <h2 class="ck-section-title">Drop-in packages across mobile, web, and desktop.</h2>
     <p class="ck-section-desc">
-      Explore five live cross-platform scenes — Live Topology, File Drop, 24fps Live Video Broadcast, 4-Player Ember Arena,
-      and 4-Wall Neon Pong — sharing one unified design system.
+      Every SDK shares the exact same channel semantics, value types, and wire framing — pick your target to start integrating.
     </p>
-    <MobileShowcase />
+    <div class="ck-sdk-grid">
+      <a class="ck-sdk-card" href="/sdks/ios">
+        <span class="ck-prim-badge">SWIFT · iOS 15+ / macOS 13+</span>
+        <h3>iOS SDK</h3>
+        <p>usbmuxd USB + optional LAN/Bonjour failover with <code>ConnektNoOp</code> release stub.</p>
+        <div class="ck-prim-api">.package(url: ".../K0ST/Connekt.git")</div>
+      </a>
+      <a class="ck-sdk-card" href="/sdks/android">
+        <span class="ck-prim-badge">KOTLIN · API 21+</span>
+        <h3>Android SDK</h3>
+        <p>Zero-root ADB reverse auto-init + LAN hot-standby with <code>connekt-sdk-no-op</code>.</p>
+        <div class="ck-prim-api">dev.mobra.connekt:connekt-sdk:0.1.0</div>
+      </a>
+      <a class="ck-sdk-card" href="/sdks/typescript">
+        <span class="ck-prim-badge">TS / JS · NODE &amp; BROWSER</span>
+        <h3>TypeScript &amp; Web</h3>
+        <p>PC Control API, managed Sidecar supervisor, and Browser/H5 Peer in one 0-dep package.</p>
+        <div class="ck-prim-api">npm install @connekt/client</div>
+      </a>
+      <a class="ck-sdk-card" href="/sdks/python">
+        <span class="ck-prim-badge">PYTHON 3.9+ · STDLIB ONLY</span>
+        <h3>Python SDK</h3>
+        <p>Zero-dependency PC Control client and Sidecar launcher for automation &amp; QA rigs.</p>
+        <div class="ck-prim-api">pip install connekt</div>
+      </a>
+      <a class="ck-sdk-card" href="/sdks/rust">
+        <span class="ck-prim-badge">RUST · TOKIO ASYNC</span>
+        <h3>Rust Core</h3>
+        <p>Embed the full multi-link Hub router directly inside any Rust app or CLI tool.</p>
+        <div class="ck-prim-api">cargo add connekt-core</div>
+      </a>
+      <a class="ck-sdk-card" href="/api">
+        <span class="ck-prim-badge">SPECIFICATIONS</span>
+        <h3>API &amp; Wire Protocol</h3>
+        <p>Unified cross-platform API matrix, CK v1 binary framing, and PC HTTP/WS Control API.</p>
+        <div class="ck-prim-api">Explore Reference →</div>
+      </a>
+    </div>
   </section>
 </template>
