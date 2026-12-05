@@ -4,6 +4,7 @@ export default defineConfig({
   title: 'Connekt',
   description: 'High-efficiency, zero-config USB + LAN cross-device communication SDK for PC, Android, iOS, and Web.',
   lang: 'en-US',
+  appearance: true,
   cleanUrls: true,
   lastUpdated: true,
   srcExclude: ['releasing.md', 'design-system.md'],

@@ -13,14 +13,9 @@
   --vp-c-bg-alt: #F4F4F6;
   --vp-c-bg-elv: #FFFFFF;
   --vp-c-bg-soft: #F4F4F6;
-  --vp-c-border: #DEDEE3;
-  --vp-c-divider: #ECECEF;
-  --vp-c-gutter: #ECECEF;
-
-  --vp-home-hero-name-color: transparent;
-  --vp-home-hero-name-background: linear-gradient(120deg, #161619 10%, #FF5A1F 95%);
-  --vp-home-hero-image-background-image: radial-gradient(circle at 50% 50%, rgba(255, 90, 31, 0.22), rgba(59, 130, 246, 0.08) 55%, transparent 72%);
-  --vp-home-hero-image-filter: blur(52px);
+  --vp-c-border: #E4E4E9;
+  --vp-c-divider: #EAEAEF;
+  --vp-c-gutter: #EAEAEF;
 
   --vp-button-brand-border: transparent;
   --vp-button-brand-text: #FFFFFF;
@@ -40,16 +35,13 @@
   --vp-c-brand-soft: rgba(255, 90, 31, 0.16);
 
   /* Obsidian Graphite Palette */
-  --vp-c-bg: #0E0E10;
-  --vp-c-bg-alt: #161619;
-  --vp-c-bg-elv: #1D1D22;
-  --vp-c-bg-soft: #161619;
-  --vp-c-border: #27272D;
-  --vp-c-divider: #202025;
-  --vp-c-gutter: #202025;
-
-  --vp-home-hero-name-background: linear-gradient(120deg, #FFFFFF 15%, #FF7A45 90%);
-  --vp-home-hero-image-background-image: radial-gradient(circle at 50% 50%, rgba(255, 90, 31, 0.28), rgba(59, 130, 246, 0.1) 58%, transparent 74%);
+  --vp-c-bg: #070709;
+  --vp-c-bg-alt: #0C0C0F;
+  --vp-c-bg-elv: #101014;
+  --vp-c-bg-soft: #0E0E12;
+  --vp-c-border: #1C1C23;
+  --vp-c-divider: #1C1C23;
+  --vp-c-gutter: #1C1C23;
 }
 
 /* Oxanium brand wordmark in Navbar */
@@ -60,43 +52,19 @@
   font-size: 18px;
 }
 
-.VPHomeHero .name,
 .vp-doc h1,
 .vp-doc h2 {
   font-family: 'Space Grotesk', 'Inter', sans-serif;
   letter-spacing: -0.02em;
 }
 
-.VPHomeHero .name {
-  font-family: 'Oxanium', 'Space Grotesk', sans-serif;
-  font-weight: 700;
-}
-
-/* Crisp cards */
-.VPFeature {
-  border-radius: 14px !important;
-  border: 1px solid var(--vp-c-border) !important;
-  background-color: var(--vp-c-bg-elv) !important;
-  transition: border-color 0.2s ease, transform 0.2s ease;
-}
-
-.VPFeature:hover {
-  border-color: var(--vp-c-brand-2) !important;
-  transform: translateY(-2px);
-}
-
-/* Dual-theme diagram utility */
+/* Dual-theme diagram utility (used in guide pages) */
 .ck-diagram-wrap {
   margin: 24px 0;
-  border-radius: 16px;
+  border-radius: 6px;
   overflow: hidden;
   border: 1px solid var(--vp-c-border);
   background: var(--vp-c-bg-elv);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.08);
-}
-
-.dark .ck-diagram-wrap {
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
 }
 
 .ck-diagram-wrap img {
@@ -115,194 +83,4 @@
 
 .dark .ck-only-light {
   display: none !important;
-}
-
-/* Home custom showcase sections */
-.ck-home-section {
-  max-width: 1152px;
-  margin: 56px auto 0;
-  padding: 0 24px;
-}
-
-@media (min-width: 640px) {
-  .ck-home-section {
-    padding: 0 48px;
-  }
-}
-
-@media (min-width: 960px) {
-  .ck-home-section {
-    padding: 0 64px;
-  }
-}
-
-.ck-section-kicker {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--vp-c-brand-1);
-  margin-bottom: 8px;
-}
-
-.ck-section-title {
-  font-family: 'Space Grotesk', sans-serif;
-  font-size: 28px;
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
-  margin: 0 0 10px !important;
-  padding-top: 0 !important;
-  border-top: none !important;
-  color: var(--vp-c-text-1);
-}
-
-.ck-section-desc {
-  font-size: 16px;
-  line-height: 1.65;
-  color: var(--vp-c-text-2);
-  margin: 0 0 24px;
-  max-width: 720px;
-}
-
-/* Registry pills strip */
-.ck-registry-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 20px;
-}
-
-.ck-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 13px;
-  border-radius: 999px;
-  border: 1px solid var(--vp-c-border);
-  background: var(--vp-c-bg-elv);
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 12.5px;
-  color: var(--vp-c-text-1);
-  text-decoration: none !important;
-  transition: border-color 0.18s ease, background-color 0.18s ease;
-}
-
-.ck-pill:hover {
-  border-color: var(--vp-c-brand-2);
-  background: var(--vp-c-brand-soft);
-}
-
-.ck-pill-tag {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--vp-c-brand-soft);
-  color: var(--vp-c-brand-1);
-}
-
-/* SDK chooser cards */
-.ck-sdk-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 16px;
-  margin-top: 20px;
-}
-
-@media (min-width: 768px) {
-  .ck-sdk-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.ck-sdk-card {
-  display: flex;
-  flex-direction: column;
-  padding: 20px;
-  border-radius: 14px;
-  border: 1px solid var(--vp-c-border);
-  background: var(--vp-c-bg-elv);
-  text-decoration: none !important;
-  transition: border-color 0.2s ease, transform 0.2s ease;
-}
-
-.ck-sdk-card:hover {
-  border-color: var(--vp-c-brand-2);
-  transform: translateY(-2px);
-}
-
-.ck-sdk-card h3 {
-  font-family: 'Space Grotesk', sans-serif;
-  font-size: 17px;
-  font-weight: 600;
-  margin: 0 0 8px;
-  color: var(--vp-c-text-1);
-}
-
-.ck-sdk-card p {
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--vp-c-text-2);
-  margin: 0 0 14px;
-  flex: 1;
-}
-
-/* Primitives table enhancement */
-.ck-primitives-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 16px;
-  margin-top: 20px;
-}
-
-@media (min-width: 768px) {
-  .ck-primitives-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.ck-prim-card {
-  padding: 20px;
-  border-radius: 14px;
-  border: 1px solid var(--vp-c-border);
-  background: var(--vp-c-bg-elv);
-}
-
-.ck-prim-badge {
-  display: inline-block;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: var(--vp-c-brand-soft);
-  color: var(--vp-c-brand-1);
-  margin-bottom: 10px;
-}
-
-.ck-prim-card h3 {
-  font-family: 'Space Grotesk', sans-serif;
-  font-size: 17px;
-  font-weight: 600;
-  margin: 0 0 8px;
-  color: var(--vp-c-text-1);
-}
-
-.ck-prim-card p {
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--vp-c-text-2);
-  margin: 0 0 12px;
-}
-
-.ck-prim-api {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 12px;
-  color: var(--vp-c-text-1);
-  background: var(--vp-c-bg-soft);
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--vp-c-divider);
 }
