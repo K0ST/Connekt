@@ -262,7 +262,7 @@ cp "$ROOT_DIR/clients/ios/Package.swift" "$ROOT_DIR/clients/ios/LICENSE" "$IOS_S
 cp -R "$ROOT_DIR/clients/ios/Sources" "$ROOT_DIR/clients/ios/Tests" "$IOS_STAGE_PKG/"
 tar -czf "$STAGE_DIR/ios/Connekt-${VERSION}.tar.gz" -C "$STAGE_DIR/ios" "Connekt-${VERSION}"
 
-if command -v swift >/dev/null 2>&1; then
+if [ "$(uname -s)" = "Darwin" ] && command -v swift >/dev/null 2>&1; then
   SWIFT_CONSUMER="$TMP_VERIFY_DIR/swift-consumer"
   mkdir -p "$SWIFT_CONSUMER/Sources/ConsumerApp" "$SWIFT_CONSUMER/Sources/NoOpConsumerApp" "$SWIFT_CONSUMER/Tests/ConsumerTests"
 

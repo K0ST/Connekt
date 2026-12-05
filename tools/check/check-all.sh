@@ -77,11 +77,12 @@ echo "==> [6/7] Running Android SDK unit tests, No-Op compile, and standalone De
   :demo-app:assembleAppARelease \
   --no-daemon
 
-if command -v swift >/dev/null 2>&1; then
+if [ "$(uname -s)" = "Darwin" ] && command -v swift >/dev/null 2>&1; then
   echo "==> [7/7] Running iOS Swift Package (Connekt & ConnektNoOp) tests..."
+  swift test --package-path "$ROOT_DIR"
   swift test --package-path clients/ios
 else
-  echo "==> [7/7] Skipping iOS Swift Package tests (swift toolchain not installed)."
+  echo "==> [7/7] Skipping Apple Swift Package tests (requires macOS / Network.framework)."
 fi
 
 echo "ALL CHECKS PASSED."
