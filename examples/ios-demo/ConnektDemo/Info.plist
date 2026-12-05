@@ -46,6 +46,7 @@
 		<string>jetbrains_mono_medium.ttf</string>
 		<string>jetbrains_mono_semibold.ttf</string>
 		<string>space_grotesk_semibold.ttf</string>
+		<string>oxanium_semibold.ttf</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>

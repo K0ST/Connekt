@@ -38,7 +38,7 @@ BRAND_DIR = os.path.join(ROOT, "docs", "assets", "brand")
 ANDROID_RES = os.path.join(ROOT, "examples", "android-demo", "demo-app", "src", "main", "res")
 ANDROID_RES_B = os.path.join(ROOT, "examples", "android-demo", "demo-app", "src", "appB", "res")
 WEB_INDEX = os.path.join(ROOT, "examples", "web-demo", "index.html")
-WORDMARK_FONT = os.path.join(HERE, "fonts", "SpaceGrotesk-SemiBold.ttf")
+WORDMARK_FONT = os.path.join(HERE, "fonts", "Oxanium-SemiBold.ttf")
 LUCIDE_DIR = os.path.join(HERE, "icons", "lucide")
 
 # Brand palette (see docs/design-system.md).

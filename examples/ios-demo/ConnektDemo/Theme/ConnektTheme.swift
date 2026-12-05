@@ -129,7 +129,7 @@ enum ConnektFont {
     static let tag = Font.custom("JetBrainsMono-Medium", size: 10.5)
 }
 
-// MARK: - Brand Logo (V2 Duotone Link Mark + Space Grotesk Wordmark)
+// MARK: - Brand Logo (V2 Duotone Link Mark + Oxanium Wordmark)
 
 struct ConnektMark: View {
     var size: CGFloat = 22
@@ -207,8 +207,8 @@ struct ConnektLogo: View {
         HStack(spacing: 8) {
             ConnektMark(size: markSize)
             Text("Connekt")
-                .font(.custom("SpaceGrotesk-SemiBold", size: 18))
-                .tracking(-0.3)
+                .font(.custom("Oxanium-SemiBold", size: 18))
+                .tracking(0)
                 .foregroundColor(c.text1)
                 .fixedSize()
         }

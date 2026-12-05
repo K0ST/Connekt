@@ -24,6 +24,7 @@
 		A20000060000000000000001 /* jetbrains_mono_medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B20000060000000000000001 /* jetbrains_mono_medium.ttf */; };
 		A20000070000000000000001 /* jetbrains_mono_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B20000070000000000000001 /* jetbrains_mono_semibold.ttf */; };
 		A20000080000000000000001 /* space_grotesk_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B20000080000000000000001 /* space_grotesk_semibold.ttf */; };
+		A20000090000000000000001 /* oxanium_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B20000090000000000000001 /* oxanium_semibold.ttf */; };
 		A30000010000000000000001 /* Connekt in Frameworks */ = {isa = PBXBuildFile; productRef = D30000010000000000000001 /* Connekt */; };
 /* End PBXBuildFile section */
 
@@ -46,6 +47,7 @@
 		B20000060000000000000001 /* jetbrains_mono_medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = jetbrains_mono_medium.ttf; sourceTree = "<group>"; };
 		B20000070000000000000001 /* jetbrains_mono_semibold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = jetbrains_mono_semibold.ttf; sourceTree = "<group>"; };
 		B20000080000000000000001 /* space_grotesk_semibold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = space_grotesk_semibold.ttf; sourceTree = "<group>"; };
+		B20000090000000000000001 /* oxanium_semibold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = oxanium_semibold.ttf; sourceTree = "<group>"; };
 		B20000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -146,6 +148,7 @@
 				B20000060000000000000001 /* jetbrains_mono_medium.ttf */,
 				B20000070000000000000001 /* jetbrains_mono_semibold.ttf */,
 				B20000080000000000000001 /* space_grotesk_semibold.ttf */,
+				B20000090000000000000001 /* oxanium_semibold.ttf */,
 			);
 			path = Fonts;
 			sourceTree = "<group>";
@@ -222,6 +225,7 @@
 				A20000060000000000000001 /* jetbrains_mono_medium.ttf in Resources */,
 				A20000070000000000000001 /* jetbrains_mono_semibold.ttf in Resources */,
 				A20000080000000000000001 /* space_grotesk_semibold.ttf in Resources */,
+				A20000090000000000000001 /* oxanium_semibold.ttf in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

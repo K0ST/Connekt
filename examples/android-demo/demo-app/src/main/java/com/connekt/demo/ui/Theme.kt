@@ -146,6 +146,10 @@ val SpaceGrotesk = FontFamily(
     Font(R.font.space_grotesk_semibold, FontWeight.SemiBold),
 )
 
+val Oxanium = FontFamily(
+    Font(R.font.oxanium_semibold, FontWeight.SemiBold),
+)
+
 /** Type scale (see docs/design-system.md section 3). */
 object ConnektType {
     val display = TextStyle(fontFamily = SpaceGrotesk, fontWeight = FontWeight.SemiBold, fontSize = 34.sp, lineHeight = 38.sp, letterSpacing = (-0.6).sp)

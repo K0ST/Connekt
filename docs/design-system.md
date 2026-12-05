@@ -79,7 +79,7 @@ Status backgrounds use the status color at 12% (dark) / 10% (light) opacity.
 
 | Style | Family | Size / line | Weight | Notes |
 |---|---|---|---|---|
-| Wordmark | Space Grotesk | - | 600 | Outlined in logo assets |
+| Wordmark | Oxanium | - | 600 | Outlined in logo assets |
 | Display | Space Grotesk | 34 / 38 | 600 | One hero number per screen, tracking -2% |
 | Title | Space Grotesk | 22 / 28 | 600 | Hero status ("Connected") |
 | Heading | Inter | 15 / 20 | 600 | Card titles |

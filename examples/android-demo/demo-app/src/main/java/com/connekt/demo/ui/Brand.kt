@@ -95,7 +95,7 @@ fun ConnektMark(size: Dp, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** Horizontal logo lockup: mark + Space Grotesk wordmark, proportions match docs/assets/brand. */
+/** Horizontal logo lockup: mark + Oxanium wordmark, proportions match docs/assets/brand. */
 @Composable
 fun ConnektLogo(
     markSize: Dp = 20.dp,
@@ -109,11 +109,11 @@ fun ConnektLogo(
         Text(
             text = BRAND_NAME,
             color = color,
-            fontFamily = SpaceGrotesk,
+            fontFamily = Oxanium,
             fontWeight = FontWeight.SemiBold,
             fontSize = fontSize,
             lineHeight = fontSize,
-            letterSpacing = (-0.01).em,
+            letterSpacing = 0.em,
             maxLines = 1,
         )
     }
