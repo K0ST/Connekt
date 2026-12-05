@@ -1,7 +1,6 @@
 /**
- * Shared zero-dependency core types reused across both `@connekt/client` (PC Control SDK)
- * and `@connekt/client/peer` (H5 / Browser Peer SDK) so value types and `instanceof` checks
- * are identical across entrypoints.
+ * Shared zero-dependency core primitives reused across `@connekt/client` (PC Control SDK)
+ * and `@connekt/client/peer` (Browser / H5 Peer SDK).
  */
 
 export type PayloadEncoding = "utf8" | "base64";
@@ -60,8 +59,11 @@ export function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+const PAYLOAD_BRAND = Symbol.for("connekt.Payload");
+
 /** Unified immutable data carrier wrapping raw bytes with UTF-8 and JSON helpers. */
 export class Payload {
+  readonly [PAYLOAD_BRAND] = true;
   readonly bytes: Uint8Array;
   readonly encoding: PayloadEncoding;
   private cachedText: string | null;
@@ -93,8 +95,21 @@ export class Payload {
     return JSON.parse(this.text) as T;
   }
 
+  static isPayload(value: unknown): value is Payload {
+    return (
+      value instanceof Payload ||
+      (typeof value === "object" &&
+        value !== null &&
+        (value as Record<symbol, unknown>)[PAYLOAD_BRAND] === true &&
+        (value as Payload).bytes instanceof Uint8Array)
+    );
+  }
+
   static of(input: string | Uint8Array | Payload): Payload {
     if (input instanceof Payload) return input;
+    if (Payload.isPayload(input)) {
+      return new Payload(input.bytes, input.encoding, input.encoding === "utf8" ? input.text : undefined);
+    }
     if (typeof input === "string") {
       return new Payload(textEncoder.encode(input), "utf8", input);
     }
@@ -111,7 +126,7 @@ export class Payload {
 export type PayloadInput = string | Uint8Array | Payload;
 
 export function toRawBytes(input: PayloadInput): Uint8Array {
-  if (input instanceof Payload) return input.bytes;
+  if (Payload.isPayload(input)) return input.bytes;
   if (typeof input === "string") return textEncoder.encode(input);
   return input;
 }

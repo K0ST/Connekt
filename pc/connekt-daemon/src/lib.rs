@@ -7,7 +7,9 @@ use connekt_core::{
 };
 use axum::extract::DefaultBodyLimit;
 use axum::http::header;
-use axum::response::{Html, IntoResponse};
+#[cfg(feature = "web-ui")]
+use axum::response::Html;
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
 use bytes::Bytes;
@@ -21,10 +23,13 @@ use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{Any, CorsLayer};
 
-const INDEX_HTML: &str = include_str!("web/index.html");
-const MOBILE_HTML: &str = include_str!("web/mobile.html");
 const PEER_SDK_JS: &str = include_str!("web/connekt-peer.js");
-const RENDERERS_JS: &str = include_str!("web/connekt-renderers.js");
+#[cfg(feature = "web-ui")]
+const INDEX_HTML: &str = include_str!("web/index.html");
+#[cfg(feature = "web-ui")]
+const MOBILE_HTML: &str = include_str!("web/mobile.html");
+#[cfg(feature = "web-ui")]
+const DEMO_RENDERERS_JS: &str = include_str!("web/demo-renderers.js");
 
 /// Runtime configuration metadata exposed via `/api/v1/health` and used by Control API handlers.
 #[derive(Debug, Clone)]
@@ -165,33 +170,41 @@ impl DaemonState {
 /// Maximum HTTP body and WebSocket message size (32 MiB, accommodates 16 MiB base64-encoded frames).
 pub const MAX_DAEMON_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Builds the complete Axum [`Router`] with REST API, WebSocket Control API, and embedded Web UI.
+/// Builds the complete Axum [`Router`] with REST API, WebSocket Control API, browser Peer SDK,
+/// and (when the `web-ui` Cargo feature is enabled) the embedded Web Debugger and Demo Companion.
 pub fn build_router(state: Arc<DaemonState>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
-        .route("/", get(serve_web_ui))
-        .route("/m", get(serve_mobile_h5))
+    let router = Router::new()
         .route("/sdk/connekt-peer.js", get(serve_peer_sdk_js))
-        .route("/sdk/connekt-renderers.js", get(serve_renderers_js))
         .route("/ws", get(ws_device::device_ws_handler))
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/peers", get(api::list_peers))
         .route("/api/v1/send", post(api::send_message))
         .route("/api/v1/request", post(api::send_request))
-        .route("/api/v1/control", get(ws_control::ws_handler))
+        .route("/api/v1/control", get(ws_control::ws_handler));
+
+    #[cfg(feature = "web-ui")]
+    let router = router
+        .route("/", get(serve_web_ui))
+        .route("/m", get(serve_mobile_h5))
+        .route("/demo/renderers.js", get(serve_demo_renderers_js));
+
+    router
         .layer(DefaultBodyLimit::max(MAX_DAEMON_MESSAGE_BYTES))
         .layer(cors)
         .with_state(state)
 }
 
+#[cfg(feature = "web-ui")]
 async fn serve_web_ui() -> Html<&'static str> {
     Html(INDEX_HTML)
 }
 
+#[cfg(feature = "web-ui")]
 async fn serve_mobile_h5() -> Html<&'static str> {
     Html(MOBILE_HTML)
 }
@@ -206,13 +219,14 @@ async fn serve_peer_sdk_js() -> impl IntoResponse {
     )
 }
 
-async fn serve_renderers_js() -> impl IntoResponse {
+#[cfg(feature = "web-ui")]
+async fn serve_demo_renderers_js() -> impl IntoResponse {
     (
         [(
             header::CONTENT_TYPE,
             "application/javascript; charset=utf-8",
         )],
-        RENDERERS_JS,
+        DEMO_RENDERERS_JS,
     )
 }
 

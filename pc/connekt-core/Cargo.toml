@@ -1,9 +1,14 @@
 [package]
 name = "connekt-core"
-description = "Transport-agnostic bidirectional communication core between PC and multiple Android devices/apps"
+description = "Transport-agnostic bidirectional communication core between PC and mobile/web peers (ADB, usbmuxd, LAN WebSocket)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["connekt", "adb", "usbmux", "ipc", "websocket"]
+categories = ["network-programming", "asynchronous"]
+exclude = ["examples/*"]
 
 [dependencies]
 async-trait.workspace = true

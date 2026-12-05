@@ -58,6 +58,7 @@ pub fn map_error(err: ConnektError) -> (ErrorCode, String) {
 pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,
+    pub web_ui: bool,
     pub uptime_ms: u64,
     pub transports: TransportsHealth,
     pub online_peers: usize,
@@ -105,6 +106,7 @@ pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthRespons
     Json(HealthResponse {
         status: "ok",
         version: DAEMON_VERSION,
+        web_ui: cfg!(feature = "web-ui"),
         uptime_ms: state.hub.uptime_ms(),
         transports: TransportsHealth {
             adb: AdbHealth {

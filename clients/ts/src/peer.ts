@@ -129,7 +129,7 @@ export interface PeerTransportAdapter {
 }
 
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
-const SDK_VERSION = "0.2.0";
+const SDK_VERSION = "0.1.0";
 
 /** Standard WebSocket adapter sending/receiving raw `CK v1` binary frames. */
 export class BrowserWsAdapter implements PeerTransportAdapter {

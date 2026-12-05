@@ -16,7 +16,10 @@ from .client import (
 )
 from .sidecar import ManagedDaemon, spawn_daemon
 
+__version__ = "0.1.0"
+
 __all__ = [
+    "__version__",
     "ConnektChannel",
     "ConnektClient",
     "ConnektError",

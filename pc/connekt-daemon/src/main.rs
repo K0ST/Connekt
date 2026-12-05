@@ -167,6 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ready = serde_json::json!({
             "event": "ready",
             "version": env!("CARGO_PKG_VERSION"),
+            "web_ui": cfg!(feature = "web-ui"),
             "addr": bound_addr.to_string(),
             "http_url": format!("http://{local_base}"),
             "api_url": format!("http://{local_base}/api/v1"),

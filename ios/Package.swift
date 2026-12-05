@@ -20,7 +20,10 @@ let package = Package(
     targets: [
         .target(
             name: "Connekt",
-            path: "Sources/Connekt"
+            path: "Sources/Connekt",
+            resources: [
+                .copy("Resources/PrivacyInfo.xcprivacy"),
+            ]
         ),
         .target(
             name: "ConnektNoOp",

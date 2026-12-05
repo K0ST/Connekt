@@ -46,7 +46,7 @@ function encodeOutbound(input: PayloadInput): {
   payload_encoding: PayloadEncoding;
   payload: string;
 } {
-  if (input instanceof Payload) {
+  if (Payload.isPayload(input)) {
     if (input.encoding === "utf8") {
       return { payload_encoding: "utf8", payload: input.text };
     }

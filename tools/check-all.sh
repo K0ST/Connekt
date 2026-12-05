@@ -33,7 +33,7 @@ with tempfile.NamedTemporaryFile(suffix=".mjs", mode="w", delete=True) as tf:
         print("Mobile H5 JS syntax error:\n" + res.stderr, file=sys.stderr)
         sys.exit(1)
 
-for jsf in ("pc/connekt-daemon/src/web/connekt-peer.js", "pc/connekt-daemon/src/web/connekt-renderers.js"):
+for jsf in ("pc/connekt-daemon/src/web/connekt-peer.js", "pc/connekt-daemon/src/web/demo-renderers.js"):
     res = subprocess.run(["node", "--check", jsf], capture_output=True, text=True)
     if res.returncode != 0:
         print(f"{jsf} syntax error:\n" + res.stderr, file=sys.stderr)
@@ -42,7 +42,7 @@ for jsf in ("pc/connekt-daemon/src/web/connekt-peer.js", "pc/connekt-daemon/src/
 exts = {".rs", ".kt", ".kts", ".ts", ".py", ".swift"}
 bad = []
 for f in pathlib.Path(".").rglob("*"):
-    if f.suffix in exts and not any(x in f.parts for x in ("target", "build", ".build", ".swiftpm", "node_modules", ".git")):
+    if f.suffix in exts and not any(x in f.parts for x in ("target", "build", ".build", ".swiftpm", "node_modules", "dist", ".git")):
         for i, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
             if any(ord(c) > 127 for c in line):
                 bad.append(f"{f}:{i}: {line[:80]}")
@@ -52,11 +52,13 @@ if bad:
 print("OK: Web JS syntax valid, 0 non-ASCII lines.")
 PY
 
-echo "==> [2/7] Running Rust workspace unit & integration tests..."
+echo "==> [2/7] Running Rust workspace unit & integration tests (full + headless daemon)..."
 cargo test --manifest-path pc/Cargo.toml --workspace
+cargo test --manifest-path pc/Cargo.toml -p connekt-daemon --no-default-features
 
-echo "==> [3/7] Building connekt-daemon binary..."
+echo "==> [3/7] Building connekt-daemon binary and compiling @connekt/client dist..."
 cargo build --manifest-path pc/Cargo.toml -p connekt-daemon
+node tools/build-js-sdks.mjs
 
 echo "==> [4/7] Running TypeScript SDK (Control & Peer) tests..."
 (cd clients/ts && node --experimental-strip-types --test test/client.test.ts test/peer.test.ts)

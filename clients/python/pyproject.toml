@@ -5,11 +5,28 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "connekt"
 version = "0.1.0"
-description = "Zero-dependency Python client SDK for connekt-daemon"
+description = "Zero-dependency Python client and Sidecar SDK for connekt-daemon"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
+keywords = ["connekt", "adb", "usbmux", "sidecar", "rpc", "stream"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/connekt/connekt"
+Repository = "https://github.com/connekt/connekt"
 
 [tool.setuptools.packages.find]
 include = ["connekt*"]

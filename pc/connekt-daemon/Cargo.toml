@@ -1,12 +1,20 @@
 [package]
 name = "connekt-daemon"
-description = "Cross-language Sidecar daemon exposing HTTP/WebSocket Control API and embedded Web Debugger for connekt"
+description = "Cross-language Sidecar daemon exposing HTTP/WebSocket Control API and optional embedded Web Debugger for Connekt"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["connekt", "adb", "usbmux", "sidecar", "websocket"]
+categories = ["network-programming", "development-tools::debugging"]
+
+[features]
+default = ["web-ui"]
+web-ui = []
 
 [dependencies]
-connekt-core = { path = "../connekt-core" }
+connekt-core = { version = "0.1.0", path = "../connekt-core" }
 async-trait.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

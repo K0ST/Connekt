@@ -141,16 +141,18 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
     let daemon = TestDaemon::start().await;
     let http = reqwest::Client::new();
 
-    // 1. Embedded Web UI is served on `/`.
-    let html = http
-        .get(daemon.http_url("/"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(html.contains("Connekt Debugger"));
+    // 1. Embedded Web UI is served on `/` when `web-ui` feature is enabled (404 in headless builds).
+    let root_resp = http.get(daemon.http_url("/")).send().await.unwrap();
+    #[cfg(feature = "web-ui")]
+    {
+        assert_eq!(root_resp.status(), 200);
+        let html = root_resp.text().await.unwrap();
+        assert!(html.contains("Connekt Debugger"));
+    }
+    #[cfg(not(feature = "web-ui"))]
+    {
+        assert_eq!(root_resp.status(), 404);
+    }
 
     // 2. Health endpoint reports status and 0 online peers initially.
     let health: Value = http
@@ -1032,11 +1034,7 @@ async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
     let daemon = TestDaemon::start().await;
     let client = reqwest::Client::new();
 
-    let mobile = client.get(daemon.http_url("/m")).send().await.unwrap();
-    assert_eq!(mobile.status(), 200);
-    let mobile_body = mobile.text().await.unwrap();
-    assert!(mobile_body.contains("/sdk/connekt-peer.js"));
-
+    // Pure Browser Peer SDK is always served (even in headless builds).
     let sdk = client
         .get(daemon.http_url("/sdk/connekt-peer.js"))
         .send()
@@ -1052,12 +1050,36 @@ async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
     let sdk_body = sdk.text().await.unwrap();
     assert!(sdk_body.contains("ConnektPeer"));
 
-    let renderers = client
+    // Legacy polluted path `/sdk/connekt-renderers.js` must never exist.
+    let legacy_renderers = client
         .get(daemon.http_url("/sdk/connekt-renderers.js"))
         .send()
         .await
         .unwrap();
-    assert_eq!(renderers.status(), 200);
-    let r_body = renderers.text().await.unwrap();
-    assert!(r_body.contains("drawEmberArena") && r_body.contains("drawNeonPong"));
+    assert_eq!(legacy_renderers.status(), 404);
+
+    let mobile = client.get(daemon.http_url("/m")).send().await.unwrap();
+    let renderers = client
+        .get(daemon.http_url("/demo/renderers.js"))
+        .send()
+        .await
+        .unwrap();
+
+    #[cfg(feature = "web-ui")]
+    {
+        assert_eq!(mobile.status(), 200);
+        let mobile_body = mobile.text().await.unwrap();
+        assert!(mobile_body.contains("/sdk/connekt-peer.js"));
+        assert!(mobile_body.contains("/demo/renderers.js"));
+
+        assert_eq!(renderers.status(), 200);
+        let r_body = renderers.text().await.unwrap();
+        assert!(r_body.contains("drawEmberArena") && r_body.contains("drawNeonPong"));
+    }
+
+    #[cfg(not(feature = "web-ui"))]
+    {
+        assert_eq!(mobile.status(), 404);
+        assert_eq!(renderers.status(), 404);
+    }
 }
