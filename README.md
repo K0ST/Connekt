@@ -271,6 +271,55 @@ stream.close().await?;
 
 ## Interactive Demos
 
+All recordings below capture **4 live devices connected simultaneously over USB + LAN**: **PC Web Debugger** (Hub Host), **iPhone 16 Pro Max** (iOS Native · `usbmux`), **Huawei** (Android Native · `adb`), and **Samsung** (Mobile Web H5 · `LAN`).
+
+### Live Topology, RPC & Instant Theme Sync
+
+Multi-device discovery, bidirectional `Request / Response` calls, and instant Dark / Light theme synchronization across all four screens.
+
+https://github.com/user-attachments/assets/ff080564-e881-4c55-bb3f-dbbb7f3fc7f6
+
+### Live Video Broadcast
+
+Zero-copy `Binary Streams` fanning out a live 24fps video stream from PC to iOS, Android, and Web in parallel.
+
+https://github.com/user-attachments/assets/3bcab3e1-6ef8-46b9-afda-bf26bb35c6d4
+
+### Ember Arena (4-Player Real-Time Sync)
+
+60fps multi-device state sync and touch-joystick input routed across USB and LAN with frame-locked timers and explosions.
+
+https://github.com/user-attachments/assets/e61a7d17-290c-45a5-91a8-f825af0a686d
+
+### Native Mobile Showcase
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ios-hub-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ios-hub-light.png" />
+        <img alt="Connekt iOS — Live Topology" src="docs/assets/screenshots/ios-hub-light.png" width="100%" />
+      </picture>
+      <br /><sub><b>Live Topology</b><br />Auto Dark / Light</sub>
+    </td>
+    <td align="center" width="25%">
+      <img alt="Connekt iOS — File Drop" src="docs/assets/screenshots/ios-file-drop.png" width="100%" />
+      <br /><sub><b>File Drop</b><br />Zero-Copy Binary Stream</sub>
+    </td>
+    <td align="center" width="25%">
+      <img alt="Connekt iOS — Neon Pong" src="docs/assets/screenshots/ios-neon-pong.png" width="100%" />
+      <br /><sub><b>Neon Pong</b><br />4-Wall 60fps Arcade</sub>
+    </td>
+    <td align="center" width="25%">
+      <img alt="Connekt iOS — SDK API Reference" src="docs/assets/screenshots/ios-api-docs.png" width="100%" />
+      <br /><sub><b>SDK API Reference</b><br />5-Language In-App Docs</sub>
+    </td>
+  </tr>
+</table>
+
+### Run Locally
+
 Isolated reference apps live under [`examples/`](examples/) and share five live scenes (**Live Topology**, **File Drop**, **Live Video**, **Ember Arena**, **Neon Pong**):
 
 - **[`examples/web-demo`](examples/web-demo/)** — PC Web Debugger (`/`) and zero-install H5 Companion (`/m`).
@@ -282,8 +331,6 @@ make server      # Hub + Web Debugger (http://127.0.0.1:9527 and /m)
 make ios-sim     # Build iOS Simulator demo
 ./examples/android-demo/gradlew -p examples/android-demo :demo-app:installAppADebug :demo-app:installAppBDebug
 ```
-
-> *Multi-device recorded demo showcases (USB + LAN failover, File Drop, and 60fps cross-platform sync) are planned.*
 
 ---
 
@@ -335,8 +382,9 @@ connekt/
 - [x] Dual-link USB (`ADB reverse` / `usbmuxd`) + LAN (`WS` / `UDP` / `Bonjour`) failover
 - [x] Pure SDKs across Android (`+no-op`), iOS (`+ConnektNoOp`), TypeScript, and Python
 - [x] End-to-end local packaging & isolated consumer verification (`make release-local`)
+- [x] Multi-device recorded demo showcases (PC + iOS + Android + Web)
 - [ ] Publish `v0.1.x` to crates.io, Maven Central, npm, Swift Package Index, and PyPI
-- [ ] Multi-device recorded demo showcases & automated CI release artifacts
+- [ ] Automated CI release artifacts
 - [ ] Authenticated WAN WebSocket relay transport (`TransportKind::Relay`)
 
 ---
