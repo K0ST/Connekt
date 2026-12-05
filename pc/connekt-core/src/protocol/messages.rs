@@ -11,16 +11,17 @@ pub const PEER_BROADCAST: &str = "*";
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TransportKind {
     Adb,
+    Usbmux,
     Lan,
     Relay,
     Custom(String),
 }
 
 impl TransportKind {
-    /// Link priority for automatic multi-link selection (`adb > lan > custom > relay`).
+    /// Link priority for automatic multi-link selection (`adb/usbmux > lan > custom > relay`).
     pub fn priority(&self) -> u8 {
         match self {
-            Self::Adb => 100,
+            Self::Adb | Self::Usbmux => 100,
             Self::Lan => 50,
             Self::Custom(_) => 25,
             Self::Relay => 10,
@@ -30,6 +31,7 @@ impl TransportKind {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Adb => "adb",
+            Self::Usbmux => "usbmux",
             Self::Lan => "lan",
             Self::Relay => "relay",
             Self::Custom(name) => name.as_str(),
@@ -48,6 +50,7 @@ impl<'de> Deserialize<'de> for TransportKind {
         let s = String::deserialize(deserializer)?;
         Ok(match s.as_str() {
             "adb" => Self::Adb,
+            "usbmux" => Self::Usbmux,
             "lan" => Self::Lan,
             "relay" => Self::Relay,
             _ => Self::Custom(s),

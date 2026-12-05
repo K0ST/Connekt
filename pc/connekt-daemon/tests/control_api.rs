@@ -32,8 +32,11 @@ impl TestDaemon {
             listen_addr: addr.to_string(),
             adb_enabled: false,
             adb_reverse_port: 19527,
+            usbmux_enabled: false,
             lan_ws_enabled: true,
+            bonjour_enabled: false,
             control_request_timeout: Duration::from_secs(2),
+            ..ControlServerConfig::default()
         };
         let state = DaemonState::new(hub.clone(), cfg).await;
         let shutdown = CancellationToken::new();

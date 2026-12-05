@@ -1,6 +1,8 @@
 pub mod adb;
+pub mod bonjour;
 pub mod net;
 pub mod tcp;
+pub mod usbmux;
 pub mod ws;
 
 use crate::error::Result;
@@ -10,11 +12,17 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub use adb::{AdbClient, AdbConfig, AdbDevice, AdbTransport};
+pub use bonjour::{
+    spawn_bonjour_advertiser, BonjourConfig, CONNEKT_BONJOUR_SERVICE_TYPE,
+};
 pub use net::{
     discover_lan_interfaces, is_routable_lan_ipv4, local_lan_broadcast_addrs, local_lan_ws_urls,
     LanInterface,
 };
 pub use tcp::{into_tcp_frame_connection, TcpFrameReader, TcpFrameWriter};
+pub use usbmux::{
+    UsbmuxConfig, UsbmuxTransport, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
+};
 pub use ws::{
     default_hub_name, into_ws_frame_connection, spawn_udp_discovery_broadcaster, DiscoveryBeacon,
     DiscoveryProbe, LanWsConfig, LanWsTransport, WsFrameReader, WsFrameWriter,

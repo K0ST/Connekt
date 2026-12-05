@@ -18,10 +18,14 @@ export interface SpawnDaemonOptions {
   listen?: string;
   /** Disable ADB transport (useful in LAN-only or unit-test setups). */
   noAdb?: boolean;
+  /** Disable iOS usbmuxd USB transport. */
+  noUsbmux?: boolean;
   /** Disable LAN WebSocket `/ws` endpoint. */
   noLanWs?: boolean;
   /** Disable UDP broadcast discovery beacons. */
   noUdpDiscovery?: boolean;
+  /** Disable Bonjour/mDNS discovery advertising. */
+  noBonjour?: boolean;
   /** Override device reverse port (default 19527). */
   adbReversePort?: number;
   /** Startup readiness timeout in milliseconds (default 10000). */
@@ -37,7 +41,9 @@ export interface DaemonReadyInfo {
   control_ws_url: string;
   device_ws_url: string;
   adb_enabled: boolean;
+  usbmux_enabled?: boolean;
   lan_ws_enabled: boolean;
+  bonjour_enabled?: boolean;
 }
 
 /** Managed Sidecar handle wrapping an `connekt-daemon` child process and connected client. */
@@ -79,8 +85,10 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
   const binary = options.binaryPath ?? "connekt-daemon";
   const args: string[] = ["--listen", options.listen ?? "127.0.0.1:0", "--ready-json"];
   if (options.noAdb) args.push("--no-adb");
+  if (options.noUsbmux) args.push("--no-usbmux");
   if (options.noLanWs) args.push("--no-lan-ws");
   if (options.noUdpDiscovery) args.push("--no-udp-discovery");
+  if (options.noBonjour) args.push("--no-bonjour");
   if (options.adbReversePort !== undefined) {
     args.push("--adb-reverse-port", String(options.adbReversePort));
   }

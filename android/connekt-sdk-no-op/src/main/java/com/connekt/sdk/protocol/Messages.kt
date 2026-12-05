@@ -7,6 +7,7 @@ data class TransportKind(val wireName: String) {
 
     companion object {
         val ADB = TransportKind("adb")
+        val USBMUX = TransportKind("usbmux")
         val LAN = TransportKind("lan")
         val RELAY = TransportKind("relay")
     }

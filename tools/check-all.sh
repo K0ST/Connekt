@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "==> [1/6] Checking pure-ASCII source files and Web Debugger JS syntax..."
+echo "==> [1/7] Checking pure-ASCII source files and Web Debugger JS syntax..."
 python3 - <<'PY'
 import pathlib, re, subprocess, sys, tempfile
 
@@ -22,10 +22,10 @@ with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=True) as tf:
         print("Web JS syntax error:\n" + res.stderr, file=sys.stderr)
         sys.exit(1)
 
-exts = {".rs", ".kt", ".kts", ".ts", ".py"}
+exts = {".rs", ".kt", ".kts", ".ts", ".py", ".swift"}
 bad = []
 for f in pathlib.Path(".").rglob("*"):
-    if f.suffix in exts and not any(x in f.parts for x in ("target", "build", "node_modules", ".git")):
+    if f.suffix in exts and not any(x in f.parts for x in ("target", "build", ".build", ".swiftpm", "node_modules", ".git")):
         for i, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
             if any(ord(c) > 127 for c in line):
                 bad.append(f"{f}:{i}: {line[:80]}")
@@ -35,19 +35,19 @@ if bad:
 print("OK: Web JS syntax valid, 0 non-ASCII lines.")
 PY
 
-echo "==> [2/6] Running Rust workspace unit & integration tests..."
+echo "==> [2/7] Running Rust workspace unit & integration tests..."
 cargo test --manifest-path pc/Cargo.toml --workspace
 
-echo "==> [3/6] Building connekt-daemon binary..."
+echo "==> [3/7] Building connekt-daemon binary..."
 cargo build --manifest-path pc/Cargo.toml -p connekt-daemon
 
-echo "==> [4/6] Running TypeScript SDK Sidecar integration tests..."
-(cd clients/ts && node --experimental-strip-types --test test/client.test.ts)
+echo "==> [4/7] Running TypeScript SDK (Control & Peer) tests..."
+(cd clients/ts && node --experimental-strip-types --test test/client.test.ts test/peer.test.ts)
 
-echo "==> [5/6] Running Python SDK Sidecar integration tests..."
+echo "==> [5/7] Running Python SDK Sidecar integration tests..."
 (cd clients/python && PYTHONPATH=. python3 -m unittest discover -s tests -v)
 
-echo "==> [6/6] Running Android SDK unit tests, no-op compile, and Demo APK builds..."
+echo "==> [6/7] Running Android SDK unit tests, no-op compile, and Demo APK builds..."
 ./android/gradlew -p android \
   :connekt-sdk:testDebugUnitTest \
   :connekt-sdk-no-op:compileReleaseKotlin \
@@ -55,5 +55,12 @@ echo "==> [6/6] Running Android SDK unit tests, no-op compile, and Demo APK buil
   :demo-app:assembleAppBDebug \
   :demo-app:assembleAppARelease \
   --no-daemon
+
+if command -v swift >/dev/null 2>&1; then
+  echo "==> [7/7] Running iOS Swift Package (Connekt & ConnektNoOp) contract tests..."
+  swift test --package-path ios
+else
+  echo "==> [7/7] Skipping iOS Swift Package tests (swift toolchain not installed)."
+fi
 
 echo "ALL CHECKS PASSED."

@@ -66,7 +66,9 @@ pub struct HealthResponse {
 #[derive(Serialize)]
 pub struct TransportsHealth {
     pub adb: AdbHealth,
+    pub usbmux: UsbmuxHealth,
     pub lan_ws: LanWsHealth,
+    pub bonjour: BonjourHealth,
 }
 
 #[derive(Serialize)]
@@ -76,11 +78,22 @@ pub struct AdbHealth {
 }
 
 #[derive(Serialize)]
+pub struct UsbmuxHealth {
+    pub enabled: bool,
+    pub port_range: [u16; 2],
+}
+
+#[derive(Serialize)]
 pub struct LanWsHealth {
     pub enabled: bool,
     pub listen: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lan_urls: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct BonjourHealth {
+    pub enabled: bool,
 }
 
 pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthResponse> {
@@ -98,10 +111,20 @@ pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthRespons
                 enabled: state.config.adb_enabled,
                 reverse_port: state.config.adb_reverse_port,
             },
+            usbmux: UsbmuxHealth {
+                enabled: state.config.usbmux_enabled,
+                port_range: [
+                    state.config.usbmux_port_range.0,
+                    state.config.usbmux_port_range.1,
+                ],
+            },
             lan_ws: LanWsHealth {
                 enabled: state.config.lan_ws_enabled,
                 listen: state.config.listen_addr.clone(),
                 lan_urls,
+            },
+            bonjour: BonjourHealth {
+                enabled: state.config.bonjour_enabled,
             },
         },
         online_peers: state.hub.peer_count().await,

@@ -1,5 +1,8 @@
 package com.connekt.sdk
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 class Payload(val bytes: ByteArray) {
     val text: String
         get() = bytes.toString(Charsets.UTF_8)
@@ -8,6 +11,10 @@ class Payload(val bytes: ByteArray) {
         get() = bytes.size
 
     fun isEmpty(): Boolean = bytes.isEmpty()
+
+    fun jsonObject(): JSONObject = JSONObject(text)
+
+    fun jsonArray(): JSONArray = JSONArray(text)
 
     override fun equals(other: Any?): Boolean =
         this === other || (other is Payload && bytes.contentEquals(other.bytes))

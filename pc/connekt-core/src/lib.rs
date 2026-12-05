@@ -19,6 +19,8 @@ pub use stream::{
     DEFAULT_STREAM_BUFFER_CHUNKS, DEFAULT_STREAM_CHUNK_SIZE,
 };
 pub use transport::{
-    AdbClient, AdbConfig, AdbDevice, AdbTransport, ConnectionMeta, DiscoveryBeacon, FrameReader,
-    FrameWriter, InboundConnection, LanWsConfig, LanWsTransport, Transport,
+    spawn_bonjour_advertiser, AdbClient, AdbConfig, AdbDevice, AdbTransport, BonjourConfig,
+    ConnectionMeta, DiscoveryBeacon, FrameReader, FrameWriter, InboundConnection, LanWsConfig,
+    LanWsTransport, Transport, UsbmuxConfig, UsbmuxTransport, CONNEKT_BONJOUR_SERVICE_TYPE,
+    DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
 };

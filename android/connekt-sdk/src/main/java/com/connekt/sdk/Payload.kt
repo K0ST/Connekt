@@ -1,5 +1,8 @@
 package com.connekt.sdk
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /**
  * Immutable data carrier wrapping opaque bytes with zero-boilerplate UTF-8 text access.
  */
@@ -13,6 +16,12 @@ class Payload(val bytes: ByteArray) {
         get() = bytes.size
 
     fun isEmpty(): Boolean = bytes.isEmpty()
+
+    /** Parses the UTF-8 payload as a [JSONObject]. */
+    fun jsonObject(): JSONObject = JSONObject(text)
+
+    /** Parses the UTF-8 payload as a [JSONArray]. */
+    fun jsonArray(): JSONArray = JSONArray(text)
 
     override fun equals(other: Any?): Boolean =
         this === other || (other is Payload && bytes.contentEquals(other.bytes))

@@ -2,7 +2,9 @@ pub mod api;
 pub mod ws_control;
 pub mod ws_device;
 
-use connekt_core::{ConnektHub, ErrorCode, InboundStream};
+use connekt_core::{
+    ConnektHub, ErrorCode, InboundStream, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
+};
 use axum::extract::DefaultBodyLimit;
 use axum::response::Html;
 use axum::routing::{get, post};
@@ -26,7 +28,10 @@ pub struct ControlServerConfig {
     pub listen_addr: String,
     pub adb_enabled: bool,
     pub adb_reverse_port: u16,
+    pub usbmux_enabled: bool,
+    pub usbmux_port_range: (u16, u16),
     pub lan_ws_enabled: bool,
+    pub bonjour_enabled: bool,
     /// Timeout when waiting for an external Control API WebSocket client to reply to an Android `REQ`.
     pub control_request_timeout: Duration,
 }
@@ -37,7 +42,10 @@ impl Default for ControlServerConfig {
             listen_addr: "0.0.0.0:9527".to_string(),
             adb_enabled: true,
             adb_reverse_port: 19527,
+            usbmux_enabled: true,
+            usbmux_port_range: (DEFAULT_USBMUX_PORT_START, DEFAULT_USBMUX_PORT_END),
             lan_ws_enabled: true,
+            bonjour_enabled: true,
             control_request_timeout: Duration::from_secs(10),
         }
     }

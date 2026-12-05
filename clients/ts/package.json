@@ -6,10 +6,11 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
+    "./peer": "./src/peer.ts",
     "./sidecar": "./src/sidecar.ts"
   },
   "scripts": {
-    "test": "node --test test/client.test.ts"
+    "test": "node --experimental-strip-types --test test/client.test.ts test/peer.test.ts"
   },
   "engines": {
     "node": ">=22.6.0"

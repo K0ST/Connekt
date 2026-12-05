@@ -49,8 +49,10 @@ def spawn_daemon(
     binary_path: str = "connekt-daemon",
     listen: str = "127.0.0.1:0",
     no_adb: bool = False,
+    no_usbmux: bool = False,
     no_lan_ws: bool = False,
     no_udp_discovery: bool = False,
+    no_bonjour: bool = False,
     adb_reverse_port: Optional[int] = None,
     startup_timeout: float = 10.0,
 ) -> ManagedDaemon:
@@ -58,10 +60,14 @@ def spawn_daemon(
     cmd: List[str] = [binary_path, "--listen", listen, "--ready-json"]
     if no_adb:
         cmd.append("--no-adb")
+    if no_usbmux:
+        cmd.append("--no-usbmux")
     if no_lan_ws:
         cmd.append("--no-lan-ws")
     if no_udp_discovery:
         cmd.append("--no-udp-discovery")
+    if no_bonjour:
+        cmd.append("--no-bonjour")
     if adb_reverse_port is not None:
         cmd.extend(["--adb-reverse-port", str(adb_reverse_port)])
 

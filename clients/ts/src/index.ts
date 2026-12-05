@@ -1,91 +1,46 @@
 /**
  * Zero-dependency TypeScript client SDK for `connekt-daemon`.
  *
- * Orthogonal API surface mirroring the Android SDK:
- * - Root `ConnektClient`: `connect`, `close`, `health`, `peers`, `refreshPeers`, `onPeersChanged`,
- *   `subscribeFilter`, `channel(name)`, and `onAnyMessage`
- * - Channel `ConnektChannel`: `send`, `request`, `onMessage`, `onRequest`
- * - Unified `Payload` (`.bytes`, `.text`, `.json()`), `Target.ALL`, and `Subscription.cancel()`
+ * Orthogonal API surface mirroring the Android & iOS SDKs:
+ * - Root `ConnektClient`: `connect` (instance & static), `close`, `health`, `peers`, `refreshPeers`,
+ *   `onPeersChanged`, `subscribeFilter`, `channel(name)`, and `onAnyMessage`
+ * - Channel `ConnektChannel`: `send`, `request`, `openStream`, `onMessage`, `onRequest`, `onStream`
+ * - Unified `Payload` (`.bytes`, `.text`, `.json()`), `Target`, and `Subscription.cancel()`
  */
 
-export type PayloadEncoding = "utf8" | "base64";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  ConnektError,
+  DEFAULT_STREAM_CHUNK_SIZE,
+  Payload,
+  Target,
+  textEncoder,
+  toRawBytes,
+  type ErrorCode,
+  type PayloadEncoding,
+  type PayloadInput,
+  type PeerInfo,
+  type StreamMeta,
+  type Subscription,
+  type TargetInput,
+  type TransportKind,
+} from "./common.ts";
 
-/** Well-known routing destinations. */
-export const Target = {
-  /** Broadcast destination for unidirectional `DATA` messages to all online peers. */
-  ALL: "*",
-} as const;
-
-/** Single `peer_id`, `Target.ALL`, or array of `peer_id`s for multicast `send()`. */
-export type TargetInput = string | readonly string[];
-
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
-function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64");
-  }
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  if (typeof Buffer !== "undefined") {
-    return new Uint8Array(Buffer.from(b64, "base64"));
-  }
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
-
-/** Unified immutable data carrier wrapping raw bytes with UTF-8 and JSON helpers. */
-export class Payload {
-  readonly bytes: Uint8Array;
-  readonly encoding: PayloadEncoding;
-  private cachedText: string | null;
-
-  constructor(bytes: Uint8Array, encoding: PayloadEncoding = "base64", text?: string) {
-    this.bytes = bytes;
-    this.encoding = encoding;
-    this.cachedText = text ?? null;
-  }
-
-  /** Decodes the payload as UTF-8 text. */
-  get text(): string {
-    if (this.cachedText === null) {
-      this.cachedText = textDecoder.decode(this.bytes);
-    }
-    return this.cachedText;
-  }
-
-  get size(): number {
-    return this.bytes.byteLength;
-  }
-
-  /** Parses the UTF-8 payload as JSON. */
-  json<T = unknown>(): T {
-    return JSON.parse(this.text) as T;
-  }
-
-  static of(input: string | Uint8Array | Payload): Payload {
-    if (input instanceof Payload) return input;
-    if (typeof input === "string") {
-      return new Payload(textEncoder.encode(input), "utf8", input);
-    }
-    return new Payload(input, "base64");
-  }
-
-  static readonly EMPTY = new Payload(new Uint8Array(0), "utf8", "");
-}
-
-export type PayloadInput = string | Uint8Array | Payload;
+export {
+  ConnektError,
+  DEFAULT_STREAM_CHUNK_SIZE,
+  Payload,
+  Target,
+  type ErrorCode,
+  type PayloadEncoding,
+  type PayloadInput,
+  type PeerInfo,
+  type StreamMeta,
+  type Subscription,
+  type TargetInput,
+  type TransportKind,
+};
 
 function encodeOutbound(input: PayloadInput): {
   payload_encoding: PayloadEncoding;
@@ -110,24 +65,6 @@ function decodeInbound(raw: string, encoding: PayloadEncoding): Payload {
   return new Payload(textEncoder.encode(raw), "utf8", raw);
 }
 
-export interface PeerInfo {
-  peer_id: string;
-  device_id: string;
-  serial?: string;
-  package_name: string;
-  app_name: string;
-  process_name: string;
-  pid: number;
-  platform: string;
-  model: string;
-  manufacturer: string;
-  os_version: string;
-  sdk_version: string;
-  transports: string[];
-  active_transport: string;
-  connected_at_ms: number;
-}
-
 export interface HealthInfo {
   status: string;
   version: string;
@@ -135,7 +72,9 @@ export interface HealthInfo {
   online_peers: number;
   transports: {
     adb: { enabled: boolean; reverse_port: number };
-    lan_ws: { enabled: boolean; listen: string };
+    usbmux?: { enabled: boolean; port_range: [number, number] };
+    lan_ws: { enabled: boolean; listen: string; lan_urls?: string[] };
+    bonjour?: { enabled: boolean };
   };
 }
 
@@ -159,20 +98,6 @@ export interface IncomingRequest {
   tsMs: number;
 }
 
-export interface Subscription {
-  cancel(): void;
-}
-
-export class ConnektError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(`[${code}] ${message}`);
-    this.name = "ConnektError";
-    this.code = code;
-  }
-}
-
 export interface ConnektClientOptions {
   /** Base HTTP URL of `connekt-daemon`, e.g. `"http://127.0.0.1:9527"`. */
   baseUrl?: string;
@@ -184,16 +109,6 @@ type MessageListener = (msg: IncomingMessage) => void;
 type RequestHandler = (req: IncomingRequest) => PayloadInput | Promise<PayloadInput>;
 type StreamHandler = (stream: InboundStream) => void | Promise<void>;
 type PeersListener = (peers: PeerInfo[]) => void;
-
-export type StreamMeta = Record<string, string>;
-
-const DEFAULT_STREAM_CHUNK_SIZE = 64 * 1024;
-
-function toRawBytes(input: PayloadInput): Uint8Array {
-  if (input instanceof Payload) return input.bytes;
-  if (typeof input === "string") return textEncoder.encode(input);
-  return input;
-}
 
 /** Sender handle for a unidirectional 0-RTT outbound stream over binary Control WS frames. */
 export class OutboundStream {
@@ -445,6 +360,13 @@ export class ConnektClient {
   constructor(options: ConnektClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "http://127.0.0.1:9527").replace(/\/+$/, "");
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 5_000;
+  }
+
+  /** Convenience factory that constructs and connects a `ConnektClient` in one step. */
+  static async connect(options: ConnektClientOptions = {}): Promise<ConnektClient> {
+    const client = new ConnektClient(options);
+    await client.connect();
+    return client;
   }
 
   /** Latest cached list of online Android peers (updated live while connected via WebSocket). */

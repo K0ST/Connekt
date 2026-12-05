@@ -1,7 +1,8 @@
 use connekt_core::transport::{
-    default_hub_name, spawn_udp_discovery_broadcaster, DEFAULT_LAN_DISCOVERY_PORT,
+    default_hub_name, spawn_bonjour_advertiser, spawn_udp_discovery_broadcaster, BonjourConfig,
+    DEFAULT_LAN_DISCOVERY_PORT, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
 };
-use connekt_core::{AdbConfig, ConnektHub, HubConfig};
+use connekt_core::{AdbConfig, ConnektHub, HubConfig, UsbmuxConfig};
 use connekt_daemon::{serve, ControlServerConfig, DaemonState};
 use clap::Parser;
 use std::io::Write;
@@ -26,6 +27,18 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     no_adb: bool,
 
+    /// Disable the iOS usbmuxd USB transport.
+    #[arg(long, default_value_t = false)]
+    no_usbmux: bool,
+
+    /// Start of the iOS loopback TCP port range scanned over usbmuxd.
+    #[arg(long, env = "CONNEKT_USBMUX_PORT_START", default_value_t = DEFAULT_USBMUX_PORT_START)]
+    usbmux_port_start: u16,
+
+    /// Inclusive end of the iOS loopback TCP port range scanned over usbmuxd.
+    #[arg(long, env = "CONNEKT_USBMUX_PORT_END", default_value_t = DEFAULT_USBMUX_PORT_END)]
+    usbmux_port_end: u16,
+
     /// Disable the LAN WebSocket (`/ws`) device transport.
     #[arg(long, default_value_t = false)]
     no_lan_ws: bool,
@@ -33,6 +46,10 @@ struct Cli {
     /// Disable UDP broadcast discovery beacons for LAN clients.
     #[arg(long, default_value_t = false)]
     no_udp_discovery: bool,
+
+    /// Disable Bonjour/mDNS discovery advertising for iOS LAN clients.
+    #[arg(long, default_value_t = false)]
+    no_bonjour: bool,
 
     /// UDP port used for LAN discovery broadcasts.
     #[arg(long, env = "CONNEKT_DISCOVERY_PORT", default_value_t = DEFAULT_LAN_DISCOVERY_PORT)]
@@ -89,14 +106,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         builder = builder.with_adb(adb_cfg);
     }
 
+    let usbmux_port_start = cli.usbmux_port_start.min(cli.usbmux_port_end);
+    let usbmux_port_end = cli.usbmux_port_start.max(cli.usbmux_port_end);
+    if !cli.no_usbmux {
+        builder = builder.with_usbmux(UsbmuxConfig {
+            port_range: usbmux_port_start..=usbmux_port_end,
+            ..UsbmuxConfig::default()
+        });
+    }
+
     let hub = builder.start().await?;
     let lan_enabled = !cli.no_lan_ws;
+    let bonjour_enabled = lan_enabled && !cli.no_bonjour;
 
     let server_cfg = ControlServerConfig {
         listen_addr: cli.listen.clone(),
         adb_enabled: !cli.no_adb,
         adb_reverse_port: cli.adb_reverse_port,
+        usbmux_enabled: !cli.no_usbmux,
+        usbmux_port_range: (usbmux_port_start, usbmux_port_end),
         lan_ws_enabled: lan_enabled,
+        bonjour_enabled,
         control_request_timeout: Duration::from_millis(cli.control_request_timeout_ms),
     };
 
@@ -126,6 +156,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             shutdown.clone(),
         );
     }
+    if bonjour_enabled {
+        let _ = spawn_bonjour_advertiser(
+            BonjourConfig::new(bound_addr.port(), default_hub_name(), lan_urls.clone()),
+            shutdown.clone(),
+        );
+    }
 
     if cli.ready_json {
         let ready = serde_json::json!({
@@ -138,7 +174,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "device_ws_url": format!("ws://{local_base}/ws"),
             "lan_urls": lan_urls,
             "adb_enabled": !cli.no_adb,
+            "usbmux_enabled": !cli.no_usbmux,
             "lan_ws_enabled": lan_enabled,
+            "bonjour_enabled": bonjour_enabled,
         });
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "{ready}")?;

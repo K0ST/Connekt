@@ -12,7 +12,7 @@ use crate::stream::{
 };
 use crate::transport::{
     local_lan_ws_urls, AdbConfig, AdbTransport, InboundConnection, LanWsConfig, LanWsTransport,
-    Transport,
+    Transport, UsbmuxConfig, UsbmuxTransport,
 };
 use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
@@ -636,6 +636,11 @@ impl ConnektHubBuilder {
     /// Convenience helper to enable the default [`AdbTransport`].
     pub fn with_adb(self, config: AdbConfig) -> Self {
         self.with_transport(AdbTransport::new(config))
+    }
+
+    /// Convenience helper to enable the iOS [`UsbmuxTransport`].
+    pub fn with_usbmux(self, config: UsbmuxConfig) -> Self {
+        self.with_transport(UsbmuxTransport::new(config))
     }
 
     /// Convenience helper to enable the standalone [`LanWsTransport`].

@@ -22,6 +22,7 @@ from ._ws import OPCODE_BINARY, OPCODE_TEXT, SimpleWebSocket
 class Target:
     """Well-known routing destinations."""
 
+    PC: str = "pc"
     ALL: str = "*"
 
 

@@ -46,6 +46,9 @@ object Connekt {
     ): ConnektClient = ConnektClient.init(context, ConfigBuilder().apply(configure).build(), extraTransports)
 
     @JvmStatic
+    fun stop() = Unit
+
+    @JvmStatic
     val peerId: String = "noop"
 
     @JvmStatic

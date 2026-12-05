@@ -1,0 +1,40 @@
+// swift-tools-version: 5.9
+import PackageDescription
+
+let package = Package(
+    name: "Connekt",
+    platforms: [
+        .iOS(.v15),
+        .macOS(.v13),
+    ],
+    products: [
+        .library(
+            name: "Connekt",
+            targets: ["Connekt"]
+        ),
+        .library(
+            name: "ConnektNoOp",
+            targets: ["ConnektNoOp"]
+        ),
+    ],
+    targets: [
+        .target(
+            name: "Connekt",
+            path: "Sources/Connekt"
+        ),
+        .target(
+            name: "ConnektNoOp",
+            path: "Sources/ConnektNoOp"
+        ),
+        .testTarget(
+            name: "ConnektTests",
+            dependencies: ["Connekt"],
+            path: "Tests/ConnektTests"
+        ),
+        .testTarget(
+            name: "ConnektNoOpTests",
+            dependencies: ["ConnektNoOp"],
+            path: "Tests/ConnektNoOpTests"
+        ),
+    ]
+)

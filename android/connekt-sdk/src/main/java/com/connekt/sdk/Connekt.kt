@@ -72,6 +72,12 @@ object Connekt {
         configure: ConfigBuilder.() -> Unit,
     ): ConnektClient = init(context, ConfigBuilder().apply(configure).build(), extraTransports)
 
+    /** Stops the active singleton client and background transport loops, if initialized. */
+    @JvmStatic
+    fun stop() {
+        ConnektClient.getInstance()?.stop()
+    }
+
     /** Stable routing ID of this app instance, or `""` if not initialized. */
     @JvmStatic
     val peerId: String

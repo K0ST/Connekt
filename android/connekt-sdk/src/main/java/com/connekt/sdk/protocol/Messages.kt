@@ -6,12 +6,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Underlying physical/network transport kind with built-in priority (`adb > lan > custom > relay`).
+ * Underlying physical/network transport kind with built-in priority (`adb/usbmux > lan > custom > relay`).
  */
 data class TransportKind(val wireName: String) {
     val priority: Int
         get() = when (wireName) {
-            "adb" -> 100
+            "adb", "usbmux" -> 100
             "lan" -> 50
             "relay" -> 10
             else -> 25
@@ -19,6 +19,7 @@ data class TransportKind(val wireName: String) {
 
     companion object {
         val ADB = TransportKind("adb")
+        val USBMUX = TransportKind("usbmux")
         val LAN = TransportKind("lan")
         val RELAY = TransportKind("relay")
     }
