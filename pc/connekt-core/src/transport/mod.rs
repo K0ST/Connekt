@@ -19,7 +19,10 @@ pub use net::{
     discover_lan_interfaces, is_routable_lan_ipv4, local_lan_broadcast_addrs, local_lan_ws_urls,
     LanInterface,
 };
-pub use tcp::{into_tcp_frame_connection, TcpFrameReader, TcpFrameWriter};
+pub use tcp::{
+    into_stream_frame_connection, into_tcp_frame_connection, StreamFrameReader, StreamFrameWriter,
+    TcpFrameReader, TcpFrameWriter,
+};
 pub use usbmux::{
     UsbmuxConfig, UsbmuxTransport, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
 };

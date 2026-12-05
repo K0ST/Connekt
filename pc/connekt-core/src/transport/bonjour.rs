@@ -1,6 +1,7 @@
 use crate::error::Result;
+use std::process::Stdio;
 use tokio_util::sync::CancellationToken;
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 /// Standard Bonjour / mDNS service type advertised by Connekt PC Hubs for iOS discovery.
 pub const CONNEKT_BONJOUR_SERVICE_TYPE: &str = "_connekt._tcp.local.";
@@ -27,24 +28,169 @@ impl BonjourConfig {
             service_type: CONNEKT_BONJOUR_SERVICE_TYPE.to_string(),
         }
     }
+
+    /// Service type trimmed for OS registration tools (e.g. `"_connekt._tcp"`).
+    pub fn reg_type(&self) -> &str {
+        self.service_type
+            .trim_end_matches('.')
+            .trim_end_matches(".local")
+    }
+
+    /// TXT record key-value entries published alongside the Bonjour service.
+    pub fn txt_records(&self) -> Vec<String> {
+        let mut records = vec![
+            format!("ws_port={}", self.ws_port),
+            "ws_path=/ws".to_string(),
+            "proto=ck1".to_string(),
+        ];
+        if !self.lan_urls.is_empty() {
+            // Keep TXT entry comfortably under 255-byte single DNS TXT string limit.
+            let mut urls = String::new();
+            for url in &self.lan_urls {
+                let extra = if urls.is_empty() {
+                    url.len()
+                } else {
+                    url.len() + 1
+                };
+                if urls.len() + extra > 210 {
+                    break;
+                }
+                if !urls.is_empty() {
+                    urls.push(',');
+                }
+                urls.push_str(url);
+            }
+            if !urls.is_empty() {
+                records.push(format!("lan_urls={urls}"));
+            }
+        }
+        records
+    }
 }
 
 /// Spawns a background Bonjour / mDNS advertiser until `shutdown` is cancelled.
 ///
-/// Interface skeleton: full `mdns-sd` responder is wired in the next implementation phase
-/// without changing this public contract.
+/// Uses the host OS's native mDNS daemon (`dns-sd` on macOS, `avahi-publish-service` on Linux)
+/// so it integrates cleanly with `mDNSResponder` / `avahi-daemon` without UDP port 5353 conflicts.
 pub fn spawn_bonjour_advertiser(
     config: BonjourConfig,
     shutdown: CancellationToken,
 ) -> Result<()> {
     tokio::spawn(async move {
-        debug!(
-            service_type = %config.service_type,
-            ws_port = config.ws_port,
-            hub_name = %config.hub_name,
-            "bonjour advertiser initialized (interface skeleton awaiting mdns-sd implementation)"
-        );
-        shutdown.cancelled().await;
+        let reg_type = config.reg_type().to_string();
+        let port_str = config.ws_port.to_string();
+        let txt_records = config.txt_records();
+        let service_name = sanitize_service_name(&config.hub_name);
+
+        let mut cmd = build_os_register_command(&service_name, &reg_type, &port_str, &txt_records);
+        let Some(mut cmd) = cmd.take() else {
+            debug!("bonjour advertising is not configured for this OS");
+            shutdown.cancelled().await;
+            return;
+        };
+
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                info!(
+                    service_name = %service_name,
+                    service_type = %reg_type,
+                    ws_port = config.ws_port,
+                    "Bonjour mDNS service registered"
+                );
+                tokio::select! {
+                    _ = shutdown.cancelled() => {
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                    }
+                    status = child.wait() => {
+                        debug!(status = ?status, "Bonjour advertiser process exited");
+                    }
+                }
+            }
+            Err(err) => {
+                warn!(
+                    error = %err,
+                    service_type = %reg_type,
+                    "Bonjour advertiser unavailable (continuing without mDNS)"
+                );
+                shutdown.cancelled().await;
+            }
+        }
     });
     Ok(())
+}
+
+fn sanitize_service_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(48)
+        .collect();
+    if cleaned.is_empty() {
+        "Connekt Hub".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn build_os_register_command(
+    service_name: &str,
+    reg_type: &str,
+    port_str: &str,
+    txt_records: &[String],
+) -> Option<tokio::process::Command> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = tokio::process::Command::new("/usr/bin/dns-sd");
+        cmd.arg("-R")
+            .arg(service_name)
+            .arg(reg_type)
+            .arg("local")
+            .arg(port_str);
+        for rec in txt_records {
+            cmd.arg(rec);
+        }
+        Some(cmd)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = tokio::process::Command::new("avahi-publish-service");
+        cmd.arg(service_name).arg(reg_type).arg(port_str);
+        for rec in txt_records {
+            cmd.arg(rec);
+        }
+        Some(cmd)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (service_name, reg_type, port_str, txt_records);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bonjour_config_formats_reg_type_and_txt_records() {
+        let cfg = BonjourConfig::new(
+            9527,
+            "My MacBook",
+            vec!["ws://192.168.50.187:9527/ws".to_string()],
+        );
+        assert_eq!(cfg.reg_type(), "_connekt._tcp");
+        let txt = cfg.txt_records();
+        assert!(txt.contains(&"ws_port=9527".to_string()));
+        assert!(txt.contains(&"ws_path=/ws".to_string()));
+        assert!(txt.contains(&"lan_urls=ws://192.168.50.187:9527/ws".to_string()));
+    }
 }

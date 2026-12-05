@@ -3,63 +3,37 @@ import Foundation
 /// Independent multi-instance Connekt client (mirrors Android `ConnektClient`).
 ///
 /// Most applications should use the zero-boilerplate `Connekt` singleton facade.
-/// Interface skeleton: NWListener (usbmuxd USB) + Bonjour + LAN WebSocket session loops
-/// will be plugged into this client in Phase 3 without changing any public signature.
 public final class ConnektClient: @unchecked Sendable {
-    public let peerId: String
-
-    private let lock = NSLock()
-    private var config: ConnektConfig
-    private var currentState: ConnectionState = .disconnected
-    private var currentPeers: [PeerInfo] = []
-    private var cachedUrls: [String] = []
-    private var started = false
-    private var nextListenerId: UInt64 = 1
-
-    private var messageListeners: [String: [UInt64: @Sendable (IncomingMessage) -> Void]] = [:]
-    private var anyMessageListeners: [UInt64: @Sendable (IncomingMessage) -> Void] = [:]
-    private var requestHandlers: [String: (UInt64, @Sendable (IncomingRequest) async throws -> Payload)] = [:]
-    private var streamHandlers: [String: (UInt64, @Sendable (InboundStream) async -> Void)] = [:]
-    private var stateListeners: [UInt64: @Sendable (ConnectionState) -> Void] = [:]
-    private var peersListeners: [UInt64: @Sendable ([PeerInfo]) -> Void] = [:]
+    internal let session: SessionManager
 
     public private(set) lazy var transports: TransportController = TransportController(
         connectLanFn: { [weak self] url in
-            guard let self, !url.isEmpty else { return }
-            self.rememberLanUrl(url)
+            self?.session.connectLan(url)
         },
-        disconnectLanFn: {},
+        disconnectLanFn: { [weak self] in
+            self?.session.disconnectLan()
+        },
         cachedLanUrlsFn: { [weak self] in
-            self?.getCachedLanUrls() ?? []
+            self?.session.cachedLanUrls() ?? []
         },
         clearLanCacheFn: { [weak self] in
-            self?.clearCachedLanUrls()
+            self?.session.clearLanCache()
         }
     )
 
     public init(config: ConnektConfig = ConnektConfig()) {
-        self.config = config
-        self.peerId = "ios:\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())"
+        self.session = SessionManager(config: config, ephemeralIdentity: false)
     }
 
-    public var isConnected: Bool {
-        if case .connected = state {
-            return true
-        }
-        return false
+    /// Internal initializer for isolated multi-client tests using ephemeral identities.
+    internal init(config: ConnektConfig, ephemeralIdentity: Bool) {
+        self.session = SessionManager(config: config, ephemeralIdentity: ephemeralIdentity)
     }
 
-    public var state: ConnectionState {
-        lock.lock()
-        defer { lock.unlock() }
-        return currentState
-    }
-
-    public var peers: [PeerInfo] {
-        lock.lock()
-        defer { lock.unlock() }
-        return currentPeers
-    }
+    public var peerId: String { session.peerId }
+    public var isConnected: Bool { session.isConnected }
+    public var state: ConnectionState { session.state }
+    public var peers: [PeerInfo] { session.peers }
 
     /// Async stream emitting the current connection state and all subsequent transitions.
     public var stateStream: AsyncStream<ConnectionState> {
@@ -89,53 +63,22 @@ public final class ConnektClient: @unchecked Sendable {
 
     @discardableResult
     public func onStateChanged(_ listener: @escaping @Sendable (ConnectionState) -> Void) -> Subscription {
-        lock.lock()
-        let id = nextListenerId
-        nextListenerId += 1
-        stateListeners[id] = listener
-        lock.unlock()
-        return Subscription { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.stateListeners.removeValue(forKey: id)
-            self.lock.unlock()
-        }
+        session.onStateChanged(listener: listener)
     }
 
     @discardableResult
     public func onPeersChanged(_ listener: @escaping @Sendable ([PeerInfo]) -> Void) -> Subscription {
-        lock.lock()
-        let id = nextListenerId
-        nextListenerId += 1
-        peersListeners[id] = listener
-        lock.unlock()
-        return Subscription { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.peersListeners.removeValue(forKey: id)
-            self.lock.unlock()
-        }
+        session.onPeersChanged(listener: listener)
     }
 
-    /// Starts background transport loops. Safe to call multiple times.
+    /// Starts background transport loops (USB loopback listener + optional LAN/Bonjour).
     public func start() {
-        lock.lock()
-        let alreadyStarted = started
-        started = true
-        lock.unlock()
-        if !alreadyStarted {
-            emitState(.connecting)
-        }
+        session.start()
     }
 
     /// Stops all active connections and background reconnect loops.
     public func stop() {
-        lock.lock()
-        started = false
-        currentPeers = []
-        lock.unlock()
-        emitState(.disconnected)
-        emitPeers([])
+        session.stop()
     }
 
     /// Returns a channel-scoped handle exposing `post`, `send`, `request`, `openStream`, and `on*`.
@@ -145,45 +88,29 @@ public final class ConnektClient: @unchecked Sendable {
 
     @discardableResult
     public func onAnyMessage(_ listener: @escaping @Sendable (IncomingMessage) -> Void) -> Subscription {
-        lock.lock()
-        let id = nextListenerId
-        nextListenerId += 1
-        anyMessageListeners[id] = listener
-        lock.unlock()
-        return Subscription { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.anyMessageListeners.removeValue(forKey: id)
-            self.lock.unlock()
-        }
+        session.onAnyMessage(listener: listener)
     }
 
-    // MARK: - Internal API used by Connekt & ConnektChannel
+    // MARK: - Internal forwarding used by Connekt & ConnektChannel
 
     internal func updateConfig(_ newConfig: ConnektConfig) {
-        lock.lock()
-        config = newConfig
-        lock.unlock()
+        session.updateConfig(newConfig)
     }
 
     internal func postInternal(channel: String, data: Data, to: String) -> Bool {
-        _ = (channel, data, to)
-        return false
+        session.post(channel: channel, data: data, to: to)
     }
 
     internal func postManyInternal(channel: String, data: Data, to targets: [String]) -> Bool {
-        _ = (channel, data, targets)
-        return false
+        session.postMany(channel: channel, data: data, to: targets)
     }
 
     internal func sendInternal(channel: String, data: Data, to: String) async throws {
-        _ = (channel, data, to)
-        throw ConnektError(.peerOffline, "ConnektClient is not connected")
+        try await session.send(channel: channel, data: data, to: to)
     }
 
     internal func sendManyInternal(channel: String, data: Data, to targets: [String]) async throws {
-        _ = (channel, data, targets)
-        throw ConnektError(.peerOffline, "ConnektClient is not connected")
+        try await session.sendMany(channel: channel, data: data, to: targets)
     }
 
     internal func requestInternal(
@@ -192,8 +119,7 @@ public final class ConnektClient: @unchecked Sendable {
         to: String,
         timeoutMs: Int?
     ) async throws -> Payload {
-        _ = (channel, data, to, timeoutMs)
-        throw ConnektError(.peerOffline, "ConnektClient is not connected")
+        try await session.request(channel: channel, data: data, to: to, timeoutMs: timeoutMs)
     }
 
     internal func openStreamInternal(
@@ -201,8 +127,7 @@ public final class ConnektClient: @unchecked Sendable {
         to: String,
         meta: [String: String]
     ) async throws -> OutboundStream {
-        _ = (channel, to, meta)
-        throw ConnektError(.peerOffline, "ConnektClient is not connected")
+        try await session.openStream(channel: channel, to: to, meta: meta)
     }
 
     internal func openStreamManyInternal(
@@ -210,103 +135,27 @@ public final class ConnektClient: @unchecked Sendable {
         to targets: [String],
         meta: [String: String]
     ) async throws -> OutboundStream {
-        _ = (channel, targets, meta)
-        throw ConnektError(.peerOffline, "ConnektClient is not connected")
+        try await session.openStreamMany(channel: channel, to: targets, meta: meta)
     }
 
     internal func onMessageInternal(
         channel: String,
         listener: @escaping @Sendable (IncomingMessage) -> Void
     ) -> Subscription {
-        lock.lock()
-        let id = nextListenerId
-        nextListenerId += 1
-        var map = messageListeners[channel] ?? [:]
-        map[id] = listener
-        messageListeners[channel] = map
-        lock.unlock()
-        return Subscription { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.messageListeners[channel]?.removeValue(forKey: id)
-            self.lock.unlock()
-        }
+        session.onMessage(channel: channel, listener: listener)
     }
 
     internal func onRequestInternal(
         channel: String,
         handler: @escaping @Sendable (IncomingRequest) async throws -> Payload
     ) -> Subscription {
-        lock.lock()
-        let id = nextListenerId
-        nextListenerId += 1
-        requestHandlers[channel] = (id, handler)
-        lock.unlock()
-        return Subscription { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            if self.requestHandlers[channel]?.0 == id {
-                self.requestHandlers.removeValue(forKey: channel)
-            }
-            self.lock.unlock()
-        }
+        session.onRequest(channel: channel, handler: handler)
     }
 
     internal func onStreamInternal(
         channel: String,
         handler: @escaping @Sendable (InboundStream) async -> Void
     ) -> Subscription {
-        lock.lock()
-        let id = nextListenerId
-        nextListenerId += 1
-        streamHandlers[channel] = (id, handler)
-        lock.unlock()
-        return Subscription { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            if self.streamHandlers[channel]?.0 == id {
-                self.streamHandlers.removeValue(forKey: channel)
-            }
-            self.lock.unlock()
-        }
-    }
-
-    private func rememberLanUrl(_ url: String) {
-        lock.lock()
-        cachedUrls.removeAll { $0 == url }
-        cachedUrls.insert(url, at: 0)
-        lock.unlock()
-    }
-
-    private func getCachedLanUrls() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return cachedUrls
-    }
-
-    private func clearCachedLanUrls() {
-        lock.lock()
-        cachedUrls.removeAll()
-        lock.unlock()
-    }
-
-    private func emitState(_ next: ConnectionState) {
-        lock.lock()
-        currentState = next
-        let listeners = Array(stateListeners.values)
-        lock.unlock()
-        for listener in listeners {
-            listener(next)
-        }
-    }
-
-    private func emitPeers(_ next: [PeerInfo]) {
-        lock.lock()
-        currentPeers = next
-        let listeners = Array(peersListeners.values)
-        lock.unlock()
-        for listener in listeners {
-            listener(next)
-        }
+        session.onStream(channel: channel, handler: handler)
     }
 }
