@@ -1,0 +1,448 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 520" width="1120" height="520" role="img" aria-label="Connekt layered system architecture blueprint">
+  <title>Connekt - Layered System Architecture</title>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace; }
+      .overline { font-size: 10px; font-weight: 600; letter-spacing: 1.4px; }
+      .micro-overline { font-size: 9px; font-weight: 600; letter-spacing: 1.3px; }
+      .card-title { font-size: 13px; font-weight: 600; }
+      .card-sub { font-size: 11px; font-weight: 400; }
+      .hub-title { font-size: 15px; font-weight: 650; letter-spacing: -0.2px; }
+      .hub-sub { font-size: 11px; font-weight: 500; }
+      .block-title { font-size: 12.5px; font-weight: 600; }
+      .block-line { font-size: 11px; font-weight: 400; }
+      .block-mono { font-size: 9.8px; font-weight: 500; }
+      .adapter-title { font-size: 11.5px; font-weight: 600; }
+      .adapter-sub { font-size: 10px; font-weight: 400; }
+      .adapter-sub-sm { font-size: 9.3px; font-weight: 400; }
+      .pill-mono { font-size: 10px; font-weight: 500; }
+      .tag-text { font-size: 9.2px; font-weight: 600; letter-spacing: 0.3px; }
+      .wire-text { font-size: 11px; font-weight: 500; letter-spacing: 0.1px; }
+      .legend-text { font-size: 11px; font-weight: 500; }
+      .icon-mono { font-size: 11px; font-weight: 700; letter-spacing: -0.3px; }
+      .lan-flow { animation: al-dash 3.2s linear infinite; }
+      .live-dot { animation: al-live 1.6s ease-in-out infinite; }
+      @keyframes al-dash {
+        from { stroke-dashoffset: 0; }
+        to { stroke-dashoffset: -16; }
+      }
+      @keyframes al-live {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.38; }
+      }
+    </style>
+
+    <!-- Architectural dot grid -->
+    <pattern id="al-dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#D8D8E0" />
+    </pattern>
+
+    <!-- Subtle radial mask to fade dot grid softly near edges -->
+    <radialGradient id="al-grid-fade" cx="50%" cy="48%" r="58%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="72%" stop-color="#FFFFFF" stop-opacity="0.52" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.14" />
+    </radialGradient>
+    <mask id="al-grid-mask">
+      <rect x="0" y="0" width="1120" height="520" fill="url(#al-grid-fade)" />
+    </mask>
+
+    <!-- Subtle ambient Ember glow behind Hub -->
+    <radialGradient id="al-hub-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF5A1F" stop-opacity="0.075" />
+      <stop offset="50%" stop-color="#FF5A1F" stop-opacity="0.02" />
+      <stop offset="100%" stop-color="#FF5A1F" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Hub outer border subtle gradient -->
+    <linearGradient id="al-hub-border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C8C8D2" />
+      <stop offset="50%" stop-color="#FF5A1F" stop-opacity="0.40" />
+      <stop offset="100%" stop-color="#C8C8D2" />
+    </linearGradient>
+
+    <!-- Wire protocol banner border gradient -->
+    <linearGradient id="al-wire-border" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D4D4DC" />
+      <stop offset="25%" stop-color="#FF5A1F" stop-opacity="0.40" />
+      <stop offset="75%" stop-color="#FF5A1F" stop-opacity="0.40" />
+      <stop offset="100%" stop-color="#D4D4DC" />
+    </linearGradient>
+
+    <!-- Ultra-subtle card elevation shadows for light mode -->
+    <filter id="al-card-shadow" x="-4%" y="-10%" width="108%" height="128%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#0E0E10" flood-opacity="0.042" />
+    </filter>
+    <filter id="al-hub-shadow" x="-2%" y="-5%" width="104%" height="114%">
+      <feDropShadow dx="0" dy="3.5" stdDeviation="5.5" flood-color="#0E0E10" flood-opacity="0.055" />
+    </filter>
+
+    <!-- V2 Connekt Mark clip paths and masks (exact brand geometry) -->
+    <clipPath id="al-ck-vb"><path d="M0 0H64L32 32Z M0 64H64L32 32Z" /></clipPath>
+    <clipPath id="al-ck-hb"><path d="M0 0V64L32 32Z M64 0V64L32 32Z" /></clipPath>
+    <mask id="al-ck-ma" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="#fff" />
+      <g clip-path="url(#al-ck-vb)">
+        <rect x="10" y="22" width="44" height="20" rx="10" transform="rotate(-45 32 32)" fill="none" stroke="#000" stroke-width="10" />
+      </g>
+    </mask>
+    <mask id="al-ck-mb" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="#fff" />
+      <g clip-path="url(#al-ck-hb)">
+        <rect x="10" y="22" width="44" height="20" rx="10" transform="rotate(45 32 32)" fill="none" stroke="#000" stroke-width="10" />
+      </g>
+    </mask>
+  </defs>
+
+  <!-- Outer Rounded Canvas Frame -->
+  <rect x="0.75" y="0.75" width="1118.5" height="518.5" rx="18" fill="#FAFAFB" stroke="#DEDEE3" stroke-width="1.5" />
+  <rect x="2" y="2" width="1116" height="516" rx="17" fill="url(#al-dots)" mask="url(#al-grid-mask)" />
+
+  <!-- Subtle Ambient Glow Behind Core Hub -->
+  <ellipse cx="560" cy="226" rx="440" ry="120" fill="url(#al-hub-glow)" />
+
+  <!-- =================================================================== -->
+  <!-- LAYER 1: HOST & CONTROL SDKS                                        -->
+  <!-- =================================================================== -->
+  <text x="40" y="26" class="mono overline" fill="#6E6E79">HOST &amp; CONTROL SDKS</text>
+  <text x="1080" y="26" text-anchor="end" class="mono overline" fill="#6E6E79">PC CONTROL LAYER</text>
+
+  <!-- Connector Lines: Host SDKs -> Core Hub -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- TypeScript & Python shared HTTP REST + Binary Control WS bus -->
+    <path d="M 208 87 L 208 127" stroke="#B6B6C2" stroke-width="1.5" />
+    <path d="M 560 87 L 560 127" stroke="#B6B6C2" stroke-width="1.5" />
+    <path d="M 208 107 L 560 107" stroke="#C8C8D2" stroke-width="1.25" />
+    <!-- Rust Direct In-Process API -->
+    <path d="M 912 87 L 912 127" stroke="#FF5A1F" stroke-opacity="0.72" stroke-width="1.6" />
+  </g>
+
+  <!-- Connection Protocol Pills -->
+  <g>
+    <!-- Pill 1: HTTP REST -->
+    <rect x="131" y="96.5" width="154" height="21" rx="5.5" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1" />
+    <text x="208" y="110.2" text-anchor="middle" class="mono pill-mono" fill="#3A3A42">HTTP REST (/api/v1)</text>
+
+    <!-- Pill 2: Binary Control WS -->
+    <rect x="434" y="96.5" width="252" height="21" rx="5.5" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1" />
+    <text x="560" y="110.2" text-anchor="middle" class="mono pill-mono" fill="#3A3A42">Binary Control WS (/api/v1/control)</text>
+
+    <!-- Pill 3: Direct In-Process API -->
+    <rect x="826" y="96.5" width="172" height="21" rx="5.5" fill="#FFFFFF" stroke="#FF5A1F" stroke-opacity="0.34" stroke-width="1" />
+    <text x="912" y="110.2" text-anchor="middle" class="mono pill-mono" fill="#C2410C">Direct In-Process API</text>
+  </g>
+
+  <!-- Card 1: TypeScript -->
+  <g>
+    <rect x="40" y="35" width="336" height="52" rx="12" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1.25" filter="url(#al-card-shadow)" />
+    <rect x="52" y="47" width="28" height="28" rx="7" fill="#F4F4F6" stroke="#E4E4EA" stroke-width="1" />
+    <text x="66" y="65" text-anchor="middle" class="mono icon-mono" fill="#0E0E10">TS</text>
+    <text x="90" y="57" class="sans card-title" fill="#0E0E10">TypeScript</text>
+    <rect x="249" y="43.5" width="115" height="18" rx="4.5" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="0.9" />
+    <text x="306.5" y="55.8" text-anchor="middle" class="mono pill-mono" fill="#52525C">@connekt/client</text>
+    <text x="90" y="74.5" class="sans card-sub" fill="#52525C">Control API &#183; Managed Sidecar</text>
+    <circle cx="208" cy="87" r="3" fill="#FFFFFF" stroke="#9A9AA5" stroke-width="1.5" />
+  </g>
+
+  <!-- Card 2: Python -->
+  <g>
+    <rect x="392" y="35" width="336" height="52" rx="12" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1.25" filter="url(#al-card-shadow)" />
+    <rect x="404" y="47" width="28" height="28" rx="7" fill="#F4F4F6" stroke="#E4E4EA" stroke-width="1" />
+    <text x="418" y="65" text-anchor="middle" class="mono icon-mono" fill="#0E0E10">PY</text>
+    <text x="442" y="57" class="sans card-title" fill="#0E0E10">Python</text>
+    <rect x="652" y="43.5" width="64" height="18" rx="4.5" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="0.9" />
+    <text x="684" y="55.8" text-anchor="middle" class="mono pill-mono" fill="#52525C">connekt</text>
+    <text x="442" y="74.5" class="sans card-sub" fill="#52525C">Zero-dep stdlib &#183; Managed Sidecar</text>
+    <circle cx="560" cy="87" r="3" fill="#FFFFFF" stroke="#9A9AA5" stroke-width="1.5" />
+  </g>
+
+  <!-- Card 3: Rust -->
+  <g>
+    <rect x="744" y="35" width="336" height="52" rx="12" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1.25" filter="url(#al-card-shadow)" />
+    <rect x="756" y="47" width="28" height="28" rx="7" fill="#F4F4F6" stroke="#E4E4EA" stroke-width="1" />
+    <text x="770" y="65" text-anchor="middle" class="mono icon-mono" fill="#0E0E10">RS</text>
+    <text x="794" y="57" class="sans card-title" fill="#0E0E10">Rust</text>
+    <rect x="974" y="43.5" width="94" height="18" rx="4.5" fill="#FF5A1F" fill-opacity="0.09" stroke="#FF5A1F" stroke-opacity="0.28" stroke-width="0.9" />
+    <text x="1021" y="55.8" text-anchor="middle" class="mono pill-mono" fill="#C2410C">connekt-core</text>
+    <text x="794" y="74.5" class="sans card-sub" fill="#52525C">In-process Hub embed &#183; Zero-copy</text>
+    <circle cx="912" cy="87" r="3" fill="#FFFFFF" stroke="#FF5A1F" stroke-width="1.5" />
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- CONNECTIONS: HUB ADAPTERS -> WIRE PROTOCOL -> CLIENT PEER SDKS      -->
+  <!-- =================================================================== -->
+  <!-- Upper stems (Hub bottom y=326 -> Wire Banner top y=348) -->
+  <g fill="none" stroke-linecap="round">
+    <!-- ADB Reverse USB Primary -->
+    <line x1="177.5" y1="326" x2="177.5" y2="348" stroke="#8C8C9A" stroke-width="2" />
+    <!-- usbmuxd USB Primary -->
+    <line x1="432.5" y1="326" x2="432.5" y2="348" stroke="#8C8C9A" stroke-width="2" />
+    <!-- LAN WebSocket -->
+    <line class="lan-flow" x1="687.5" y1="326" x2="687.5" y2="348" stroke="#A6A6B2" stroke-width="1.5" stroke-dasharray="4 4" />
+  </g>
+
+  <!-- Lower stems & distribution bus (Wire Banner bottom y=378 -> Peers y=408) -->
+  <!-- Dashed LAN WS fan-out drawn first -->
+  <g fill="none" stroke="#A6A6B2" stroke-width="1.5" stroke-dasharray="4 4" stroke-linecap="round" stroke-linejoin="round">
+    <path class="lan-flow" d="M 687.5 378 L 687.5 393" />
+    <path class="lan-flow" d="M 296 408 L 296 393 L 912 393 L 912 408" />
+    <path class="lan-flow" d="M 644 393 L 644 408" />
+  </g>
+  <!-- Background halo where solid usbmuxd USB crosses over dashed LAN bus -->
+  <line x1="432.5" y1="386" x2="432.5" y2="400" stroke="#FAFAFB" stroke-width="6" />
+  <!-- Solid USB Primary lines drawn over -->
+  <g fill="none" stroke="#8C8C9A" stroke-width="2" stroke-linecap="round">
+    <line x1="177.5" y1="378" x2="177.5" y2="408" />
+    <line x1="432.5" y1="378" x2="432.5" y2="408" />
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- LAYER 2: CONNEKT CORE HUB                                           -->
+  <!-- =================================================================== -->
+  <g>
+    <!-- Main Hub Container -->
+    <rect x="40" y="127" width="1040" height="199" rx="16" fill="#FFFFFF" stroke="url(#al-hub-border)" stroke-width="1.5" filter="url(#al-hub-shadow)" />
+
+    <!-- Hub Top Port Anchors -->
+    <circle cx="208" cy="127" r="3" fill="#FFFFFF" stroke="#9A9AA5" stroke-width="1.5" />
+    <circle cx="560" cy="127" r="3" fill="#FFFFFF" stroke="#9A9AA5" stroke-width="1.5" />
+    <circle cx="912" cy="127" r="3" fill="#FFFFFF" stroke="#FF5A1F" stroke-width="1.5" />
+
+    <!-- Hub Header Bar -->
+    <rect x="56" y="138" width="26" height="26" rx="7" fill="#F4F4F6" stroke="#E0E0E6" stroke-width="1" />
+    <svg x="60" y="142" width="18" height="18" viewBox="11.115 11.115 41.771 41.771">
+      <g fill="none" stroke-width="5.2">
+        <g mask="url(#al-ck-ma)" stroke="#0E0E10">
+          <rect x="10" y="22" width="44" height="20" rx="10" transform="rotate(45 32 32)" />
+        </g>
+        <g mask="url(#al-ck-mb)" stroke="#FF5A1F">
+          <rect x="10" y="22" width="44" height="20" rx="10" transform="rotate(-45 32 32)" />
+        </g>
+      </g>
+    </svg>
+    <text x="92" y="156" class="sans hub-title" fill="#0E0E10">Connekt Core Hub</text>
+    <text x="240" y="155.5" class="mono hub-sub" fill="#52525C">connekt-hub / connekt-core</text>
+
+    <!-- Right-side Runtime Status -->
+    <circle cx="868" cy="151" r="3" fill="#15803D" class="live-dot" />
+    <text x="1064" y="155" text-anchor="end" class="mono pill-mono" fill="#52525C">Rust &#183; Tokio Async &#183; Zero-Copy</text>
+
+    <!-- Internal Block 1: Control Plane -->
+    <rect x="56" y="172" width="326" height="82" rx="10" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+    <!-- Lucide monitor/control icon -->
+    <g transform="translate(69, 183) scale(0.58)" fill="none" stroke="#C2410C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <line x1="8" y1="21" x2="16" y2="21" />
+      <line x1="12" y1="17" x2="12" y2="21" />
+    </g>
+    <text x="90" y="194" class="sans block-title" fill="#0E0E10">Control Plane</text>
+    <text x="369" y="193" text-anchor="end" class="mono tag-text" fill="#6E6E79">REST &#183; WS</text>
+    <line x1="70" y1="202" x2="368" y2="202" stroke="#E6E6EC" stroke-width="1" />
+    <text x="70" y="217" class="sans block-line" fill="#27272D">REST endpoints &amp; WS event stream</text>
+    <text x="70" y="232" class="sans block-line" fill="#52525C">Binary stream frames over control WS</text>
+    <text x="70" y="246.5" class="mono block-mono" fill="#52525C">Headless-ready (--no-default-features)</text>
+
+    <!-- Internal Flow Connector 1 <-> 2 -->
+    <g stroke="#9A9AA5" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="384" y1="213" x2="395" y2="213" />
+      <polyline points="392,210 395,213 392,216" />
+      <polyline points="387,210 384,213 387,216" />
+    </g>
+
+    <!-- Internal Block 2: Channel Router & Stream Engine -->
+    <rect x="397" y="172" width="326" height="82" rx="10" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+    <!-- Lucide layers icon -->
+    <g transform="translate(410, 183) scale(0.58)" fill="none" stroke="#C2410C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="12 2 2 7 12 12 22 7 12 2" />
+      <polyline points="2 17 12 22 22 17" />
+      <polyline points="2 12 12 17 22 12" />
+    </g>
+    <text x="431" y="194" class="sans block-title" fill="#0E0E10">Channel Router &amp; Stream Engine</text>
+    <line x1="411" y1="202" x2="709" y2="202" stroke="#E6E6EC" stroke-width="1" />
+    <text x="411" y="217" class="sans block-line" fill="#27272D">Zero-copy Bytes multicast (DATA)</text>
+    <text x="411" y="232" class="sans block-line" fill="#52525C">Correlated req_id RPC (REQ / RESP)</text>
+    <text x="411" y="246.5" class="mono block-mono" fill="#C2410C">64 KiB raw StreamTable (STREAM_*, meta, reject())</text>
+
+    <!-- Internal Flow Connector 2 <-> 3 -->
+    <g stroke="#9A9AA5" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="725" y1="213" x2="736" y2="213" />
+      <polyline points="733,210 736,213 733,216" />
+      <polyline points="728,210 725,213 728,216" />
+    </g>
+
+    <!-- Internal Block 3: Peer Registry & Link Merger -->
+    <rect x="738" y="172" width="326" height="82" rx="10" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
+    <!-- Lucide link icon -->
+    <g transform="translate(751, 183) scale(0.58)" fill="none" stroke="#C2410C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </g>
+    <text x="772" y="194" class="sans block-title" fill="#0E0E10">Peer Registry &amp; Link Merger</text>
+    <line x1="752" y1="202" x2="1050" y2="202" stroke="#E6E6EC" stroke-width="1" />
+    <text x="752" y="217" class="sans block-line" fill="#27272D">Deduplicates multi-link peers (peer_id)</text>
+    <text x="752" y="232" class="sans block-line" fill="#52525C">Seamless hot-standby failover</text>
+    <text x="752" y="246.5" class="mono block-mono" fill="#15803D">Priority: USB (100) &gt; LAN (50) &gt; Relay (10)</text>
+
+    <!-- Transport Adapters Strip Overline -->
+    <text x="56" y="268.5" class="mono micro-overline" fill="#6E6E79">TRANSPORT ADAPTERS</text>
+
+    <!-- Adapter 1: ADB Reverse -->
+    <rect x="56" y="274" width="243" height="42" rx="8" fill="#FAFAFB" stroke="#DEDEE3" stroke-width="1" />
+    <circle cx="70" cy="288.5" r="3" fill="#FF5A1F" />
+    <text x="80" y="292" class="sans adapter-title" fill="#0E0E10">ADB Reverse</text>
+    <rect x="255" y="280.5" width="33" height="15" rx="3.5" fill="#FF5A1F" fill-opacity="0.09" stroke="#FF5A1F" stroke-opacity="0.28" stroke-width="0.8" />
+    <text x="271.5" y="291" text-anchor="middle" class="mono tag-text" fill="#C2410C">USB</text>
+    <text x="70" y="308" class="mono adapter-sub" fill="#52525C">127.0.0.1:5037</text>
+
+    <!-- Adapter 2: usbmuxd USB -->
+    <rect x="311" y="274" width="243" height="42" rx="8" fill="#FAFAFB" stroke="#DEDEE3" stroke-width="1" />
+    <circle cx="325" cy="288.5" r="3" fill="#FF5A1F" />
+    <text x="335" y="292" class="sans adapter-title" fill="#0E0E10">usbmuxd USB</text>
+    <rect x="510" y="280.5" width="33" height="15" rx="3.5" fill="#FF5A1F" fill-opacity="0.09" stroke="#FF5A1F" stroke-opacity="0.28" stroke-width="0.8" />
+    <text x="526.5" y="291" text-anchor="middle" class="mono tag-text" fill="#C2410C">USB</text>
+    <text x="325" y="308" class="mono adapter-sub" fill="#52525C">127.0.0.1:19530..39</text>
+
+    <!-- Adapter 3: LAN WebSocket -->
+    <rect x="566" y="274" width="243" height="42" rx="8" fill="#FAFAFB" stroke="#DEDEE3" stroke-width="1" />
+    <circle cx="580" cy="288.5" r="3" fill="#15803D" />
+    <text x="590" y="292" class="sans adapter-title" fill="#0E0E10">LAN WebSocket</text>
+    <rect x="767" y="280.5" width="31" height="15" rx="3.5" fill="#22C55E" fill-opacity="0.10" stroke="#15803D" stroke-opacity="0.26" stroke-width="0.8" />
+    <text x="782.5" y="291" text-anchor="middle" class="mono tag-text" fill="#15803D">LAN</text>
+    <text x="580" y="308" class="mono adapter-sub" fill="#52525C">:9527/ws</text>
+
+    <!-- Subtle Bootstrap Arrow: Discovery -> LAN WebSocket -->
+    <g stroke="#9A9AA5" stroke-width="1.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="820" y1="295" x2="811" y2="295" />
+      <polyline points="814,292.5 811,295 814,297.5" />
+    </g>
+
+    <!-- Adapter 4: Discovery -->
+    <rect x="821" y="274" width="243" height="42" rx="8" fill="#FAFAFB" stroke="#DEDEE3" stroke-width="1" />
+    <circle cx="835" cy="288.5" r="3" fill="#6E6E79" />
+    <text x="845" y="292" class="sans adapter-title" fill="#0E0E10">Discovery</text>
+    <rect x="1014" y="280.5" width="39" height="15" rx="3.5" fill="#ECECEF" stroke="#D4D4DC" stroke-width="0.8" />
+    <text x="1033.5" y="291" text-anchor="middle" class="mono tag-text" fill="#52525C">AUTO</text>
+    <text x="835" y="308" class="mono adapter-sub-sm" fill="#52525C">UDP :19528 &#183; Bonjour _connekt._tcp</text>
+
+    <!-- Hub Bottom Port Anchors -->
+    <circle cx="177.5" cy="326" r="3.2" fill="#FFFFFF" stroke="#FF5A1F" stroke-width="1.5" />
+    <circle cx="432.5" cy="326" r="3.2" fill="#FFFFFF" stroke="#FF5A1F" stroke-width="1.5" />
+    <circle cx="687.5" cy="326" r="3" fill="#FFFFFF" stroke="#15803D" stroke-width="1.4" />
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- LAYER 3: CK V1 WIRE PROTOCOL DIVIDER BANNER                         -->
+  <!-- =================================================================== -->
+  <g>
+    <rect x="40" y="348" width="1040" height="30" rx="8" fill="#FFFFFF" stroke="url(#al-wire-border)" stroke-width="1.25" filter="url(#al-card-shadow)" />
+    <rect x="52" y="355" width="48" height="16" rx="4" fill="#FF5A1F" fill-opacity="0.10" stroke="#FF5A1F" stroke-opacity="0.32" stroke-width="0.9" />
+    <text x="76" y="366.2" text-anchor="middle" class="mono tag-text" fill="#C2410C">WIRE</text>
+    <text x="560" y="367" text-anchor="middle" class="mono wire-text" fill="#0E0E10">CK v1 Binary Wire Protocol  &#183;  19-byte Header  &#183;  Multiplexed Channels  &#183;  Frames up to 16 MiB</text>
+    <text x="1066" y="366.5" text-anchor="end" class="mono tag-text" fill="#6E6E79">TCP / WS</text>
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- LAYER 4: CLIENT PEER SDKS                                           -->
+  <!-- =================================================================== -->
+  <!-- Card 1: Android -->
+  <g>
+    <rect x="40" y="408" width="336" height="72" rx="12" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1.25" filter="url(#al-card-shadow)" />
+    <!-- Icon Container -->
+    <rect x="54" y="426" width="36" height="36" rx="9" fill="#F4F4F6" stroke="#E4E4EA" stroke-width="1" />
+    <!-- Minimalist Android Robot Head (matching hero-light.svg) -->
+    <g transform="translate(60, 433)">
+      <line x1="7.4" y1="6.8" x2="5.4" y2="3.3" stroke="#0E0E10" stroke-width="1.55" stroke-linecap="round" />
+      <line x1="16.6" y1="6.8" x2="18.6" y2="3.3" stroke="#0E0E10" stroke-width="1.55" stroke-linecap="round" />
+      <path d="M 3.4 16.5 C 3.4 10.3, 7.2 6.4, 12 6.4 C 16.8 6.4, 20.6 10.3, 20.6 16.5 Z" fill="#0E0E10" />
+      <circle cx="8.6" cy="12.2" r="1.2" fill="#F4F4F6" />
+      <circle cx="15.4" cy="12.2" r="1.2" fill="#F4F4F6" />
+    </g>
+    <!-- Header, Transport Pills & Live Dot -->
+    <text x="102" y="430" class="sans card-title" fill="#0E0E10">Android</text>
+    <rect x="249" y="417" width="58" height="17" rx="4" fill="#FF5A1F" fill-opacity="0.09" stroke="#FF5A1F" stroke-opacity="0.28" stroke-width="0.9" />
+    <text x="278" y="428.5" text-anchor="middle" class="mono tag-text" fill="#C2410C">ADB USB</text>
+    <rect x="312" y="417" width="34" height="17" rx="4" fill="#22C55E" fill-opacity="0.10" stroke="#15803D" stroke-opacity="0.26" stroke-width="0.9" />
+    <text x="329" y="428.5" text-anchor="middle" class="mono tag-text" fill="#15803D">LAN</text>
+    <circle cx="360" cy="425.5" r="3" fill="#15803D" class="live-dot" />
+    <!-- Package & Details -->
+    <text x="102" y="448.5" class="mono pill-mono" fill="#27272D">connekt-sdk &#183; connekt-sdk-no-op</text>
+    <text x="102" y="466" class="sans card-sub" fill="#52525C">Kotlin Coroutines &#183; Multi-app &#183; Zero root</text>
+    <!-- Dual-Link Top Ports -->
+    <circle cx="177.5" cy="408" r="3.2" fill="#FFFFFF" stroke="#FF5A1F" stroke-width="1.5" />
+    <circle cx="296" cy="408" r="2.8" fill="#FFFFFF" stroke="#15803D" stroke-width="1.4" />
+  </g>
+
+  <!-- Card 2: iOS -->
+  <g>
+    <rect x="392" y="408" width="336" height="72" rx="12" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1.25" filter="url(#al-card-shadow)" />
+    <!-- Icon Container -->
+    <rect x="406" y="426" width="36" height="36" rx="9" fill="#F4F4F6" stroke="#E4E4EA" stroke-width="1" />
+    <!-- Minimalist Apple Logo (matching hero-light.svg) -->
+    <g transform="translate(411.5, 431.5)">
+      <path d="M 14.9 2.4 C 15.1 4.3, 13.8 6.0, 12.1 6.2 C 11.9 4.4, 13.3 2.6, 14.9 2.4 Z" fill="#0E0E10" />
+      <path d="M 17.5 12.9 C 17.5 10.7, 19.3 9.5, 19.4 9.4 C 18.3 7.8, 16.7 7.6, 16.1 7.5 C 14.7 7.4, 13.4 8.3, 12.7 8.3 C 12.0 8.3, 10.9 7.5, 9.7 7.5 C 8.2 7.5, 6.8 8.4, 6.0 9.8 C 4.4 12.5, 5.6 16.6, 7.1 18.8 C 7.9 19.9, 8.8 21.1, 10.0 21.1 C 11.2 21.0, 11.6 20.3, 13.0 20.3 C 14.4 20.3, 14.8 21.1, 16.0 21.1 C 17.3 21.1, 18.1 20.0, 18.8 18.8 C 19.7 17.6, 20.1 16.4, 20.1 16.3 C 20.1 16.3, 17.5 15.3, 17.5 12.9 Z" fill="#0E0E10" />
+    </g>
+    <!-- Header, Transport Pills & Live Dot -->
+    <text x="454" y="430" class="sans card-title" fill="#0E0E10">iOS</text>
+    <rect x="577" y="417" width="82" height="17" rx="4" fill="#FF5A1F" fill-opacity="0.09" stroke="#FF5A1F" stroke-opacity="0.28" stroke-width="0.9" />
+    <text x="618" y="428.5" text-anchor="middle" class="mono tag-text" fill="#C2410C">usbmuxd USB</text>
+    <rect x="664" y="417" width="34" height="17" rx="4" fill="#22C55E" fill-opacity="0.10" stroke="#15803D" stroke-opacity="0.26" stroke-width="0.9" />
+    <text x="681" y="428.5" text-anchor="middle" class="mono tag-text" fill="#15803D">LAN</text>
+    <circle cx="712" cy="425.5" r="3" fill="#15803D" class="live-dot" />
+    <!-- Package & Details -->
+    <text x="454" y="448.5" class="mono pill-mono" fill="#27272D">Connekt &#183; ConnektNoOp</text>
+    <text x="454" y="466" class="sans card-sub" fill="#52525C">SwiftPM zero deps &#183; PrivacyInfo</text>
+    <!-- Dual-Link Top Ports -->
+    <circle cx="432.5" cy="408" r="3.2" fill="#FFFFFF" stroke="#FF5A1F" stroke-width="1.5" />
+    <circle cx="644" cy="408" r="2.8" fill="#FFFFFF" stroke="#15803D" stroke-width="1.4" />
+  </g>
+
+  <!-- Card 3: Web / H5 -->
+  <g>
+    <rect x="744" y="408" width="336" height="72" rx="12" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1.25" filter="url(#al-card-shadow)" />
+    <!-- Icon Container -->
+    <rect x="758" y="426" width="36" height="36" rx="9" fill="#F4F4F6" stroke="#E4E4EA" stroke-width="1" />
+    <!-- Minimalist Web Globe Icon (matching hero-light.svg) -->
+    <g transform="translate(764, 432)" fill="none" stroke="#0E0E10" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="8.2" />
+      <ellipse cx="12" cy="12" rx="3.7" ry="8.2" />
+      <line x1="4.1" y1="9.3" x2="19.9" y2="9.3" />
+      <line x1="4.1" y1="14.7" x2="19.9" y2="14.7" />
+    </g>
+    <!-- Header, Transport Pill & Live Dot -->
+    <text x="806" y="430" class="sans card-title" fill="#0E0E10">Web / H5</text>
+    <rect x="956" y="417" width="94" height="17" rx="4" fill="#22C55E" fill-opacity="0.10" stroke="#15803D" stroke-opacity="0.26" stroke-width="0.9" />
+    <text x="1003" y="428.5" text-anchor="middle" class="mono tag-text" fill="#15803D">LAN WebSocket</text>
+    <circle cx="1064" cy="425.5" r="3" fill="#15803D" class="live-dot" />
+    <!-- Package & Details -->
+    <text x="806" y="448.5" class="mono pill-mono" fill="#27272D">@connekt/client/peer</text>
+    <text x="806" y="466" class="sans card-sub" fill="#52525C">Zero-install browser peer client</text>
+    <!-- LAN Top Port -->
+    <circle cx="912" cy="408" r="2.8" fill="#FFFFFF" stroke="#15803D" stroke-width="1.4" />
+  </g>
+
+  <!-- =================================================================== -->
+  <!-- BOTTOM LEGEND BAR                                                   -->
+  <!-- =================================================================== -->
+  <line x1="40" y1="491" x2="1080" y2="491" stroke="#ECECEF" stroke-width="1" />
+
+  <g>
+    <!-- Left Layer Label -->
+    <text x="40" y="508.5" class="mono micro-overline" fill="#6E6E79">CLIENT PEER SDKS</text>
+
+    <!-- USB Primary -->
+    <line x1="276" y1="505" x2="300" y2="505" stroke="#8C8C9A" stroke-width="2" stroke-linecap="round" />
+    <circle cx="288" cy="505" r="2.6" fill="#FFFFFF" stroke="#FF5A1F" stroke-width="1.4" />
+    <text x="309" y="508.5" class="sans legend-text" fill="#52525C">USB Primary (Priority 100: ADB / usbmuxd)</text>
+
+    <!-- LAN Failover -->
+    <line x1="576" y1="505" x2="600" y2="505" stroke="#A6A6B2" stroke-width="1.6" stroke-dasharray="4 3.5" stroke-linecap="round" />
+    <circle cx="588" cy="505" r="2.5" fill="#FFFFFF" stroke="#15803D" stroke-width="1.3" />
+    <text x="609" y="508.5" class="sans legend-text" fill="#52525C">LAN WebSocket (Priority 50: Hot-Standby)</text>
+
+    <!-- In-Process Embed -->
+    <line x1="872" y1="505" x2="896" y2="505" stroke="#FF5A1F" stroke-opacity="0.78" stroke-width="1.7" stroke-linecap="round" />
+    <text x="905" y="508.5" class="sans legend-text" fill="#52525C">Direct In-Process Rust API</text>
+  </g>
+</svg>

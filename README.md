@@ -2,252 +2,229 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/connekt-logo-on-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/brand/connekt-logo-on-light.png" />
-    <img alt="Connekt" src="docs/assets/brand/connekt-logo-on-light.png" height="58" />
+    <img alt="Connekt" src="docs/assets/brand/connekt-logo-on-light.png" height="56" />
   </picture>
 </p>
 
 <p align="center">
-  <strong>Zero-copy, multi-link messaging, RPC, and multiplexed streaming between PC tools and Android apps.</strong>
+  <strong>Zero-config USB + LAN cross-device communication SDK for PC, Android, iOS, and Web.</strong>
 </p>
 
-<!-- Uncomment after pushing to GitHub:
-[![CI](https://img.shields.io/github/actions/workflow/status/<owner>/<repo>/ci.yml?style=flat-square&label=ci&color=22C55E)](https://github.com/<owner>/<repo>/actions/workflows/ci.yml)
--->
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-161619?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/hub-Rust-FF5A1F?style=flat-square" alt="Rust Hub" />
-  <img src="https://img.shields.io/badge/android-Kotlin%20API%2021%2B-3B82F6?style=flat-square" alt="Android Kotlin API 21+" />
-  <img src="https://img.shields.io/badge/clients-TS%20%C2%B7%20Python%20(0%20deps)-22C55E?style=flat-square" alt="Zero-dep TS and Python clients" />
-  <img src="https://img.shields.io/badge/root-not%20required-52525C?style=flat-square" alt="Zero Root" />
+  <img src="https://img.shields.io/badge/targets-Android%20%C2%B7%20iOS%20%C2%B7%20Web-3B82F6?style=flat-square" alt="Android, iOS, and Web" />
+  <img src="https://img.shields.io/badge/0%20deps-TS%20%C2%B7%20Python%20%C2%B7%20Swift-22C55E?style=flat-square" alt="Zero-dependency TS, Python, and Swift SDKs" />
+  <img src="https://img.shields.io/badge/root-not%20required-52525C?style=flat-square" alt="Zero Root Required" />
 </p>
 
 <p align="center">
-  <a href="#how-it-works">How It Works</a> &nbsp;&middot;&nbsp;
-  <a href="#three-orthogonal-primitives">Primitives</a> &nbsp;&middot;&nbsp;
+  <a href="#why-connekt">Why Connekt</a> &nbsp;&middot;&nbsp;
+  <a href="#primitives">Primitives</a> &nbsp;&middot;&nbsp;
+  <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp;
   <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
-  <a href="#visual-debugger--demo">Screenshots</a> &nbsp;&middot;&nbsp;
   <a href="#sdk-matrix">SDK Matrix</a> &nbsp;&middot;&nbsp;
+  <a href="#interactive-demos">Demos</a> &nbsp;&middot;&nbsp;
   <a href="#documentation">Docs</a>
 </p>
 
 <br />
 
 <p align="center">
-  <img src="docs/assets/web-topology.png" alt="Connekt Live Hub Topology Debugger" width="100%" />
-</p>
-
----
-
-**Connekt** is a transport-agnostic communication backbone for connecting a PC hub to multiple Android devices — and multiple apps on the same device — without root access, port conflicts, or boilerplate.
-
-By default, it bridges apps over **ADB reverse tunnels** (talking directly to your local ADB server on `127.0.0.1:5037`, so `adb logcat` and Android Studio keep working untouched) and seamlessly merges **LAN WebSocket** links per app so unplugging a USB cable fails over to Wi-Fi automatically.
-
-### Why Connekt?
-
-- **Multi-device, multi-app, zero root** — Every plugged-in phone gets an isolated loopback tunnel; multiple SDK-enabled apps on the same phone connect concurrently with zero SELinux friction.
-- **Automatic USB + LAN link merging** — When an app connects over both USB (priority 100) and Wi-Fi (priority 50), the Hub deduplicates it into one peer, prefers USB, and fails over to Wi-Fi on unplug.
-- **Zero-copy multicast & multiplexed streaming** — Fan out a single frame to a subset of peers or `*`, run concurrent bidirectional RPCs (PC ↔ App and App ↔ App), or push 64 KiB raw binary streams with upfront `meta` and early receiver `reject()`.
-- **Zero-dependency PC SDKs & no-op Release builds** — TypeScript (`@connekt/client`) and Python (`connekt`) ship with zero external packages plus built-in Sidecar management; Android ships `connekt-sdk-no-op` so Release APKs strip out everything cleanly.
-
----
-
-## How It Works
-
-<p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/overview-light.svg" />
-    <img alt="Connekt Architecture Overview" src="docs/assets/overview-light.svg" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
+    <img alt="Connekt Architecture Concept Diagram" src="docs/assets/hero-light.svg" width="100%" />
   </picture>
 </p>
 
 ---
 
-## Three Orthogonal Primitives
+## Why Connekt
 
-Every SDK (Rust, Kotlin, TypeScript, Python) exposes the exact same channel-scoped API surface:
+Replace ad-hoc `adb forward` scripts, flaky LAN discovery, and mismatched framing with one binary wire protocol (`CK v1`), a Rust Hub, and thin native SDKs.
 
-| Primitive | Send / Open | Receive | Targeting | Wire Characteristics | Best For |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Message** | `post` / `send` | `onMessage` | Single, subset list, or `*` | Single uplink frame, Hub zero-copy `Bytes` fan-out | Telemetry, logs, state sync, events |
-| **Bi-dir RPC** | `request` / `requestAsync` | `onRequest` | Single peer (PC ↔ App or App ↔ App) | Correlated `req_id` + deadline timeout | Commands, queries, remote triggers |
-| **Live Stream** | `openStream` | `onStream` | Single, subset list, or `*` | 0-RTT open with `meta`, **zero-JSON 64 KiB chunks**, early `reject(reason)` | Files, screen/audio capture, live feeds |
+- **USB + LAN hot-standby failover** — Bridges Android (`ADB reverse`) and iOS (`usbmuxd`) over USB, merges optional LAN WebSockets (`UDP` / `Bonjour`), and fails over seamlessly on unplug.
+- **Three orthogonal primitives** — Uniform channel-scoped `Messages`, `Request / Reply`, and `Binary Streams` across Rust, Kotlin, Swift, TypeScript, and Python.
+- **Zero-copy multicast & P2P relay** — Address a peer, subset `[peerA, peerB]`, or `*`; the Rust Hub fans out via `Bytes` clones and relays Peer-to-Peer across Android, iOS, and Web.
+- **Zero-root, multi-app safe** — Works on unrooted devices without interfering with `adb logcat` or Android Studio; multiple apps connect side-by-side.
+- **Production `no-op` builds** — Pure SDKs with zero demo code; `connekt-sdk-no-op` (Android) and `ConnektNoOp` (iOS) compile out cleanly without `#if DEBUG` guards.
+
+---
+
+## Primitives
+
+Channel-scoped (`channel("...")`) over a 19-byte big-endian binary header (`CK v1`, up to 16 MiB/frame):
+
+| Primitive | API | Targeting | Wire Semantics | Typical Use Cases |
+| :--- | :--- | :--- | :--- | :--- |
+| **Messages** | `post` / `send` / `onMessage` | Peer, subset, or `*` | Single `DATA` frame; zero-copy Hub `Bytes` fan-out | Telemetry, logs, state sync, 60fps input |
+| **Request / Reply** | `request` / `onRequest` | Single peer (bidirectional) | Correlated `REQ`/`RESP`, deadline timeout, structured `ErrorCode` | Remote commands, queries, device control |
+| **Binary Streams** | `openStream` / `onStream` | Peer, subset, or `*` | 0-RTT `STREAM_OPEN` with `meta`, 64 KiB `STREAM_CHUNK`, early `reject()` / `cancel()` | File transfers, live video/audio, large dumps |
+
+---
+
+## Architecture
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+    <img alt="Connekt System Architecture" src="docs/assets/architecture-light.svg" width="100%" />
+  </picture>
+</p>
+
+- **Link priority**: `USB 100` (`adb` / `usbmux`) > `LAN 50` (`ws`) > `Relay 10` — concurrent links deduplicate per peer.
+- **Opt-in LAN privacy**: USB is enabled by default while LAN stays off (`enableLan = false`) until opted in, avoiding unsolicited iOS Local Network prompts.
 
 ---
 
 ## Quick Start
 
-### 1. Start the PC Hub Server & Web Debugger
+> **Convention**: Peer SDKs (Android, iOS, Browser) default to `Target.PC` / `Target.pc` (`send(data, to)`). Control SDKs (TS, Python, Rust) take an explicit target first (`send(to, data)`).
+
+### 0. Start the Hub
 
 ```bash
-make server
-# or: cargo run --manifest-path server/Cargo.toml -p connekt-hub -- --listen 0.0.0.0:9527
+make server           # Full Hub + Web Debugger (:9527) and H5 Companion (/m)
+make server-headless  # Pure headless Hub / Sidecar (zero Web UI)
 ```
 
-Open **`http://127.0.0.1:9527`** for the PC Web Debugger (or `/m` on a phone browser for the zero-install H5 Companion). For pure production Sidecar deployments without any embedded demo UI, build with `--no-default-features` (`make server-headless`).
+### 1. iOS (`Swift` / SwiftPM)
+
+Link `Connekt` (Debug) and `ConnektNoOp` (Release) from [`clients/ios/Package.swift`](clients/ios/Package.swift) (iOS 15+, macOS 13+, 0 deps, `PrivacyInfo.xcprivacy`):
+
+```swift
+import Connekt
+
+Connekt.start() // USB via usbmuxd; pass `{ $0.enableLan = true }` for LAN failover
+Connekt.channel("telemetry").post("{\"fps\":60}")
+let reply = try await Connekt.channel("echo").request("ping")
+let stream = try await Connekt.channel("files").openStream(meta: ["mime": "image/png"])
+try await stream.writeFrom(fileURL: fileURL); stream.close()
+```
 
 ### 2. Android (`Kotlin`)
 
-Add the SDK for debug builds and the empty `no-op` artifact for release builds — no `if (BuildConfig.DEBUG)` guards required:
+Auto-initializes via `ContentProvider` over ADB reverse (API 21+; see [`docs/releasing.md`](docs/releasing.md) for local Maven staging):
 
 ```kotlin
-dependencies {
-    debugImplementation("com.connekt:connekt-sdk:0.1.0")
-    releaseImplementation("com.connekt:connekt-sdk-no-op:0.1.0")
+debugImplementation("com.connekt:connekt-sdk:0.1.0")
+releaseImplementation("com.connekt:connekt-sdk-no-op:0.1.0")
+```
+
+```kotlin
+import com.connekt.sdk.Connekt
+
+Connekt.channel("telemetry").post("""{"fps":60}""")
+val reply = Connekt.channel("echo").request("ping")
+Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png")).use {
+    it.writeFrom(file.inputStream())
 }
 ```
 
-The SDK auto-initializes via `ContentProvider` and connects over ADB reverse automatically:
+### 3. TypeScript (`@connekt/client`)
 
-```kotlin
-// 1. Fire-and-forget & multicast (single target, subset list, or Target.ALL)
-Connekt.channel("network").post("""{"url":"/api/user","status":200}""")
-Connekt.channel("notice").send("sync", to = listOf(Target.PC, otherPeerId))
-
-// 2. Correlated RPC (suspend or callback)
-val reply = Connekt.channel("echo").request("hello", to = Target.PC)
-Connekt.channel("echo").onRequest { req -> Payload.of("ok:${req.text}") }
-
-// 3. Zero-copy multiplexed streaming with upfront meta & early reject
-val meta = mapOf("mime" to "image/png", "name" to "capture.png")
-Connekt.channel("files").openStream(to = Target.PC, meta = meta).use { stream ->
-    stream.writeFrom(file.inputStream()) // auto-chunks at 64 KiB, O(1) memory
-}
-
-Connekt.channel("files").onStream { stream ->
-    if (stream.meta["mime"] == "video/mp4") {
-        stream.reject("video/mp4 not accepted")
-        return@onStream
-    }
-    stream.readTo(outFile.outputStream())
-}
-
-// 4. Optional LAN link (auto-merges with USB, seamless failover on unplug)
-Connekt.transports.connectLan("ws://192.168.1.10:9527/ws")
-```
-
-### 3. TypeScript / Node / Electron (`@connekt/client`)
-
-Zero dependencies (Node 22+ / Browser), with built-in Sidecar lifecycle management:
+Zero dependencies (Node 22.6+ and modern browsers), with subpaths for Control, Sidecar, Browser Peer, and `CK v1` Protocol:
 
 ```ts
-import { spawnDaemon, Target } from "@connekt/client/sidecar";
+import { spawnDaemon } from "@connekt/client/sidecar";
 
 const daemon = await spawnDaemon({ binaryPath: "./connekt-hub" });
-const { client } = daemon;
-
-// Multicast to a subset of peers (or Target.ALL)
-await client.channel("notice").send([peerA, peerB], "group-sync");
-
-// Request / response RPC
-const reply = await client.channel("echo").request(peerA, "ping");
-
-// Zero-copy binary stream with meta
-const stream = client.channel("files").openStream(peerA, { mime: "image/png" });
-await stream.write(pngBytes);
-stream.close();
+await daemon.client.channel("notice").send([peerA, peerB], "sync");
+const reply = await daemon.client.channel("echo").request(peerA, "ping");
+const stream = daemon.client.channel("files").openStream(peerA, { mime: "image/png" });
+await stream.write(pngBytes); stream.close();
+await daemon.stop();
 ```
 
-### 4. Python 3.9+ (`connekt`)
+<details>
+<summary><strong>Browser / H5 Peer (<code>@connekt/client/peer</code>)</strong></summary>
 
-Pure standard library (`urllib` + RFC 6455 WebSocket), zero `pip` dependencies:
+```ts
+import { Connekt, Target } from "@connekt/client/peer";
+
+await Connekt.connect(); // auto-resolves ?hub=... or same-origin /ws
+Connekt.channel("telemetry").post("ready");
+const reply = await Connekt.channel("echo").request("ping");
+const out = Connekt.channel("files").openStream(Target.PC, { mime: file.type });
+await out.writeFromBlob(file); out.close();
+```
+
+</details>
+
+<details>
+<summary><strong>4. Python 3.9+ (<code>connekt</code> — zero-dependency stdlib + Sidecar)</strong></summary>
 
 ```python
 from connekt import spawn_daemon
 
 with spawn_daemon(binary_path="./connekt-hub") as daemon:
-    client = daemon.client
-
-    # Multicast to a subset of peers
-    client.channel("notice").send([peer_a, peer_b], "group-sync")
-
-    # Request / response RPC
-    reply = client.channel("echo").request(peer_a, "ping")
-
-    # Context-managed binary stream
-    with client.channel("files").open_stream(peer_a, {"mime": "image/png"}) as stream:
-        stream.write(png_bytes)
+    daemon.client.channel("notice").send([peer_a, peer_b], "sync")
+    reply = daemon.client.channel("echo").request(peer_a, "ping")
+    with daemon.client.channel("files").open_stream(peer_a, {"mime": "image/png"}) as s:
+        s.write(png_bytes)
 ```
 
+For an already-running Hub, use `with ConnektClient("http://127.0.0.1:9527") as client:`.
+
+</details>
+
 <details>
-<summary><strong>5. Rust / Tauri (embed <code>connekt-core</code> in-process)</strong></summary>
+<summary><strong>5. Rust (<code>connekt-core</code> — embed the Hub in-process)</strong></summary>
 
 ```rust
-use connekt_core::{ConnektHub, HubConfig, StreamMeta};
-use bytes::Bytes;
+use std::time::Duration;
+use connekt_core::{AdbConfig, ConnektHub, StreamMeta, UsbmuxConfig};
 
-// Embed the Hub directly inside a Rust CLI or Tauri app without spawning a sidecar
-let hub = ConnektHub::new(HubConfig::default());
-hub.send([peer_a, peer_b], "notice", Bytes::from_static(b"sync")).await?;
-
-let meta = StreamMeta::from([("mime".into(), "image/png".into())]);
-let mut stream = hub.open_stream(peer_a, "files", meta).await?;
-stream.write(png_bytes).await?;
-stream.close().await?;
+let hub = ConnektHub::builder()
+    .with_adb(AdbConfig::default()).with_usbmux(UsbmuxConfig::default()).start().await?;
+hub.channel("notice").send([peer_a, peer_b], "sync").await?;
+let reply = hub.channel("echo").request(peer_a, "ping", Duration::from_secs(5)).await?;
+let s = hub.channel("files").open_stream(peer_a, StreamMeta::from([("mime".into(), "image/png".into())])).await?;
+s.write(png_bytes).await?; s.close().await?;
 ```
 
 </details>
 
 ---
 
-## Visual Debugger & Demo
-
-### Built-in Web Debugger
-
-Inspect connected devices, toggle multi-peer subsets, generate live SDK snippets (TS / Python / Rust / cURL), and observe real-time stream throughput or early `STREAM_REJECTED` feedback:
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/web-stream-studio.png" alt="Web Debugger openStream Studio" />
-      <br /><sub><strong>API Studio</strong> — <code>openStream()</code> binary streaming &amp; live SDK codegen</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/web-stream-reject.png" alt="Web Debugger live STREAM_REJECTED" />
-      <br /><sub><strong>Early Rejection</strong> — receiver rejects by <code>meta</code>, sender notified immediately</sub>
-    </td>
-  </tr>
-</table>
-
-### Android Demo App (`appA` & `appB` side-by-side)
-
-Install both flavors on the same phone to test multi-app routing, App-to-App RPC, USB + LAN failover, and live `onStream()` policy filtering:
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/android-topology.png" alt="Android Live Hub Topology" width="300" />
-      <br /><sub><strong>Live Topology</strong> — USB primary + LAN standby failover</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/android-stream.png" alt="Android onStream Meta Filter" width="300" />
-      <br /><sub><strong>Interactive Stream Filter</strong> — live <code>meta</code> policy &amp; throughput</sub>
-    </td>
-  </tr>
-</table>
-
----
-
 ## SDK Matrix
 
-| Component | Path | Language | Transport / Interface | External Deps | Primitives | Docs |
-| :--- | :--- | :--- | :--- | :---: | :--- | :--- |
-| `connekt-core` | `server/connekt-core` | Rust | ADB + usbmuxd + LAN WS + Bonjour | Tokio / Bytes | Multicast, RPC, Stream | [Protocol](docs/protocol.md) |
-| `connekt-hub` | `server/connekt-hub` | Rust | Single binary (full or headless) | Bundled | REST + Binary WS Control | [Control API](docs/control-api.md) |
-| `connekt-sdk` / `no-op` | `clients/android` | Kotlin | ADB Reverse + LAN WS | Coroutines | Multicast, RPC, Stream | [Android](clients/android/) |
-| `Connekt` / `ConnektNoOp` | `clients/ios` | Swift | usbmuxd USB + LAN WS + Bonjour | **0** (Apple SDK) | Multicast, RPC, Stream | [API Contract](docs/api.md) |
-| `@connekt/client` | `clients/js` | TypeScript | Control API, H5 Peer & Sidecar | **0** | Multicast, RPC, Stream | [JS/TS README](clients/js/README.md) |
-| `connekt` | `clients/python` | Python 3.9+ | Control API + Sidecar | **0** (stdlib) | Multicast, RPC, Stream | [Python README](clients/python/README.md) |
+| Package | Language | Transports / Surface | Deps | `no-op` | Docs |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| [`connekt-core`](server/connekt-core/) | Rust | ADB, usbmuxd, LAN WS, UDP / Bonjour | Tokio, Bytes, Tungstenite | — | [Protocol](docs/protocol.md) |
+| [`connekt-hub`](server/connekt-hub/) | Rust | Full or `--no-default-features` headless binary | Axum, Clap | — | [Control API](docs/control-api.md) |
+| [`connekt-sdk`](clients/android/) | Kotlin (API 21+) | ADB Reverse + LAN WS + UDP discovery | Coroutines | `connekt-sdk-no-op` | [API Contract](docs/api.md) |
+| [`Connekt`](clients/ios/) | Swift (iOS 15+ / macOS 13+) | usbmuxd USB + LAN WS + Bonjour | **0** | `ConnektNoOp` | [API Contract](docs/api.md) |
+| [`@connekt/client`](clients/js/) | TypeScript (Node 22.6+ / Web) | Control, Sidecar, Browser Peer, `CK v1` | **0** | — | [JS / TS Guide](clients/js/README.md) |
+| [`connekt`](clients/python/) | Python 3.9+ | Control API + Sidecar | **0** (stdlib) | — | [Python Guide](clients/python/README.md) |
 
 ---
 
-## Verification & Repository Layout
+## Interactive Demos
 
-Run the full-stack local verification suite (or local release packaging + consumer verification):
+Isolated reference apps live under [`examples/`](examples/) and share five live scenes (**Live Topology**, **File Drop**, **Live Video**, **Ember Arena**, **Neon Pong**):
+
+- **[`examples/web-demo`](examples/web-demo/)** — PC Web Debugger (`/`) and zero-install H5 Companion (`/m`).
+- **[`examples/android-demo`](examples/android-demo/)** — Jetpack Compose app with side-by-side `appA` / `appB` flavors on one unrooted phone.
+- **[`examples/ios-demo`](examples/ios-demo/)** — SwiftUI app (`ConnektDemo.xcodeproj`) over `usbmuxd` USB and LAN/Bonjour.
 
 ```bash
-make check          # ./tools/check/check-all.sh
-make release-local  # ./tools/release/release-local.sh
+make server      # Hub + Web Debugger (http://127.0.0.1:9527 and /m)
+make ios-sim     # Build iOS Simulator demo
+./examples/android-demo/gradlew -p examples/android-demo :demo-app:installAppADebug :demo-app:installAppBDebug
+```
+
+> *Multi-device recorded demo showcases (USB + LAN failover, File Drop, and 60fps cross-platform sync) are planned.*
+
+---
+
+## Development & Verification
+
+```bash
+make check          # Build & test Rust, TS, Python, Android, and iOS SwiftPM
+make release-local  # Package & consumer-verify every SDK locally
 ```
 
 <details>
@@ -255,25 +232,19 @@ make release-local  # ./tools/release/release-local.sh
 
 ```text
 connekt/
-├── Makefile                        # Quick shortcuts (make check / release-local / server)
-├── VERSION                         # Single canonical version across all SDKs
+├── Makefile                 # check, release-local, server, server-headless, ios-sim, e2e
+├── VERSION                  # Canonical version shared across all manifests
 ├── server/
-│   ├── connekt-core/               # Rust core: ADB, usbmuxd, LAN WS, Bonjour, routing & streams
-│   └── connekt-hub/                # PC Hub Server & Sidecar binary (full or headless)
-├── clients/                        # Pure distributable client SDKs (zero Demo code)
-│   ├── android/                    # Android SDK + No-Op (Maven: com.connekt:connekt-sdk*)
-│   ├── ios/                        # iOS SwiftPM SDK + No-Op (with PrivacyInfo.xcprivacy)
-│   ├── js/                         # Unified JS/TS SDK (@connekt/client: ., ./peer, ./protocol, ./sidecar)
-│   └── python/                     # Pure-stdlib Python SDK (connekt)
-├── examples/                       # Standalone demos physically isolated from core SDKs
-│   ├── android-demo/               # Android App A / B demo (links clients/android via includeBuild)
-│   └── web-demo/                   # PC Web Debugger (/) & zero-install H5 companion (/m)
-├── docs/                           # Protocol, API contract, Control API, design system & releasing guide
-└── tools/
-    ├── check/                      # check-all.sh & live Android e2e-device.py
-    ├── release/                    # release-local.sh, build-js.mjs & build-python.py
-    ├── brand/                      # Single-source-of-truth logo & Lucide icon generator
-    └── dev/                        # Local dev helpers (sample video downloader)
+│   ├── connekt-core/        # Rust Hub library (ADB, usbmuxd, LAN WS, routing, streams)
+│   └── connekt-hub/         # Standalone Hub / Sidecar binary
+├── clients/                 # Pure distributable SDKs (zero demo code)
+│   ├── android/             # connekt-sdk & connekt-sdk-no-op
+│   ├── ios/                 # Connekt & ConnektNoOp + PrivacyInfo.xcprivacy
+│   ├── js/                  # @connekt/client
+│   └── python/              # connekt
+├── examples/                # Isolated demos (android-demo, ios-demo, web-demo)
+├── docs/                    # Protocol, API contract, Control API, releasing & design docs
+└── tools/                   # check, release, brand asset generation & dev utilities
 ```
 
 </details>
@@ -282,16 +253,27 @@ connekt/
 
 ## Documentation
 
-- **[Unified API Contract](docs/api.md)** — Cross-platform API specification across Android, iOS, Web/H5, JS/TS, Python, and Rust.
-- **[Wire Protocol Specification](docs/protocol.md)** — Frame layout, `DATA` multicast, `REQ`/`RESP`, and zero-copy `STREAM_*` state machine.
-- **[PC Control API Reference](docs/control-api.md)** — HTTP REST endpoints, WebSocket events, and binary streaming frames.
-- **[Releasing Guide](docs/releasing.md)** — Local release staging, consumer verification, and remote registry publishing.
-- **[JS / TS SDK Guide](clients/js/README.md)** — Control API, Browser/H5 Peer, and Sidecar usage.
-- **[Python SDK Guide](clients/python/README.md)** — Pure-stdlib client and Sidecar usage.
-- **[Design System](docs/design-system.md)** — Shared Graphite + Ember palette, typography, and Lucide icon tokens.
+- **[Unified API Contract](docs/api.md)** — Cross-platform API across all 6 targets.
+- **[Wire Protocol (`CK v1`)](docs/protocol.md)** — Binary framing, multicast `DATA`, `REQ`/`RESP`, and `STREAM_*`.
+- **[PC Control API](docs/control-api.md)** — REST endpoints, `/api/v1/control` WS events, and binary streams.
+- **[Releasing Guide](docs/releasing.md)** — Local staging, consumer tests, and registry publishing.
+- **[JS / TS SDK Guide](clients/js/README.md)** · **[Python SDK Guide](clients/python/README.md)** · **[Design System](docs/design-system.md)**
 
 ---
 
-## License
+## Roadmap
 
-[MIT](LICENSE)
+- [x] `CK v1` binary protocol (`Messages`, `Request / Reply`, `Binary Streams`)
+- [x] Rust Hub (`connekt-core` + full & headless `connekt-hub`)
+- [x] Dual-link USB (`ADB reverse` / `usbmuxd`) + LAN (`WS` / `UDP` / `Bonjour`) failover
+- [x] Pure SDKs across Android (`+no-op`), iOS (`+ConnektNoOp`), TypeScript, and Python
+- [x] End-to-end local packaging & isolated consumer verification (`make release-local`)
+- [ ] Publish `v0.1.x` to crates.io, Maven Central, npm, Swift Package Index, and PyPI
+- [ ] Multi-device recorded demo showcases & automated CI release artifacts
+- [ ] Authenticated WAN WebSocket relay transport (`TransportKind::Relay`)
+
+---
+
+## Contributing & License
+
+Run `make check` before opening a pull request. Released under the [MIT License](LICENSE).
