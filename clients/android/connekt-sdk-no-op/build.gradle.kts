@@ -1,22 +1,18 @@
+import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
+
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
-    id("maven-publish")
+    id("com.vanniktech.maven.publish")
 }
 
 android {
-    namespace = "com.connekt.sdk.noop"
+    namespace = "dev.mobra.connekt.noop"
     compileSdk = 35
 
     defaultConfig {
         minSdk = 21
         consumerProguardFiles("consumer-rules.pro")
-    }
-
-    publishing {
-        singleVariant("release") {
-            withSourcesJar()
-        }
     }
 
     compileOptions {
@@ -32,49 +28,62 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
 }
 
-afterEvaluate {
-    val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("com.connekt").get()
-    val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.1.0").get()
-    val stagingDir = providers.gradleProperty("connektStagingDir").orNull
+val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("dev.mobra.connekt").get()
+val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.1.0").get()
+val stagingDir = providers.gradleProperty("connektStagingDir").orNull
+val hasSigningCredentials =
+    providers.gradleProperty("signingInMemoryKey").isPresent ||
+        providers.gradleProperty("signing.keyId").isPresent ||
+        providers.environmentVariable("ORG_GRADLE_PROJECT_signingInMemoryKey").isPresent
 
-    publishing {
-        publications {
-            create<MavenPublication>("release") {
-                groupId = sdkGroup
-                artifactId = "connekt-sdk-no-op"
-                version = sdkVersion
-                from(components["release"])
+mavenPublishing {
+    configure(
+        AndroidSingleVariantLibrary(
+            variant = "release",
+            sourcesJar = true,
+            publishJavadocJar = true,
+        )
+    )
+    publishToMavenCentral(automaticRelease = true)
+    if (hasSigningCredentials) {
+        signAllPublications()
+    }
 
-                pom {
-                    name.set("Connekt Android SDK (No-Op)")
-                    description.set("Zero-overhead release-build No-Op stub matching the Connekt Android SDK API.")
-                    url.set("https://github.com/connekt/connekt")
-                    licenses {
-                        license {
-                            name.set("MIT License")
-                            url.set("https://opensource.org/licenses/MIT")
-                        }
-                    }
-                    developers {
-                        developer {
-                            id.set("connekt")
-                            name.set("Connekt Contributors")
-                        }
-                    }
-                    scm {
-                        connection.set("scm:git:git://github.com/connekt/connekt.git")
-                        developerConnection.set("scm:git:ssh://github.com/connekt/connekt.git")
-                        url.set("https://github.com/connekt/connekt")
-                    }
-                }
+    coordinates(sdkGroup, "connekt-sdk-no-op", sdkVersion)
+
+    pom {
+        name.set("Connekt Android SDK (No-Op)")
+        description.set("Zero-overhead release-build No-Op stub matching the Connekt Android SDK API.")
+        inceptionYear.set("2026")
+        url.set("https://github.com/K0ST/Connekt")
+        licenses {
+            license {
+                name.set("MIT License")
+                url.set("https://opensource.org/licenses/MIT")
+                distribution.set("https://opensource.org/licenses/MIT")
             }
         }
-        if (!stagingDir.isNullOrBlank()) {
-            repositories {
-                maven {
-                    name = "localStaging"
-                    url = uri(stagingDir)
-                }
+        developers {
+            developer {
+                id.set("K0ST")
+                name.set("K0ST")
+                url.set("https://github.com/K0ST")
+            }
+        }
+        scm {
+            connection.set("scm:git:git://github.com/K0ST/Connekt.git")
+            developerConnection.set("scm:git:ssh://github.com/K0ST/Connekt.git")
+            url.set("https://github.com/K0ST/Connekt")
+        }
+    }
+}
+
+if (!stagingDir.isNullOrBlank()) {
+    publishing {
+        repositories {
+            maven {
+                name = "localStaging"
+                url = uri(stagingDir)
             }
         }
     }

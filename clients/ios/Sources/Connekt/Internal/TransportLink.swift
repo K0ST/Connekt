@@ -16,9 +16,9 @@ internal final class EndpointIdentityStore: @unchecked Sendable {
     private let lock = NSLock()
     private let defaults: UserDefaults
     private let persistUrls: Bool
-    private let peerKey = "com.connekt.sdk.peer_id"
-    private let deviceKey = "com.connekt.sdk.device_id"
-    private let lanUrlsKey = "com.connekt.sdk.lan_urls"
+    private let peerKey = "dev.mobra.connekt.peer_id"
+    private let deviceKey = "dev.mobra.connekt.device_id"
+    private let lanUrlsKey = "dev.mobra.connekt.lan_urls"
 
     init(persistUrls: Bool, defaults: UserDefaults = .standard) {
         self.persistUrls = persistUrls
@@ -208,7 +208,7 @@ internal final class TcpFrameLink: FrameLink, @unchecked Sendable {
 /// `UsbmuxTransport` can dial in over USB without triggering iOS Local Network permission prompts.
 internal final class UsbLoopbackServer: @unchecked Sendable {
     private let portRange: ClosedRange<UInt16>
-    private let queue = DispatchQueue(label: "com.connekt.sdk.usb-listener")
+    private let queue = DispatchQueue(label: "dev.mobra.connekt.usb-listener")
     private let lock = NSLock()
     private var listener: NWListener?
     private var boundPortValue: UInt16?
@@ -418,7 +418,7 @@ internal final class WebSocketFrameLink: FrameLink, @unchecked Sendable {
 
 /// Zero-entitlement Bonjour (`_connekt._tcp`) browser using Apple `Network.framework`.
 internal final class BonjourHubBrowser: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.connekt.sdk.bonjour")
+    private let queue = DispatchQueue(label: "dev.mobra.connekt.bonjour")
     private let lock = NSLock()
     private var browser: NWBrowser?
     private let onDiscoveredUrls: @Sendable ([String]) -> Void

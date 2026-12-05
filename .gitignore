@@ -46,6 +46,7 @@ Thumbs.db
 **/xcuserdata/
 **/DerivedData/
 **/xcshareddata/swiftpm/Package.resolved
+/Package.resolved
 /clients/ios/Package.resolved
 /examples/ios-demo/build/
 *.xcuserstate

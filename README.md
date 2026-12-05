@@ -102,7 +102,7 @@ make server-headless  # Headless Hub / Sidecar only (no Web UI)
 <details open>
 <summary><strong>iOS — Swift (<code>Connekt</code> / <code>ConnektNoOp</code>)</strong> &nbsp;&middot;&nbsp; SwiftPM, 0 deps</summary>
 
-Link `Connekt` (Debug) and `ConnektNoOp` (Release) from [`clients/ios/Package.swift`](clients/ios/Package.swift).
+Link `Connekt` (Debug) and `ConnektNoOp` (Release) via Swift Package Manager using `https://github.com/K0ST/Connekt` (root [`Package.swift`](Package.swift)).
 
 ```swift
 import Connekt
@@ -132,12 +132,12 @@ stream.close()
 Add to `build.gradle.kts` (see [`docs/releasing.md`](docs/releasing.md) for local Maven staging):
 
 ```kotlin
-debugImplementation("com.connekt:connekt-sdk:0.1.0")
-releaseImplementation("com.connekt:connekt-sdk-no-op:0.1.0")
+debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
+releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:0.1.0")
 ```
 
 ```kotlin
-import com.connekt.sdk.Connekt
+import dev.mobra.connekt.Connekt
 
 // 1. Message
 Connekt.channel("telemetry").post("""{"fps":60}""")
@@ -345,6 +345,7 @@ make release-local  # Package & consumer-verify every SDK locally
 
 ```text
 connekt/
+├── Package.swift            # Root SwiftPM entry point (Connekt & ConnektNoOp)
 ├── Makefile                 # check, release-local, server, demo-android, demo-ios, e2e
 ├── VERSION                  # Canonical version shared across all manifests
 ├── server/

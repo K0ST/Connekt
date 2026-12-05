@@ -353,7 +353,7 @@ final class DemoStore: ObservableObject {
             let obj: [String: Any] = [
                 "label": "ConnektIOS",
                 "peer_id": Connekt.peerId,
-                "package_name": Bundle.main.bundleIdentifier ?? "com.connekt.demo.ios",
+                "package_name": Bundle.main.bundleIdentifier ?? "dev.mobra.connekt.demo",
                 "platform": "ios",
                 "model": model,
                 "manufacturer": "Apple",

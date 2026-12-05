@@ -680,7 +680,7 @@ mod tests {
                             let hello = HelloHeader {
                                 peer_id: "ios:test".to_string(),
                                 device_id: "ios-dev-9".to_string(),
-                                package_name: "com.connekt.iosdemo".to_string(),
+                                package_name: "dev.mobra.connekt.demo".to_string(),
                                 app_name: "ConnektIOS".to_string(),
                                 process_name: "ConnektIOS".to_string(),
                                 pid: 123,

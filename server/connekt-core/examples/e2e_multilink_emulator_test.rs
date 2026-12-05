@@ -28,13 +28,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .start()
         .await?;
 
-    // Wait for `com.connekt.demo.appa` to have BOTH `adb` and `lan` active transports merged.
-    println!("[MULTILINK-E2E] Waiting for com.connekt.demo.appa to connect over BOTH ADB and LAN...");
+    // Wait for `dev.mobra.connekt.demo.appa` to have BOTH `adb` and `lan` active transports merged.
+    println!("[MULTILINK-E2E] Waiting for dev.mobra.connekt.demo.appa to connect over BOTH ADB and LAN...");
     let deadline = Instant::now() + Duration::from_secs(30);
     let merged_peer = loop {
         let peers = hub.list_peers().await;
         if let Some(p) = peers.iter().find(|p| {
-            p.package_name == "com.connekt.demo.appa"
+            p.package_name == "dev.mobra.connekt.demo.appa"
                 && p.transports.contains(&TransportKind::Adb)
                 && p.transports.contains(&TransportKind::Lan)
         }) {

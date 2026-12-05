@@ -35,8 +35,8 @@ if str(PY_SDK_DIR) not in sys.path:
 from connekt import ConnektError, Target, spawn_daemon  # noqa: E402
 
 DEFAULT_DAEMON_BIN = ROOT_DIR / "server" / "target" / "debug" / "connekt-hub"
-APP_A_PKG = "com.connekt.demo.appa"
-APP_B_PKG = "com.connekt.demo.appb"
+APP_A_PKG = "dev.mobra.connekt.demo.appa"
+APP_B_PKG = "dev.mobra.connekt.demo.appb"
 APP_A_APK = ROOT_DIR / "examples" / "android-demo" / "demo-app" / "build" / "outputs" / "apk" / "appA" / "debug" / "demo-app-appA-debug.apk"
 APP_B_APK = ROOT_DIR / "examples" / "android-demo" / "demo-app" / "build" / "outputs" / "apk" / "appB" / "debug" / "demo-app-appB-debug.apk"
 
@@ -83,7 +83,7 @@ def maybe_install_and_launch(serial, install: bool, launch: bool):
             if check_pkg.returncode == 0 and check_pkg.stdout.strip():
                 print(f"[setup] Launching {pkg} on {serial}...")
                 run_adb(
-                    ["shell", "am", "start", "-n", f"{pkg}/com.connekt.demo.MainActivity"],
+                    ["shell", "am", "start", "-n", f"{pkg}/dev.mobra.connekt.demo.MainActivity"],
                     serial=serial,
                     check=False,
                 )

@@ -1,3 +1,3 @@
 # Keep Connekt public API surface and auto-init ContentProvider.
--keep class com.connekt.sdk.* { public protected *; }
--keep class com.connekt.sdk.internal.ConnektInitProvider { *; }
+-keep class dev.mobra.connekt.* { public protected *; }
+-keep class dev.mobra.connekt.internal.ConnektInitProvider { *; }

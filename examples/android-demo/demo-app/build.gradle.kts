@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.connekt.demo"
+    namespace = "dev.mobra.connekt.demo"
     compileSdk = 35
 
     defaultConfig {
@@ -19,14 +19,14 @@ android {
     productFlavors {
         create("appA") {
             dimension = "instance"
-            applicationId = "com.connekt.demo.appa"
+            applicationId = "dev.mobra.connekt.demo.appa"
             resValue("string", "app_name", "ConnektDemo")
             buildConfigField("String", "DEMO_NAME", "\"ConnektDemo\"")
             buildConfigField("String", "DEMO_LABEL", "\"ConnektDemo\"")
         }
         create("appB") {
             dimension = "instance"
-            applicationId = "com.connekt.demo.appb"
+            applicationId = "dev.mobra.connekt.demo.appb"
             resValue("string", "app_name", "Connekt Demo B")
             buildConfigField("String", "DEMO_NAME", "\"Demo B\"")
             buildConfigField("String", "DEMO_LABEL", "\"appB\"")
@@ -54,8 +54,8 @@ android {
 }
 
 dependencies {
-    debugImplementation("com.connekt:connekt-sdk:0.1.0")
-    releaseImplementation("com.connekt:connekt-sdk-no-op:0.1.0")
+    debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
+    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:0.1.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.zxing:core:3.5.3")

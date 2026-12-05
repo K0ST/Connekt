@@ -5,7 +5,7 @@
 
     <application>
         <provider
-            android:name="com.connekt.sdk.internal.ConnektInitProvider"
+            android:name="dev.mobra.connekt.internal.ConnektInitProvider"
             android:authorities="${applicationId}.connekt-init"
             android:exported="false" />
     </application>

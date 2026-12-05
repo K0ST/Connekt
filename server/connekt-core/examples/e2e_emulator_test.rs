@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// Real end-to-end verification against a live Android emulator/device running both
-/// `com.connekt.demo.appa` and `com.connekt.demo.appb` over the real ADB server (`127.0.0.1:5037`).
+/// `dev.mobra.connekt.demo.appa` and `dev.mobra.connekt.demo.appb` over the real ADB server (`127.0.0.1:5037`).
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[E2E] Starting Rust ConnektHub with real AdbTransport (127.0.0.1:5037)...");
@@ -22,18 +22,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await;
 
-    // 1. Wait up to 30s for BOTH demo apps (`com.connekt.demo.appa` and `com.connekt.demo.appb`) to connect.
-    println!("[E2E] Waiting for both com.connekt.demo.appa and com.connekt.demo.appb to come online...");
+    // 1. Wait up to 30s for BOTH demo apps (`dev.mobra.connekt.demo.appa` and `dev.mobra.connekt.demo.appb`) to connect.
+    println!("[E2E] Waiting for both dev.mobra.connekt.demo.appa and dev.mobra.connekt.demo.appb to come online...");
     let deadline = Instant::now() + Duration::from_secs(30);
     let (peer_a, peer_b) = loop {
         let peers = hub.list_peers().await;
         let a = peers
             .iter()
-            .find(|p| p.package_name == "com.connekt.demo.appa")
+            .find(|p| p.package_name == "dev.mobra.connekt.demo.appa")
             .cloned();
         let b = peers
             .iter()
-            .find(|p| p.package_name == "com.connekt.demo.appb")
+            .find(|p| p.package_name == "dev.mobra.connekt.demo.appb")
             .cloned();
         if let (Some(a), Some(b)) = (a, b) {
             break (a, b);
@@ -86,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     let info_b_str = String::from_utf8(info_b.to_vec())?;
     let info_json: serde_json::Value = serde_json::from_str(&info_b_str)?;
-    assert_eq!(info_json["package_name"], "com.connekt.demo.appb");
+    assert_eq!(info_json["package_name"], "dev.mobra.connekt.demo.appb");
     assert_eq!(info_json["label"], "appB");
     println!("[E2E] PASS 3: PC -> App B device_info = {info_b_str}");
 

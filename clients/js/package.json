@@ -5,10 +5,10 @@
   "type": "module",
   "license": "MIT",
   "sideEffects": false,
-  "homepage": "https://github.com/connekt/connekt",
+  "homepage": "https://github.com/K0ST/Connekt",
   "repository": {
     "type": "git",
-    "url": "https://github.com/connekt/connekt.git",
+    "url": "https://github.com/K0ST/Connekt.git",
     "directory": "clients/js"
   },
   "keywords": [

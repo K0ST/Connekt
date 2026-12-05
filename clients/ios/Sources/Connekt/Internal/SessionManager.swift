@@ -1007,7 +1007,7 @@ internal final class SessionManager: @unchecked Sendable {
     }
 
     private func buildHelloHeader(transport: TransportKind, config: ConnektConfig) -> HelloHeader {
-        let bundleId = Bundle.main.bundleIdentifier ?? "com.connekt.ios"
+        let bundleId = Bundle.main.bundleIdentifier ?? "dev.mobra.connekt.ios"
         let displayName = config.appName
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
             ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)

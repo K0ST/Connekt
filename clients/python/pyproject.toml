@@ -25,8 +25,8 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/connekt/connekt"
-Repository = "https://github.com/connekt/connekt"
+Homepage = "https://github.com/K0ST/Connekt"
+Repository = "https://github.com/K0ST/Connekt"
 
 [tool.setuptools.packages.find]
 include = ["connekt*"]

@@ -71,6 +71,12 @@ for rel, pat in checks:
 pkg = json.loads((root / "clients/js/package.json").read_text(encoding="utf-8"))
 assert pkg["version"] == expected, f"Version mismatch in clients/js/package.json: {pkg['version']} != {expected}"
 
+umbrella = json.loads((root / "clients/js/connekt/package.json").read_text(encoding="utf-8"))
+assert umbrella["version"] == expected, f"Version mismatch in clients/js/connekt/package.json: {umbrella['version']} != {expected}"
+assert umbrella["dependencies"]["@connekt/client"] == expected, (
+    f"Dependency version mismatch in clients/js/connekt/package.json: {umbrella['dependencies']}"
+)
+
 # Purity gate: core SDK production source trees must have ZERO Demo contamination.
 sdk_dirs = [
     "server/connekt-core/src",
@@ -193,8 +199,8 @@ echo "==> [3/6] Publishing Android SDKs to MavenLocal & local staging repo and v
 "$ROOT_DIR/clients/android/gradlew" -p "$ROOT_DIR/clients/android" \
   :connekt-sdk:publishToMavenLocal \
   :connekt-sdk-no-op:publishToMavenLocal \
-  :connekt-sdk:publishReleasePublicationToLocalStagingRepository \
-  :connekt-sdk-no-op:publishReleasePublicationToLocalStagingRepository \
+  :connekt-sdk:publishMavenPublicationToLocalStagingRepository \
+  :connekt-sdk-no-op:publishMavenPublicationToLocalStagingRepository \
   "-PCONNEKT_VERSION=$VERSION" \
   "-PconnektStagingDir=$STAGE_DIR/maven" \
   --no-daemon
@@ -208,21 +214,22 @@ ver = sys.argv[3]
 
 for repo_name, repo in (("mavenLocal", m2), ("localStaging", staged)):
     for artifact in ("connekt-sdk", "connekt-sdk-no-op"):
-        base = repo / "com" / "connekt" / artifact / ver
+        base = repo / "dev" / "mobra" / "connekt" / artifact / ver
         aar = base / f"{artifact}-{ver}.aar"
         src_jar = base / f"{artifact}-{ver}-sources.jar"
+        doc_jar = base / f"{artifact}-{ver}-javadoc.jar"
         pom = base / f"{artifact}-{ver}.pom"
-        for f in (aar, src_jar, pom):
+        for f in (aar, src_jar, doc_jar, pom):
             assert f.is_file() and f.stat().st_size > 0, f"Missing {f} in {repo_name}"
 
         tree = ET.parse(pom)
         root = tree.getroot()
         ns = {"m": "http://maven.apache.org/POM/4.0.0"}
-        assert root.findtext("m:groupId", namespaces=ns) == "com.connekt"
+        assert root.findtext("m:groupId", namespaces=ns) == "dev.mobra.connekt"
         assert root.findtext("m:artifactId", namespaces=ns) == artifact
         assert root.findtext("m:version", namespaces=ns) == ver
         assert root.findtext("m:licenses/m:license/m:name", namespaces=ns) == "MIT License"
-        assert root.findtext("m:scm/m:url", namespaces=ns)
+        assert root.findtext("m:scm/m:url", namespaces=ns) == "https://github.com/K0ST/Connekt"
         deps = [d.findtext("m:artifactId", namespaces=ns) for d in root.findall("m:dependencies/m:dependency", namespaces=ns)]
         assert "demo-app" not in deps
         if artifact == "connekt-sdk-no-op":
@@ -240,7 +247,7 @@ for repo_name, repo in (("mavenLocal", m2), ("localStaging", staged)):
                 assert "ConnektInitProvider" not in manifest
                 assert "uses-permission" not in manifest
 
-print(f"OK: Verified com.connekt:connekt-sdk & connekt-sdk-no-op v{ver} in ~/.m2 and local staging.")
+print(f"OK: Verified dev.mobra.connekt:connekt-sdk & connekt-sdk-no-op v{ver} in ~/.m2 and local staging (AAR + sources + javadoc + POM).")
 PY
 
 # ------------------------------------------------------------------
@@ -319,6 +326,7 @@ final class ConsumerTests: XCTestCase {
 }
 EOF
 
+  swift test --package-path "$ROOT_DIR"
   swift test --package-path "$SWIFT_CONSUMER"
 
   if ! find "$SWIFT_CONSUMER/.build" -name "PrivacyInfo.xcprivacy" | grep -q "PrivacyInfo.xcprivacy"; then
@@ -339,6 +347,10 @@ echo "==> [5/6] Packing @connekt/client tarball and verifying clean external npm
 NPM_TGZ_NAME="$(cd "$ROOT_DIR/clients/js" && npm pack --silent --pack-destination "$STAGE_DIR/npm" | tail -n 1)"
 NPM_TGZ="$STAGE_DIR/npm/$NPM_TGZ_NAME"
 test -f "$NPM_TGZ"
+
+NPM_UMBRELLA_NAME="$(cd "$ROOT_DIR/clients/js/connekt" && npm pack --silent --pack-destination "$STAGE_DIR/npm" | tail -n 1)"
+NPM_UMBRELLA_TGZ="$STAGE_DIR/npm/$NPM_UMBRELLA_NAME"
+test -f "$NPM_UMBRELLA_TGZ"
 
 python3 - "$NPM_TGZ" <<'PY'
 import sys, tarfile
@@ -380,7 +392,7 @@ cat > "$NPM_CONSUMER/package.json" <<'EOF'
 }
 EOF
 
-(cd "$NPM_CONSUMER" && npm install --silent --offline --no-audit --no-fund "$NPM_TGZ")
+(cd "$NPM_CONSUMER" && npm install --silent --offline --no-audit --no-fund "$NPM_TGZ" "$NPM_UMBRELLA_TGZ")
 
 cat > "$NPM_CONSUMER/verify.mjs" <<'EOF'
 import assert from "node:assert/strict";
@@ -388,11 +400,15 @@ import { ConnektClient, Payload as ClientPayload, Target } from "@connekt/client
 import { ConnektPeer, Payload as PeerPayload } from "@connekt/client/peer";
 import { FrameType, encodeFrame, decodeFrame, makeFrame } from "@connekt/client/protocol";
 import { spawnDaemon } from "@connekt/client/sidecar";
+import { ConnektClient as UmbrellaClient } from "connekt";
+import { ConnektPeer as UmbrellaPeer } from "connekt/peer";
 
 const headlessBin = process.env.CONNEKT_HEADLESS_BIN;
 assert.ok(headlessBin, "CONNEKT_HEADLESS_BIN must be set");
 
 assert.strictEqual(ClientPayload, PeerPayload);
+assert.strictEqual(UmbrellaClient, ConnektClient);
+assert.strictEqual(UmbrellaPeer, ConnektPeer);
 assert.strictEqual(Target.PC, "pc");
 assert.strictEqual(Target.ALL, "*");
 

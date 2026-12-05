@@ -20,7 +20,7 @@ include(":demo-app")
 
 includeBuild("../../clients/android") {
     dependencySubstitution {
-        substitute(module("com.connekt:connekt-sdk")).using(project(":connekt-sdk"))
-        substitute(module("com.connekt:connekt-sdk-no-op")).using(project(":connekt-sdk-no-op"))
+        substitute(module("dev.mobra.connekt:connekt-sdk")).using(project(":connekt-sdk"))
+        substitute(module("dev.mobra.connekt:connekt-sdk-no-op")).using(project(":connekt-sdk-no-op"))
     }
 }
