@@ -327,9 +327,9 @@ Isolated reference apps live under [`examples/`](examples/) and share five live 
 - **[`examples/ios-demo`](examples/ios-demo/)** — SwiftUI app (`ConnektDemo.xcodeproj`) over `usbmuxd` USB and LAN/Bonjour.
 
 ```bash
-make server      # Hub + Web Debugger (http://127.0.0.1:9527 and /m)
-make ios-sim     # Build iOS Simulator demo
-./examples/android-demo/gradlew -p examples/android-demo :demo-app:installAppADebug :demo-app:installAppBDebug
+make server         # Hub + Web Debugger (http://127.0.0.1:9527 and /m)
+make demo-android   # Install Android demo apps (appA & appB) via ADB
+make demo-ios       # Open iOS demo in Xcode (or `make ios-sim` for Simulator)
 ```
 
 ---
@@ -341,12 +341,11 @@ make check          # Build & test Rust, TS, Python, Android, and iOS SwiftPM
 make release-local  # Package & consumer-verify every SDK locally
 ```
 
-<details>
-<summary><strong>Repository structure</strong></summary>
+### Repository Structure
 
 ```text
 connekt/
-├── Makefile                 # check, release-local, server, server-headless, ios-sim, e2e
+├── Makefile                 # check, release-local, server, demo-android, demo-ios, e2e
 ├── VERSION                  # Canonical version shared across all manifests
 ├── server/
 │   ├── connekt-core/        # Rust Hub library (ADB, usbmuxd, LAN WS, routing, streams)
@@ -360,8 +359,6 @@ connekt/
 ├── docs/                    # Protocol, API contract, Control API, releasing & design docs
 └── tools/                   # check, release, brand asset generation & dev utilities
 ```
-
-</details>
 
 ---
 
