@@ -11,11 +11,17 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-161619?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/hub-Rust-FF5A1F?style=flat-square" alt="Rust Hub" />
-  <img src="https://img.shields.io/badge/targets-Android%20%C2%B7%20iOS%20%C2%B7%20Web-3B82F6?style=flat-square" alt="Android, iOS, and Web" />
-  <img src="https://img.shields.io/badge/0%20deps-TS%20%C2%B7%20Python%20%C2%B7%20Swift-22C55E?style=flat-square" alt="Zero-dependency TS, Python, and Swift SDKs" />
-  <img src="https://img.shields.io/badge/root-not%20required-52525C?style=flat-square" alt="Zero Root Required" />
+  <a href="https://github.com/K0ST/Connekt/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/K0ST/Connekt/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/K0ST/Connekt/releases/latest"><img src="https://img.shields.io/github/v/release/K0ST/Connekt?style=flat-square&label=release&color=FF5A1F" alt="Latest Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/K0ST/Connekt?style=flat-square&color=161619" alt="MIT License" /></a>
+</p>
+
+<p align="center">
+  <a href="https://central.sonatype.com/artifact/dev.mobra.connekt/connekt-sdk"><img src="https://img.shields.io/maven-metadata/v?metadataUrl=https%3A%2F%2Frepo1.maven.org%2Fmaven2%2Fdev%2Fmobra%2Fconnekt%2Fconnekt-sdk%2Fmaven-metadata.xml&style=flat-square&label=Maven%20Central&color=2EA043" alt="Maven Central" /></a>
+  <a href="Package.swift"><img src="https://img.shields.io/badge/SwiftPM-iOS%20%C2%B7%20macOS-F05138?style=flat-square" alt="SwiftPM" /></a>
+  <a href="https://www.npmjs.com/package/@connekt/client"><img src="https://img.shields.io/npm/v/%40connekt%2Fclient?style=flat-square&label=npm&color=CB3837" alt="npm" /></a>
+  <a href="https://pypi.org/project/connekt/"><img src="https://img.shields.io/pypi/v/connekt?style=flat-square&label=PyPI&color=3776AB" alt="PyPI" /></a>
+  <a href="https://crates.io/crates/connekt-core"><img src="https://img.shields.io/crates/v/connekt-core?style=flat-square&label=crates.io&color=B7410E" alt="crates.io" /></a>
 </p>
 
 <p align="center">
