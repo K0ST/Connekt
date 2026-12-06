@@ -6,7 +6,7 @@ import { LANG_ITEMS, PACKAGES, highlightCode, type LangId } from './homeData'
 
 type CopyState = 'idle' | 'copied' | 'fallback'
 
-const activeLang = ref<LangId>('ts')
+const activeLang = ref<LangId>('kotlin')
 const currentItem = computed(() => LANG_ITEMS.find((l) => l.id === activeLang.value) || LANG_ITEMS[0])
 const highlighted = computed(() => highlightCode(currentItem.value.raw, currentItem.value.id))
 const lineCount = computed(() => currentItem.value.raw.split('\n').length)
@@ -54,9 +54,6 @@ async function copyText(target: 'code' | 'install') {
   const text = isCode ? currentItem.value.raw : currentItem.value.install
   const stateRef = isCode ? codeCopyState : installCopyState
   const el = isCode ? codeEl.value : installEl.value
-  const itemLabel = isCode
-    ? `${currentItem.value.label} example code`
-    : `${currentItem.value.label} ${currentItem.value.installKind === 'shell' ? 'install command' : 'configuration snippet'}`
 
   if (isCode && codeTimer) clearTimeout(codeTimer)
   if (!isCode && installTimer) clearTimeout(installTimer)
@@ -67,16 +64,16 @@ async function copyText(target: 'code' | 'install') {
     }
     await navigator.clipboard.writeText(text)
     stateRef.value = 'copied'
-    liveAnnouncement.value = `Copied ${itemLabel}.`
+    liveAnnouncement.value = isCode ? 'Copied code snippet.' : 'Copied install snippet.'
   } catch {
     stateRef.value = 'fallback'
     selectElementText(el)
-    liveAnnouncement.value = `Clipboard blocked. Selected ${itemLabel}; press Ctrl+C or Cmd+C to copy.`
+    liveAnnouncement.value = 'Clipboard unavailable. Text selected; press Ctrl+C or Cmd+C.'
   }
 
   const timer = setTimeout(() => {
     stateRef.value = 'idle'
-  }, 2400)
+  }, 2000)
   if (isCode) codeTimer = timer
   else installTimer = timer
 }
@@ -168,12 +165,12 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
 
           <h1 class="ck-h1">
             <span class="ck-line-1">Cross-device communication,</span><br />
-            <span class="ck-line-2">USB first, Wi-Fi ready<em>.</em></span>
+            <span class="ck-line-2">zero boilerplate<em>.</em></span>
           </h1>
 
           <p class="ck-lede">
-            Unified SDK for PC, Android, iOS, and Web routed through one local Hub.<br />
-            Mobile SDKs use <strong>USB by default</strong>; opt into <strong>LAN Wi-Fi</strong> on a trusted network for handover when unplugged.
+            One local Hub and channel API for PC, Android, iOS, and Web.<br />
+            <strong>USB by default</strong>, with optional <strong>Wi-Fi handover</strong> when you unplug.
           </p>
 
           <div class="ck-actions">
@@ -193,14 +190,10 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
     <section class="ck-band">
       <div class="ck-wrap ck-code-split">
         <div>
-          <div class="ck-sec-kicker">UNIFIED CONTRACT</div>
-          <h2 class="ck-sec-title">One channel API.<br />Five runtimes.</h2>
+          <div class="ck-sec-kicker">ONE CHANNEL API</div>
+          <h2 class="ck-sec-title">Messages, RPC, and streams.<br />Five runtimes.</h2>
           <p class="ck-sec-desc">
-            Send messages, await RPC replies, or stream binary files using the same channel primitives across every platform.
-          </p>
-          <p class="ck-sec-note">
-            These examples match the <strong>current <code>main</code> source checkout</strong> used across all guides. Published <code>v0.1.0</code> registry packages use earlier method names.
-            <a :href="withBase('/guide/getting-started')">See local setup &rarr;</a>
+            Send messages, await replies, and stream binary files with the same primitives on every platform.
           </p>
 
           <div class="ck-lang-list" role="tablist" aria-label="SDK languages">
@@ -237,23 +230,17 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
             <span class="ck-code-top-left">
               <span>{{ currentItem.file }}</span>
               <span class="ck-code-top-tag">{{ currentItem.tag }}</span>
-              <span class="ck-code-kind">{{ currentItem.snippetBadge }}</span>
             </span>
             <button
               type="button"
               class="ck-copy-btn"
               :class="{ done: codeCopyState === 'copied', warn: codeCopyState === 'fallback' }"
-              :aria-label="'Copy ' + currentItem.label + ' example code'"
+              :aria-label="'Copy ' + currentItem.label + ' example'"
               @click="copyText('code')"
             >
               <svg aria-hidden="true"><use :href="codeCopyState === 'copied' ? '#lu-check' : '#lu-copy'" /></svg>
-              <span>{{ copyButtonLabel(codeCopyState, 'COPY CODE') }}</span>
+              <span>{{ copyButtonLabel(codeCopyState, 'COPY') }}</span>
             </button>
-          </div>
-
-          <div class="ck-code-context">
-            <span>{{ currentItem.contextNote }}</span>
-            <a :href="withBase(currentItem.guideHref)">Full guide &amp; file streams &rarr;</a>
           </div>
 
           <div class="ck-code-body-wrap">
@@ -274,11 +261,11 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
               type="button"
               class="ck-copy-btn"
               :class="{ done: installCopyState === 'copied', warn: installCopyState === 'fallback' }"
-              :aria-label="currentItem.installKind === 'shell' ? 'Copy ' + currentItem.label + ' install command' : 'Copy ' + currentItem.label + ' config line'"
+              :aria-label="currentItem.installKind === 'shell' ? 'Copy install command' : 'Copy dependency line'"
               @click="copyText('install')"
             >
               <svg aria-hidden="true"><use :href="installCopyState === 'copied' ? '#lu-check' : '#lu-copy'" /></svg>
-              <span>{{ copyButtonLabel(installCopyState, currentItem.installKind === 'shell' ? 'COPY CMD' : 'COPY CONFIG') }}</span>
+              <span>{{ copyButtonLabel(installCopyState, 'COPY') }}</span>
             </button>
           </div>
           <span class="ck-sr-only" aria-live="polite">{{ liveAnnouncement }}</span>
@@ -294,8 +281,8 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
             <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-cable" /></svg></span>
             <span class="ck-pillar-num">01</span>
           </div>
-          <h3>USB + optional Wi-Fi continuity</h3>
-          <p>Bridges Android via ADB reverse and iOS via usbmuxd without root. Enable optional LAN Wi-Fi (<code>enableLan = true</code>) to the same Hub for sequence-replayed handover and a 10s grace window under the same peer ID.</p>
+          <h3>USB + optional Wi-Fi handover</h3>
+          <p>Bridges Android via ADB reverse and iOS via usbmuxd without root. Turn on <code>enableLan</code> for zero-drop Wi-Fi handover when unplugged.</p>
         </div>
 
         <div class="ck-pillar">
@@ -303,8 +290,8 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
             <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-network" /></svg></span>
             <span class="ck-pillar-num">02</span>
           </div>
-          <h3>Hub-relayed multicast &amp; streams</h3>
-          <p>Address one peer ID, a subset array, or <code>broadcast</code> through the Hub. Open 0-RTT binary streams with bounded queues and receiver early reject.</p>
+          <h3>Multicast, RPC &amp; binary streams</h3>
+          <p>Target one peer, a subset list, or <code>broadcast</code> through the Hub. Stream files with backpressure and early receiver reject.</p>
         </div>
 
         <div class="ck-pillar">
@@ -312,8 +299,8 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
             <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-unlink" /></svg></span>
             <span class="ck-pillar-num">03</span>
           </div>
-          <h3>Release No-Op artifacts</h3>
-          <p>Link <code>connekt-sdk-no-op</code> (Android) or <code>ConnektNoOp</code> (iOS) in release builds to strip permissions, background threads, and network sockets while keeping matching public types.</p>
+          <h3>Drop-in Release No-Op</h3>
+          <p>Swap in <code>connekt-sdk-no-op</code> (Android) or <code>ConnektNoOp</code> (iOS) in release builds — zero permissions, threads, or sockets.</p>
         </div>
       </div>
     </section>
@@ -325,9 +312,8 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
           <div>
             <div class="ck-sec-kicker">DISTRIBUTIONS</div>
             <h2 class="ck-sec-title">Packages</h2>
-            <p class="ck-index-sub">All guides target the current <code>main</code> checkout. Published <code>0.1.0</code> registry artifacts predate <code>sendTo</code> / <code>requestTo</code> / <code>broadcast</code>.</p>
           </div>
-          <a class="ck-index-link" :href="withBase('/api')">Full API Contract &rarr;</a>
+          <a class="ck-index-link" :href="withBase('/api')">API Reference &rarr;</a>
         </div>
 
         <div class="ck-sdk-table">

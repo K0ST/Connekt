@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Send messages, make requests and transfer files between your computer, mobile apps and browsers over USB or Wi-Fi.</strong>
+  <strong>Send messages, make requests, and stream files between your computer, mobile apps, and browsers over USB or optional Wi-Fi.</strong>
 </p>
 
 <p align="center">
@@ -19,15 +19,13 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> &nbsp;&middot;&nbsp;
-  <a href="#connect-your-app">SDK guides</a> &nbsp;&middot;&nbsp;
+  <a href="#sdks">SDKs</a> &nbsp;&middot;&nbsp;
   <a href="#interactive-demos">Demos</a> &nbsp;&middot;&nbsp;
   <a href="https://connekt.mobra.dev/">Documentation</a>
 </p>
 
-Run the Connekt Hub on your computer to connect Android apps, iOS apps and browser tabs.
-Each app or tab has its own ID. Send a command to one app, share a file with a group or broadcast a message to everyone.
-
-Mobile SDKs use USB by default. Enable Wi-Fi on a trusted network to keep working when you unplug a phone.
+Run the Connekt Hub on your computer to connect Android apps, iOS apps, and browser tabs under one channel API.
+Mobile SDKs use **USB by default** (zero root, zero iOS Local Network prompt); enable LAN Wi-Fi on a trusted network for automatic handover when unplugged.
 
 <p align="center">
   <picture>
@@ -39,71 +37,53 @@ Mobile SDKs use USB by default. Enable Wi-Fi on a trusted network to keep workin
 
 ## Quick start
 
-Try a round trip on one computer. You need Git, Make, Rust with Cargo, Node.js 22.13+ and a browser.
-Use the Hub and SDK from the same checkout. The `v0.1.0` release uses older method names.
-
-**1. Start the Hub.** Run these commands and leave the terminal open.
-
-```bash
-git clone https://github.com/K0ST/Connekt.git
-cd Connekt
-make build-js
-make server
-```
-
-**2. Open the [browser demo](http://127.0.0.1:9527/m)** in a single tab. It connects to the Hub and echoes requests on the `echo` channel. The [Web Debugger](http://127.0.0.1:9527/) shows connected apps.
-
-**3. Send a request.** In the repository root, save this as `ping.mjs` and run `node ping.mjs` in a second terminal.
+1. **Start the Hub.** Download `connekt-hub` from [GitHub Releases](https://github.com/K0ST/Connekt/releases/latest) and run `./connekt-hub` (or `make build-js && make server` from source).
+2. **Open one browser peer tab** at [http://127.0.0.1:9527/m](http://127.0.0.1:9527/m) (inspect peers at [http://127.0.0.1:9527/](http://127.0.0.1:9527/)).
+3. **Run a client** (`npm install @connekt/client` on Node.js 22.6+):
 
 ```js
-import { ConnektClient } from "./clients/js/dist/index.js";
+import { ConnektClient } from "@connekt/client";
 
 const client = await ConnektClient.connect();
 try {
-  const tabs = (await client.refreshPeers()).filter(
-    p => p.platform === "web" && p.transports.length > 0
+  const peer = (await client.refreshPeers()).find(
+    (p) => p.platform === "web" && p.transports.length > 0,
   );
-  if (tabs.length !== 1) throw new Error("Open exactly one browser demo tab at /m");
-  const reply = await client.channel("echo").requestTo(tabs[0].peer_id, "ping");
-  console.log(reply.text);
+  if (!peer) throw new Error("Open http://127.0.0.1:9527/m first");
+  const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");
+  console.log(reply.text); // ping
 } finally {
   client.close();
 }
 ```
 
-You should see `ping`. If you get stuck, see [connection troubleshooting](https://connekt.mobra.dev/guide/getting-started#if-the-request-fails).
+See the [Getting Started guide](https://connekt.mobra.dev/guide/getting-started) for messages, RPC, and binary streams across all five languages.
 
-## Connect your app
+## SDKs
 
-| What you want to do | Guide |
-| --- | --- |
-| Connect a mobile app over USB or Wi-Fi | [Android](https://connekt.mobra.dev/sdks/android) · [iOS](https://connekt.mobra.dev/sdks/ios) |
-| Connect a browser tab as a device | [Web peer](https://connekt.mobra.dev/sdks/typescript) |
-| Control the Hub from a desktop tool or test script | [Node.js](https://connekt.mobra.dev/sdks/typescript) · [Python](https://connekt.mobra.dev/sdks/python) |
-| Run the Hub inside your own process | [Rust](https://connekt.mobra.dev/sdks/rust) |
-| Keep debugging connections out of release builds | [Android and iOS no-op SDKs](https://connekt.mobra.dev/guide/no-op) |
+| Platform | Package | Guide |
+| :--- | :--- | :--- |
+| **Android (Kotlin)** | `dev.mobra.connekt:connekt-sdk:0.2.0` (`connekt-sdk-no-op`) | [Android](https://connekt.mobra.dev/sdks/android) · [No-Op](https://connekt.mobra.dev/guide/no-op) |
+| **iOS & macOS (Swift)** | `Connekt` / `ConnektNoOp` (SwiftPM `0.2.0`) | [iOS & macOS](https://connekt.mobra.dev/sdks/ios) · [No-Op](https://connekt.mobra.dev/guide/no-op) |
+| **TypeScript & Web** | `@connekt/client` (`.`, `/peer`, `/sidecar`, `/protocol`) | [TypeScript & Web](https://connekt.mobra.dev/sdks/typescript) |
+| **Python 3.9+** | `connekt` (stdlib only) | [Python](https://connekt.mobra.dev/sdks/python) |
+| **Rust Core** | `connekt-core` | [Rust](https://connekt.mobra.dev/sdks/rust) |
 
-See the [API examples](https://connekt.mobra.dev/api) for choosing recipients, sending files and handling replies. The [architecture guide](https://connekt.mobra.dev/guide/architecture) explains how USB and Wi-Fi work together.
+See [API Reference](https://connekt.mobra.dev/api) and [Architecture & Failover](https://connekt.mobra.dev/guide/architecture) for details.
 
 ## Interactive demos
 
-With the Hub running, try the [Web Demo](examples/web-demo/), install both [Android demos](examples/android-demo/) with `make demo-android` or open the [iOS demo](examples/ios-demo/) in Xcode with `make demo-ios`.
+With the Hub running, try the [Web Demo](examples/web-demo/), install both [Android demos](examples/android-demo/) with `make demo-android`, or open the [iOS demo](examples/ios-demo/) with `make demo-ios`.
 
 ### Live Topology, RPC & Instant Theme Sync
-
-Discover connected apps, send a request and switch themes across four screens.
 
 https://github.com/user-attachments/assets/ff080564-e881-4c55-bb3f-dbbb7f3fc7f6
 
 ### Live Video Broadcast
 
-Stream video from the computer to iOS, Android and a browser at the same time.
-
 https://github.com/user-attachments/assets/3bcab3e1-6ef8-46b9-afda-bf26bb35c6d4
 
 ### Ember Arena (4-Player Real-Time Sync)
-
-Use phones as controllers and share game state across USB and Wi-Fi.
 
 https://github.com/user-attachments/assets/e61a7d17-290c-45a5-91a8-f825af0a686d
 
@@ -136,7 +116,6 @@ https://github.com/user-attachments/assets/e61a7d17-290c-45a5-91a8-f825af0a686d
 
 ## Development
 
-Run `make help` for available commands and `make check` for automated tests without phones.
-Before tagging a release, follow the [release checklist](docs/guide/release-checks.md) for `make check-release` and [packaging instructions](docs/releasing.md).
+Run `make help` for shortcuts and `make check` for the automated test suite. Before tagging a release, see [Release Checks](docs/guide/release-checks.md) and [Releasing](docs/releasing.md).
 
-[Security and reporting](.github/SECURITY.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Security](.github/SECURITY.md) · [MIT License](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)

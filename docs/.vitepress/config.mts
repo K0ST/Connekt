@@ -40,8 +40,8 @@ export default defineConfig({
         text: 'SDKs',
         activeMatch: '/sdks/',
         items: [
-          { text: 'iOS & macOS (SwiftPM)', link: '/sdks/ios' },
           { text: 'Android (Kotlin)', link: '/sdks/android' },
+          { text: 'iOS & macOS (Swift)', link: '/sdks/ios' },
           { text: 'TypeScript & Web', link: '/sdks/typescript' },
           { text: 'Python', link: '/sdks/python' },
           { text: 'Rust (connekt-core)', link: '/sdks/rust' },
@@ -51,20 +51,17 @@ export default defineConfig({
         text: 'Reference',
         activeMatch: '/(api|protocol|control-api)',
         items: [
-          { text: 'Unified API Contract', link: '/api' },
-          { text: 'Wire Protocol (CK v1)', link: '/protocol' },
+          { text: 'API Reference', link: '/api' },
           { text: 'PC Control API', link: '/control-api' },
-          { text: 'Multiple Hubs & App IDs', link: '/control-api#separate-products' },
+          { text: 'Wire Protocol (CK v1)', link: '/protocol' },
           { text: 'Security Policy', link: 'https://github.com/K0ST/Connekt/blob/main/.github/SECURITY.md' },
         ],
       },
       {
-        text: 'main (next)',
+        text: 'v0.2.0',
         items: [
-          { text: 'Current source checkout (docs target)', link: '/guide/getting-started' },
-          { text: 'Latest release: v0.1.0 (older API)', link: 'https://github.com/K0ST/Connekt/releases/tag/v0.1.0' },
           { text: 'GitHub Releases', link: 'https://github.com/K0ST/Connekt/releases' },
-          { text: 'Maven Central (0.1.0)', link: 'https://central.sonatype.com/artifact/dev.mobra.connekt/connekt-sdk' },
+          { text: 'Maven Central', link: 'https://central.sonatype.com/artifact/dev.mobra.connekt/connekt-sdk' },
           { text: 'npm (@connekt/client)', link: 'https://www.npmjs.com/package/@connekt/client' },
           { text: 'PyPI (connekt)', link: 'https://pypi.org/project/connekt/' },
           { text: 'crates.io (connekt-core)', link: 'https://crates.io/crates/connekt-core' },
@@ -76,19 +73,18 @@ export default defineConfig({
       {
         text: 'Guide',
         items: [
-          { text: 'Why Connekt', link: '/guide/why-connekt' },
           { text: 'Getting Started', link: '/guide/getting-started' },
+          { text: 'Why Connekt', link: '/guide/why-connekt' },
           { text: 'Architecture & Failover', link: '/guide/architecture' },
           { text: 'Multiple Hubs & App IDs', link: '/control-api#separate-products' },
-          { text: 'Connection Troubleshooting', link: '/guide/getting-started#if-the-request-fails' },
           { text: 'Production No-Op Builds', link: '/guide/no-op' },
         ],
       },
       {
         text: 'SDK Guides',
         items: [
-          { text: 'iOS & macOS (Swift)', link: '/sdks/ios' },
           { text: 'Android (Kotlin)', link: '/sdks/android' },
+          { text: 'iOS & macOS (Swift)', link: '/sdks/ios' },
           { text: 'TypeScript & Web', link: '/sdks/typescript' },
           { text: 'Python', link: '/sdks/python' },
           { text: 'Rust (connekt-core)', link: '/sdks/rust' },
@@ -97,9 +93,9 @@ export default defineConfig({
       {
         text: 'Reference',
         items: [
-          { text: 'Unified API Contract', link: '/api' },
-          { text: 'Wire Protocol (CK v1)', link: '/protocol' },
+          { text: 'API Reference', link: '/api' },
           { text: 'PC Control API', link: '/control-api' },
+          { text: 'Wire Protocol (CK v1)', link: '/protocol' },
           { text: 'Security Policy', link: 'https://github.com/K0ST/Connekt/blob/main/.github/SECURITY.md' },
         ],
       },

@@ -1,35 +1,27 @@
 # Connekt PC Server (Rust Workspace)
 
-Rust workspace powering the Connekt PC Hub and embeddable core routing library:
-
-- **`connekt-core`** ([crates.io](https://crates.io/crates/connekt-core)): Pure async Rust library (`tokio`, zero GUI/CLI dependencies) providing `Transport` / `Connection` abstractions, CK v1 binary wire framing, `PeerRegistry`, `StreamTable`, reliable USB ↔ Wi-Fi failover, and `ConnektHub`.
-- **`connekt-hub`** ([GitHub Releases](https://github.com/K0ST/Connekt/releases/latest)): Standalone Hub / Sidecar binary exposing the HTTP + WebSocket Control API, ADB/usbmuxd USB bridges, LAN `/ws` + UDP/Bonjour discovery, and optional embedded Web Debugger (`--no-default-features` for pure headless Sidecar).
+- **`connekt-core`** ([crates.io](https://crates.io/crates/connekt-core)): Async Rust library (`tokio`) providing CK v1 wire framing, `PeerRegistry`, reliable USB ↔ Wi-Fi failover, and embeddable `ConnektHub`.
+- **`connekt-hub`** ([GitHub Releases](https://github.com/K0ST/Connekt/releases/latest)): Standalone Hub / Sidecar exposing HTTP/WS Control API, ADB/usbmuxd USB bridges, LAN `/ws` + discovery, and optional Web Debugger (`--no-default-features` for headless).
 
 ## Quick start
 
 ```bash
-# Run the Hub from this checkout
-make server           # Full Hub + Web Debugger (:9527)
-make server-headless  # Pure headless Sidecar
-
-# Or embed connekt-core from this checkout in your Rust app
-cargo add --path /path/to/Connekt/server/connekt-core
+cargo add connekt-core   # embed in Rust
+make server              # run full Hub + Web Debugger (:9527)
+make server-headless     # run headless Sidecar
 ```
 
-See the [Rust Core Library Guide](../docs/sdks/rust.md) to compare USB-only embedded Hubs, embedded Hubs with `with_lan_ws`, and standalone `connekt-hub`.
+## Defaults & security
 
-## Default access rules & shutdown
+- Control routes (`/`, `/api/v1/*`, `/api/v1/control`) are loopback-only by default; device routes (`/ws`, `/m`, `/sdk/connekt-peer.js`) stay open on LAN.
+- Pass `--lan-control` to enable remote LAN Control (Bearer auth); `--auth-token` or `--allow-origin` alone keeps Control loopback-only.
+- On `SIGINT` / `SIGTERM`, `connekt-hub` cancels listeners and waits up to a bounded `2s` cleanup timeout for ADB/Bonjour teardown before exiting.
 
-- **Loopback-only Control by default**: `connekt-hub` listens on `0.0.0.0:9527` (or `0.0.0.0:0` when `--app-id` is set without `--listen`) so LAN mobile/browser peers reach device routes (`/ws`, `/sdk/connekt-peer.js`, `/m`), while Control routes (`/`, `/api/v1/*`, `/api/v1/control`) accept **loopback clients only** with strict `Origin` checks.
-- **Remote LAN Control**: Pass `--lan-control` to enable non-loopback Control access (mandatory Bearer auth). Setting `--auth-token` or `--allow-origin` alone does **not** enable remote LAN Control.
-- **Bounded shutdown wait**: On `SIGINT` or Unix `SIGTERM`, `connekt-hub` cancels listeners and waits up to a bounded `2s` cleanup timeout for `adb reverse` teardown and Bonjour child reaping before exiting.
+See [Rust Guide](../docs/sdks/rust.md), [PC Control API](../docs/control-api.md), and [Security Policy](../.github/SECURITY.md).
 
-For the full access control, authentication, CORS, and `app_id` specification, see [`docs/control-api.md`](../docs/control-api.md). For security boundaries and vulnerability reporting, see [`.github/SECURITY.md`](../.github/SECURITY.md).
-
-## Running tests
+## Tests
 
 ```bash
 cargo test --manifest-path server/Cargo.toml --workspace --locked
 cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features --locked
-cargo build --manifest-path server/Cargo.toml -p connekt-hub --locked
 ```

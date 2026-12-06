@@ -1,24 +1,17 @@
 # iOS & macOS SDK (SwiftPM)
 
-Zero-dependency Swift SDK (`Connekt` & `ConnektNoOp`) with native `usbmuxd` USB support, optional LAN WebSocket + Bonjour discovery, and Apple's `PrivacyInfo.xcprivacy`.
+Zero-dependency Swift SDK (`Connekt` & `ConnektNoOp`) with native `usbmuxd` USB, optional LAN Wi-Fi + Bonjour, and `PrivacyInfo.xcprivacy`.
 
-- **iOS 15+**: Full support for iPhone/iPad USB (`usbmuxd`) and optional LAN Wi-Fi (`Network.framework`).
-- **macOS 13+**: The Swift package compiles and runs LAN/unit tests on macOS. Note that `usbmuxd` USB tunneling applies to tethered iOS devices, and the current non-iOS `#else` branch in `SessionManager.swift` still reports `platform = "ios"` and `model = "macOS-SwiftTest"` in `HELLO` — treat macOS support as build/LAN-testable rather than identical to iPhone USB.
+- **iOS 15+**: Full USB (`usbmuxd`) and optional LAN Wi-Fi.
+- **macOS 13+**: Compiles and runs LAN/unit tests (note: `usbmuxd` device listener is for tethered iOS devices; macOS currently reports `platform = "ios"` and `model = "macOS-SwiftTest"` in `HELLO`).
 
-::: info Version notice
-These examples use the current **`main` source checkout**. The `v0.1.0` tag predates `sendTo`, `postTo`, `requestTo`, `broadcast`, and `appId` isolation.
-:::
+## Install
 
-## Installation
-
-In Xcode, choose *File → Add Package Dependencies… → Add Local…* and select the repository root.
-
-For SwiftPM, place the checkout next to your package and add it in `Package.swift`:
+Add via Xcode (*File → Add Package Dependencies…*) or `Package.swift`:
 
 ```swift
-// Inside Package(...)
 dependencies: [
-    .package(name: "Connekt", path: "../Connekt")
+    .package(url: "https://github.com/K0ST/Connekt.git", from: "0.2.0")
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
@@ -27,225 +20,134 @@ targets: [
 ]
 ```
 
-Exported products:
-- **`Connekt`** — Full runtime SDK (Debug / internal builds)
-- **`ConnektNoOp`** — Stub product for Release targets (see [Production No-Op Builds](/guide/no-op))
+Use `ConnektNoOp` in your Release target — see [Production No-Op Builds](/guide/no-op).
 
 ## Connect & observe state
 
-Start with **USB only** (`enableLan = false`, the default). Listeners can be registered safely before calling `Connekt.start()`.
+Call `Connekt.start()` once at startup. USB-only is the default (`enableLan = false`) so no Local Network prompt appears.
 
 ```swift
-import Foundation
 import Connekt
 
-// USB-only by default (zero iOS Local Network permission prompt).
 Connekt.start { config in
     config.appName = "My iOS App"
 }
-```
 
-Observe connection transitions and online peers using `AsyncStream` (`Connekt.stateStream`, `Connekt.peersStream`) or callback subscriptions (`onStateChanged`, `onPeersChanged`). Cancel subscriptions and call `Connekt.stop()` when tearing down.
-
-```swift
-import Connekt
-
+// Observe state & ready peers
 let stateTask = Task {
-    for await state in Connekt.stateStream {
-        print("Connection state:", state)
-    }
+    for await state in Connekt.stateStream { print("State:", state) }
 }
-
 let peersTask = Task {
     for await peers in Connekt.peersStream {
         let ready = peers.filter { $0.peerId != Connekt.peerId && !$0.transports.isEmpty }
-        print("Ready peers:", ready.map(\.peerId))
+        print("Ready:", ready.map(\.peerId))
     }
 }
 
-let stateSub = Connekt.onStateChanged { state in
-    print("State callback:", state)
-}
-
-// Cleanup when stopping:
-stateSub.cancel()
+// Teardown
 stateTask.cancel()
 peersTask.cancel()
 Connekt.stop()
 ```
 
+Callback subscriptions (`Connekt.onStateChanged`, `Connekt.onPeersChanged`) are also available and return a cancellable `Subscription`.
+
 ## Local Network and Info.plist
 
-iOS requires host app declarations before an app can talk on the local network or browse Bonjour services. Choose the setup that matches your transport mode:
+Configure `Info.plist` based on whether you enable Wi-Fi:
 
-| Mode | SDK config | Required `Info.plist` keys |
+| Mode | Config | Required `Info.plist` keys |
 | :--- | :--- | :--- |
-| **USB only (default)** | `Connekt.start()` (`enableLan = false`) | **None.** No Local Network dialog is shown. |
-| **Manual LAN URL** | `config.enableLan = true`, `config.enableLanDiscovery = false`, `config.lanServerUrl = "ws://<pc-ip>:9527/ws"` | `NSLocalNetworkUsageDescription`. For plain `ws://` on LAN, also add `NSAppTransportSecurity` → `NSAllowsLocalNetworking = true` (do **not** copy `NSAllowsArbitraryLoads` from the Demo app). |
-| **Bonjour auto-discovery** | `config.enableLan = true` (`enableLanDiscovery = true` by default) | `NSLocalNetworkUsageDescription` **and** `NSBonjourServices` containing `_connekt._tcp` (plus `NSAllowsLocalNetworking = true` for plain `ws://`). |
-
-Minimal `Info.plist` entries for optional Wi-Fi + Bonjour discovery:
+| **USB only (default)** | `Connekt.start()` (`enableLan = false`) | None. |
+| **Manual LAN URL** | `enableLan = true`, `enableLanDiscovery = false`, `lanServerUrl = "ws://<ip>:9527/ws"` | `NSLocalNetworkUsageDescription` (+ `NSAllowsLocalNetworking = true` for plain `ws://`; never copy `NSAllowsArbitraryLoads`). |
+| **Bonjour auto-discovery** | `enableLan = true` (`enableLanDiscovery = true` default) | `NSLocalNetworkUsageDescription` + `NSBonjourServices` (`_connekt._tcp`) (+ `NSAllowsLocalNetworking` for `ws://`). |
 
 ```xml
 <key>NSLocalNetworkUsageDescription</key>
 <string>Connect to the Connekt Hub on your local network for debugging and Wi-Fi handover.</string>
 <key>NSBonjourServices</key>
-<array>
-    <string>_connekt._tcp</string>
-</array>
+<array><string>_connekt._tcp</string></array>
 <key>NSAppTransportSecurity</key>
-<dict>
-    <key>NSAllowsLocalNetworking</key>
-    <true/>
-</dict>
+<dict><key>NSAllowsLocalNetworking</key><true/></dict>
 ```
 
-Enable optional LAN handover in Swift (failover defaults — `10s` session resume window, `4 MiB` replay buffer, `800ms` ACK stall timeout — apply automatically without repeating them):
+Enable Wi-Fi handover in Swift (defaults — 10s grace, 4 MiB replay, 800ms stall — apply automatically):
 
 ```swift
 Connekt.start { config in
-    config.appName = "My iOS App"
     config.enableLan = true
     config.lanAutoSwitch = .hotStandby // or .onUsbDisconnect / .manualOnly
 }
 ```
 
-Verify all three Local Network permission cases on a fresh install:
-- **Allow**: USB connects first and Wi-Fi joins in standby (or directly if unplugged).
-- **Don't Allow**: USB continues working, while LAN discovery and WebSocket connections cannot reach the Hub.
-- **Re-enable later**: Toggle permission back on in **Settings → Privacy & Security → Local Network**, then return to the app (or call `Connekt.transports.connectLan("ws://...")`).
+Test fresh installs for **Allow**, **Don't Allow** (USB still works), and re-enabling in **Settings → Privacy & Security → Local Network**.
 
-With USB enabled, `.onUsbDisconnect` waits for an established USB connection to drop before dialing Wi-Fi, even when `lanServerUrl` is set. Automatic Wi-Fi reconnects stop when USB returns. Note that session resume (`sessionResumeTimeoutMs`, default `10s`) and request timeout (`defaultRequestTimeoutMs`, default `5s`) run independently — see [Architecture & Failover](/guide/architecture#connection-recovery-vs-request-timeout).
+## Messages
 
-## Send and receive messages
-
-Use `send` and `post` for the computer, `sendTo` and `postTo` with the recipient first for another peer or list, and `broadcast` for everyone. Each accepts `String`, `Data`, or `Payload`.
-
-Deduplicate target lists and exclude `Connekt.peerId`. Note that `sendTo([], ...)` returns immediately without sending.
+`send` / `post` target the PC; `sendTo` / `postTo` take a `peerId` or `[String]` first; `broadcast` sends to everyone else. (`sendTo([], ...)` returns without sending.)
 
 ```swift
-import Foundation
-import Connekt
-
 let sync = Connekt.channel("sync")
-let msgSub = sync.onMessage { msg in
-    print("From \(msg.src): \(msg.text)")
-}
+let sub = sync.onMessage { msg in print("\(msg.src): \(msg.text)") }
 
-func sendExamples() async throws {
-    try await sync.send("ready")
-    let queued = Connekt.channel("telemetry").post("{\"fps\":60}") // local queue acceptance only
-    print("Queued:", queued)
+try await sync.send("ready")
+_ = Connekt.channel("telemetry").post("{\"fps\":60}")
 
-    let ids = Array(Set(
-        Connekt.peers
-            .filter { $0.peerId != Connekt.peerId && !$0.transports.isEmpty }
-            .map(\.peerId)
-    ))
-    if let peerId = ids.first {
-        try await sync.sendTo(peerId, "refresh")
-        sync.postTo(peerId, Data([1, 2]))
-    }
-    if ids.count >= 2 {
-        try await sync.sendTo([ids[0], ids[1]], Payload.of("reload"))
-    }
-    try await sync.broadcast("reload")
-}
+let ids = Connekt.peers
+    .filter { $0.peerId != Connekt.peerId && !$0.transports.isEmpty }
+    .map(\.peerId)
+if let first = ids.first { try await sync.sendTo(first, "refresh") }
+try await sync.broadcast("reload")
 ```
-
-Call `msgSub.cancel()` when you no longer want to receive messages.
 
 ## Requests (RPC)
 
-Before sending `request("ping")` from iOS to the PC, make sure the PC has an `echo` handler:
-
-1. Start the Hub (`make server`), open `http://127.0.0.1:9527/`, and click **Enable demo replies** (off by default), **or** register an `echo` handler in your PC SDK.
-2. Remember that `http://127.0.0.1:9527/m` is another peer (replying to `requestTo(webPeerId, "ping")`), not the PC Hub itself.
-3. Without a PC handler, `request("ping")` throws `ConnektError(.noHandler)` (`NO_HANDLER`).
+Before sending `request("ping")` to the PC, click **Enable demo replies** at `http://127.0.0.1:9527/` (or register `echo` in your PC SDK) to avoid `NO_HANDLER`.
 
 ```swift
-import Connekt
+let reqSub = Connekt.channel("device_info").onRequest { _ in Payload.of("{\"ok\":true}") }
 
-let reqSub = Connekt.channel("device_info").onRequest { _ in
-    return Payload.of("{\"ok\":true}")
-}
-
-func pingExamples(otherPeerId: String) async throws {
-    // Expects "ping" when PC demo replies or an echo handler is enabled.
-    let fromPc = try await Connekt.channel("echo").request("ping", timeoutMs: 5_000)
-    print("PC replied:", fromPc.text)
-
-    // Empty payload request to another peer (uses defaultRequestTimeoutMs = 5s).
-    let info = try await Connekt.channel("device_info").requestTo(otherPeerId)
-    print("Peer info:", info.text)
-}
+let reply = try await Connekt.channel("echo").request("ping", timeoutMs: 5_000)
+let info = try await Connekt.channel("device_info").requestTo(peerId)
 ```
 
-## Binary streams (file transfer)
+## File streams
 
-`"files"` below is a custom channel — register a matching `"files"` handler on the receiver (the built-in Web Debugger uses `"file_drop"` when the **File Drop** scene is open in `/`).
-
-`out.close()` rejects new writes immediately and sends EOF once previously accepted writes drain; it does **not** guarantee the receiver finished saving the file. Send an explicit receipt back on another channel after flushing and validating the file.
+Match channel names on sender and receiver (the Web Debugger uses `"file_drop"` when **Apps → File Drop** is open).
 
 ```swift
-import Foundation
-import Connekt
-
-func uploadSampleFile() async throws {
-    let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("sample.txt")
-    try Data("hello from iOS".utf8).write(to: fileURL)
-
-    let out = try await Connekt.channel("files").openStream(
-        to: Target.pc,
-        meta: ["filename": fileURL.lastPathComponent, "mime": "text/plain"]
-    )
-    do {
-        try await out.writeFrom(fileURL: fileURL)
-        out.close()
-    } catch {
-        out.abort(reason: "Upload failed")
-        throw error
-    }
+let out = try await Connekt.channel("files").openStream(
+    to: Target.pc,
+    meta: ["filename": fileURL.lastPathComponent, "mime": "text/plain"]
+)
+do {
+    try await out.writeFrom(fileURL: fileURL)
+    out.close() // rejects new writes and sends EOF after accepted writes drain
+} catch {
+    out.abort(reason: "upload failed")
+    throw error
 }
 
 let streamSub = Connekt.channel("files").onStream { stream in
-    if stream.meta["mime"] == "video/mp4" {
-        stream.reject(reason: "unsupported")
-        return
-    }
-    do {
-        for try await chunk in stream.chunks {
-            print("Received \(chunk.size) bytes")
-        }
-    } catch {
-        print("Transfer interrupted: \(error)")
-    }
+    if stream.meta["mime"] == "video/mp4" { stream.reject(reason: "blocked"); return }
+    try? await stream.readTo(fileURL: destURL)
 }
 ```
 
-### Reliability & backpressure guarantees
-
-- Writes on one stream run in order. `close()` stops new writes and waits for accepted writes before sending EOF. `tryWrite` returns `false` without sending any chunks if another write is active or the queue cannot fit the write. Use `try await out.writeFrom(fileURL:)` for large files.
-- `readTo(fileURL:)` writes to a temporary file in the destination directory and atomically replaces the destination only after clean EOF.
-- **Pre-queue validation**: Payloads > `16 MiB` or JSON headers > `65_535` bytes fail immediately with `ConnektError(.invalidRequest)` before entering the replay buffer.
-- **Bounded inbound streams & cancellation**: `InboundStream` caps queued data at `8 MiB` / `256` chunks and fails slow consumers with `ConnektError(.streamCancelled)`. Local `cancel()` or `reject()` fails active `readTo` / `chunks` consumers instead of returning truncated data as EOF.
-- **Standby Hub isolation**: While an active USB link is healthy, a standby LAN connection receiving a non-resumed `HELLO_ACK` or mismatched `hub_id` from a different Hub is rejected without displacing USB.
+- `readTo(fileURL:)` writes to a temp file and replaces the target only on clean EOF.
+- `tryWrite` returns `false` without sending if busy or full; use `writeFrom(fileURL:)` for large files.
+- Inbound queues are capped at `8 MiB` / `256` chunks (`STREAM_CANCELLED` on overflow or cancel).
 
 ## Multiple Hubs & switching `appId`
 
-To connect to multiple Hubs concurrently (or isolate sessions from the `Connekt` singleton), instantiate `ConnektClient(config:)` directly and control its lifecycle with `start()` and `stop()`:
+Create separate `ConnektClient(config:)` instances for parallel Hubs:
 
 ```swift
-import Connekt
-
 var config = ConnektConfig()
 config.appId = "product-b"
 let client = ConnektClient(config: config)
-let sub = client.channel("echo").onRequest { $0.payload }
 client.start()
-// ...
-sub.cancel()
-client.stop()
+// ... client.stop()
 ```
 
-If you call `Connekt.start` on the singleton with a **different `appId`** than the one currently running, Connekt retires and stops the previous singleton client and creates a new one. Channel handles, listeners, and state/peer observers registered on the old group do **not** transfer — re-register them after switching `appId`. See [Multiple Hubs & App IDs](/control-api#separate-products).
+Calling `Connekt.start` on the singleton with a **different `appId`** stops and retires the previous singleton client — re-register all channel handlers and observers afterward.
