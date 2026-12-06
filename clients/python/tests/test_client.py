@@ -243,6 +243,52 @@ class PythonClientIntegrationTest(unittest.TestCase):
         self.assertEqual(terminated, [(2, "STREAM_CANCELLED", "stop now")])
         self.assertEqual(list(stream), [])
 
+    def test_spawn_daemon_missing_binary_early_exit_and_strict_timeout_reaping(self):
+        import os
+        import stat
+        import tempfile
+
+        from connekt.sidecar import spawn_daemon
+
+        # 1. Missing binary raises ConnektError(INTERNAL_ERROR) cleanly.
+        with self.assertRaises(ConnektError) as ctx_missing:
+            spawn_daemon(binary_path="/nonexistent/connekt-hub-bin-xyz", startup_timeout=0.5)
+        self.assertEqual(ctx_missing.exception.code, "INTERNAL_ERROR")
+        self.assertIn("failed to spawn", ctx_missing.exception.message)
+
+        # 2. Silent child must trigger TIMEOUT promptly (~50ms, never waiting for child exit).
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
+            tf.write("#!/usr/bin/env python3\nimport time\ntime.sleep(5.0)\n")
+            hang_script = tf.name
+        os.chmod(hang_script, stat.S_IRWXU)
+        try:
+            t0 = time.monotonic()
+            with self.assertRaises(ConnektError) as ctx_timeout:
+                spawn_daemon(binary_path=hang_script, startup_timeout=0.05)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(ctx_timeout.exception.code, "TIMEOUT")
+            self.assertLess(
+                elapsed,
+                0.5,
+                f"50ms startup_timeout must not block waiting for silent child (took {elapsed:.3f}s)",
+            )
+        finally:
+            os.unlink(hang_script)
+
+        # 3. Child exiting immediately with stderr raises INTERNAL_ERROR with stderr message.
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
+            tf.write("#!/usr/bin/env python3\nimport sys\nsys.stderr.write('py-boom\\n')\nsys.exit(3)\n")
+            exit_script = tf.name
+        os.chmod(exit_script, stat.S_IRWXU)
+        try:
+            with self.assertRaises(ConnektError) as ctx_exit:
+                spawn_daemon(binary_path=exit_script, startup_timeout=1.0)
+            self.assertEqual(ctx_exit.exception.code, "INTERNAL_ERROR")
+            self.assertIn("exited early", ctx_exit.exception.message)
+            self.assertIn("py-boom", ctx_exit.exception.message)
+        finally:
+            os.unlink(exit_script)
+
 
 if __name__ == "__main__":
     unittest.main()

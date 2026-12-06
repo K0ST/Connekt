@@ -66,9 +66,10 @@ echo "==> [4/7] Running JS/TS SDK (Control & Peer) tests..."
 echo "==> [5/7] Running Python SDK Sidecar integration tests..."
 (cd clients/python && PYTHONPATH=. python3 -m unittest discover -s tests -v)
 
-echo "==> [6/7] Running Android SDK unit tests, No-Op compile, and standalone Demo APKs..."
+echo "==> [6/7] Running Android SDK unit tests, Lint (API 21 check), No-Op compile, and standalone Demo APKs..."
 ./clients/android/gradlew -p clients/android \
   :connekt-sdk:testDebugUnitTest \
+  :connekt-sdk:lintDebug \
   :connekt-sdk-no-op:compileReleaseKotlin \
   --no-daemon
 ./examples/android-demo/gradlew -p examples/android-demo \

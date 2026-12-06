@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Payload, Target, spawnDaemon } from "../src/sidecar.ts";
+import { ConnektError, Payload, Target, spawnDaemon } from "../src/sidecar.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_BIN = path.resolve(__dirname, "../../../server/target/debug/connekt-hub");
@@ -296,5 +298,72 @@ test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs fu
     await Promise.all(devReplies);
   } finally {
     await managed.stop();
+  }
+});
+
+test("spawnDaemon cleanly rejects on missing binary, early exit, and startup timeout without crashing process", async () => {
+  // 1. Missing binary must reject cleanly with ConnektError (never unhandled 'error' crash).
+  await assert.rejects(
+    async () => {
+      await spawnDaemon({
+        binaryPath: path.join(os.tmpdir(), "nonexistent-connekt-hub-bin-xyz"),
+        startupTimeoutMs: 500,
+      });
+    },
+    (err: unknown) => {
+      assert.ok(err instanceof ConnektError);
+      assert.equal(err.code, "INTERNAL_ERROR");
+      assert.match(err.message, /failed to spawn/i);
+      return true;
+    },
+  );
+
+  // 2. Child that exits immediately with stderr must reject with INTERNAL_ERROR + stderr details.
+  const exitScript = path.join(os.tmpdir(), `connekt-exit-${process.pid}-${Date.now()}.mjs`);
+  fs.writeFileSync(
+    exitScript,
+    "#!/usr/bin/env node\nconsole.error('boom-early');\nprocess.exit(2);\n",
+    { mode: 0o755 },
+  );
+  try {
+    await assert.rejects(
+      async () => {
+        await spawnDaemon({ binaryPath: exitScript, startupTimeoutMs: 1_000 });
+      },
+      (err: unknown) => {
+        assert.ok(err instanceof ConnektError);
+        assert.equal(err.code, "INTERNAL_ERROR");
+        assert.match(err.message, /exited early/i);
+        assert.match(err.message, /boom-early/);
+        return true;
+      },
+    );
+  } finally {
+    fs.rmSync(exitScript, { force: true });
+  }
+
+  // 3. Silent child that never emits ready JSON must hit TIMEOUT promptly and be killed.
+  const hangScript = path.join(os.tmpdir(), `connekt-hang-${process.pid}-${Date.now()}.mjs`);
+  fs.writeFileSync(
+    hangScript,
+    "#!/usr/bin/env node\nsetTimeout(() => {}, 10_000);\n",
+    { mode: 0o755 },
+  );
+  try {
+    const t0 = performance.now();
+    await assert.rejects(
+      async () => {
+        await spawnDaemon({ binaryPath: hangScript, startupTimeoutMs: 80 });
+      },
+      (err: unknown) => {
+        assert.ok(err instanceof ConnektError);
+        assert.equal(err.code, "TIMEOUT");
+        return true;
+      },
+    );
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 2_000, `startup timeout should fail promptly, took ${elapsedMs}ms`);
+  } finally {
+    fs.rmSync(hangScript, { force: true });
   }
 });

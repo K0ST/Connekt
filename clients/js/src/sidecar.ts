@@ -46,6 +46,40 @@ export interface DaemonReadyInfo {
   bonjour_enabled?: boolean;
 }
 
+async function terminateChild(child: ChildProcess, force = false): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.off("exit", finish);
+      child.off("close", finish);
+      child.off("error", finish);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore already-exited errors.
+      }
+      finish();
+    }, force ? 500 : 2_000);
+    child.once("exit", finish);
+    child.once("close", finish);
+    child.once("error", finish);
+    try {
+      child.kill(force ? "SIGKILL" : "SIGINT");
+    } catch {
+      finish();
+    }
+  });
+}
+
 /** Managed Sidecar handle wrapping an `connekt-hub` child process and connected client. */
 export class ManagedDaemon {
   readonly ready: DaemonReadyInfo;
@@ -61,19 +95,7 @@ export class ManagedDaemon {
   /** Closes the client WebSocket and terminates the Sidecar daemon cleanly. */
   async stop(): Promise<void> {
     this.client.close();
-    if (this.child.exitCode === null && !this.child.killed) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          this.child.kill("SIGKILL");
-          resolve();
-        }, 2_000);
-        this.child.once("exit", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-        this.child.kill("SIGINT");
-      });
-    }
+    await terminateChild(this.child, false);
   }
 }
 
@@ -98,47 +120,98 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
   });
 
   const timeoutMs = options.startupTimeoutMs ?? 10_000;
-  const ready = await new Promise<DaemonReadyInfo>((resolve, reject) => {
-    const rl = createInterface({ input: child.stdout });
-    let stderrBuf = "";
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrBuf += chunk.toString("utf8");
-    });
-
-    const timer = setTimeout(() => {
-      rl.close();
-      child.kill("SIGKILL");
-      reject(new ConnektError("TIMEOUT", `connekt-hub did not become ready within ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      rl.close();
-      reject(
-        new ConnektError(
-          "INTERNAL_ERROR",
-          `connekt-hub exited early (code=${code}): ${stderrBuf.trim()}`,
-        ),
-      );
-    });
-
-    rl.on("line", (line) => {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("{")) return;
-      try {
-        const parsed = JSON.parse(trimmed) as DaemonReadyInfo;
-        if (parsed.event === "ready") {
-          clearTimeout(timer);
-          rl.close();
-          resolve(parsed);
+  let timedOut = false;
+  let ready: DaemonReadyInfo;
+  try {
+    ready = await new Promise<DaemonReadyInfo>((resolve, reject) => {
+      let settled = false;
+      const rl = createInterface({ input: child.stdout });
+      let stderrBuf = "";
+      const onStderr = (chunk: Buffer) => {
+        if (stderrBuf.length < 16_384) {
+          stderrBuf += chunk.toString("utf8");
         }
-      } catch {
-        // Ignore non-JSON lines.
-      }
+      };
+      child.stderr.on("data", onStderr);
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        rl.off("line", onLine);
+        rl.close();
+        child.off("error", onError);
+        child.off("exit", onExit);
+        child.stderr.off("data", onStderr);
+      };
+
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        // Prevent any late child error event after rejection from becoming unhandled.
+        child.on("error", () => {});
+        reject(err);
+      };
+
+      const onError = (err: Error) => {
+        fail(new ConnektError("INTERNAL_ERROR", `failed to spawn '${binary}': ${err.message}`));
+      };
+
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        const detail = stderrBuf.trim();
+        const reason = code !== null ? `code=${code}` : `signal=${signal ?? "unknown"}`;
+        fail(
+          new ConnektError(
+            "INTERNAL_ERROR",
+            `connekt-hub exited early (${reason})${detail ? `: ${detail}` : ""}`,
+          ),
+        );
+      };
+
+      const onLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("{")) return;
+        try {
+          const parsed = JSON.parse(trimmed) as DaemonReadyInfo;
+          if (parsed.event === "ready") {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(parsed);
+          }
+        } catch {
+          // Ignore non-JSON lines.
+        }
+      };
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        const detail = stderrBuf.trim();
+        fail(
+          new ConnektError(
+            "TIMEOUT",
+            `connekt-hub did not become ready within ${timeoutMs}ms${detail ? ` (${detail})` : ""}`,
+          ),
+        );
+      }, timeoutMs);
+
+      child.once("error", onError);
+      child.once("exit", onExit);
+      rl.on("line", onLine);
     });
-  });
+  } catch (err) {
+    if (timedOut || (child.exitCode === null && child.signalCode === null)) {
+      await terminateChild(child, true);
+    }
+    throw err;
+  }
 
   const client = new ConnektClient({ baseUrl: ready.http_url });
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (err) {
+    client.close();
+    await terminateChild(child, true);
+    throw err;
+  }
   return new ManagedDaemon(ready, client, child);
 }

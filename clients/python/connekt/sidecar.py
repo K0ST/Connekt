@@ -1,12 +1,44 @@
 """Sidecar process manager for spawning `connekt-hub --listen 127.0.0.1:0 --ready-json`."""
 
 import json
+import queue
 import signal
 import subprocess
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
 from .client import ConnektClient, ConnektError
+
+
+def _close_pipes(proc: subprocess.Popen) -> None:
+    for pipe in (proc.stdout, proc.stderr):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+def _terminate_and_reap(proc: subprocess.Popen, graceful: bool = True) -> None:
+    if proc.poll() is None:
+        if graceful:
+            try:
+                proc.send_signal(signal.SIGINT)
+                proc.wait(timeout=3.0)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+        else:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    _close_pipes(proc)
 
 
 class ManagedDaemon:
@@ -24,19 +56,7 @@ class ManagedDaemon:
 
     def stop(self) -> None:
         self.client.close()
-        if self.process.poll() is None:
-            try:
-                self.process.send_signal(signal.SIGINT)
-                self.process.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=2.0)
-        for pipe in (self.process.stdout, self.process.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
+        _terminate_and_reap(self.process, graceful=True)
 
     def __enter__(self) -> "ManagedDaemon":
         return self
@@ -71,29 +91,86 @@ def spawn_daemon(
     if adb_reverse_port is not None:
         cmd.extend(["--adb-reverse-port", str(adb_reverse_port)])
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+    except OSError as exc:
+        raise ConnektError(
+            "INTERNAL_ERROR",
+            f"failed to spawn '{binary_path}': {exc}",
+        ) from exc
 
     assert proc.stdout is not None
-    deadline = time.monotonic() + startup_timeout
+    assert proc.stderr is not None
+
+    # Drain stdout/stderr on daemon threads so startup_timeout is strictly honored across all
+    # platforms (POSIX and Windows) without blocking indefinitely inside `stdout.readline()`.
+    line_queue: "queue.Queue[Optional[str]]" = queue.Queue()
+    stderr_chunks: List[str] = []
+    stderr_done = threading.Event()
+
+    def _read_stdout() -> None:
+        try:
+            assert proc.stdout is not None
+            for raw_line in iter(proc.stdout.readline, ""):
+                line_queue.put(raw_line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            line_queue.put(None)
+
+    def _read_stderr() -> None:
+        total = 0
+        try:
+            assert proc.stderr is not None
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                if total < 16384:
+                    stderr_chunks.append(chunk)
+                    total += len(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            stderr_done.set()
+
+    threading.Thread(target=_read_stdout, daemon=True).start()
+    threading.Thread(target=_read_stderr, daemon=True).start()
+
+    deadline = time.monotonic() + max(0.0, startup_timeout)
     ready_info: Optional[Dict[str, Any]] = None
 
-    while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if not line:
-            if proc.poll() is not None:
-                stderr = proc.stderr.read() if proc.stderr else ""
-                raise ConnektError(
-                    "INTERNAL_ERROR",
-                    f"connekt-hub exited early (code={proc.returncode}): {stderr.strip()}",
-                )
-            time.sleep(0.05)
-            continue
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            break
+        try:
+            line = line_queue.get(timeout=remaining)
+        except queue.Empty:
+            break
+
+        if line is None:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=min(0.2, max(0.0, deadline - time.monotonic())))
+                except subprocess.TimeoutExpired:
+                    pass
+            stderr_done.wait(timeout=0.1)
+            stderr_text = "".join(stderr_chunks).strip()
+            code = proc.returncode
+            _terminate_and_reap(proc, graceful=False)
+            detail = f": {stderr_text}" if stderr_text else ""
+            raise ConnektError(
+                "INTERNAL_ERROR",
+                f"connekt-hub exited early (code={code}){detail}",
+            )
+
         stripped = line.strip()
         if stripped.startswith("{"):
             try:
@@ -105,9 +182,21 @@ def spawn_daemon(
                 pass
 
     if ready_info is None:
-        proc.kill()
-        raise ConnektError("TIMEOUT", f"connekt-hub did not report ready within {startup_timeout}s")
+        _terminate_and_reap(proc, graceful=False)
+        stderr_done.wait(timeout=0.1)
+        stderr_text = "".join(stderr_chunks).strip()
+        detail = f" ({stderr_text})" if stderr_text else ""
+        raise ConnektError(
+            "TIMEOUT",
+            f"connekt-hub did not report ready within {startup_timeout}s{detail}",
+        )
 
     client = ConnektClient(base_url=ready_info["http_url"])
-    client.connect(timeout=startup_timeout)
+    try:
+        connect_timeout = max(0.5, deadline - time.monotonic())
+        client.connect(timeout=min(startup_timeout, connect_timeout) if startup_timeout > 0 else 0.5)
+    except Exception:
+        client.close()
+        _terminate_and_reap(proc, graceful=False)
+        raise
     return ManagedDaemon(ready=ready_info, client=client, process=proc)

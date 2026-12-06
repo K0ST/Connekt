@@ -148,13 +148,13 @@ jobs:
           cargo build --manifest-path server/Cargo.toml -p connekt-hub --release --target "$TARGET"
           mkdir -p "stage-full"
           cp "server/target/${TARGET}/release/connekt-hub${EXT}" "stage-full/connekt-hub${EXT}"
-          cp LICENSE README.md "stage-full/"
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md "stage-full/"
 
           # Headless binary (pure Sidecar, no Web UI)
           cargo build --manifest-path server/Cargo.toml -p connekt-hub --release --no-default-features --target "$TARGET"
           mkdir -p "stage-headless"
           cp "server/target/${TARGET}/release/connekt-hub${EXT}" "stage-headless/connekt-hub-headless${EXT}"
-          cp LICENSE "stage-headless/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "stage-headless/"
 
           if [ "${{ matrix.archive }}" = "tar.gz" ]; then
             tar -czf "release-artifacts/connekt-hub-v${VER}-${TARGET}.tar.gz" -C stage-full .
@@ -204,9 +204,27 @@ jobs:
           name: android-demo-apks
           path: release-artifacts/*
 
+  verify-swift:
+    name: Verify Apple Swift Package (macOS)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.release_sha }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build connekt-hub and run Swift Package tests
+        run: |
+          cargo build --manifest-path server/Cargo.toml -p connekt-hub
+          swift test --package-path .
+          swift test --package-path clients/ios
+
   github-release:
     name: Create GitHub Release
-    needs: [verify, build-hub-binaries, build-android-demo]
+    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
     if: github.event_name == 'push' || needs.verify.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     permissions:
