@@ -41,7 +41,7 @@ final class ApiContractTests: XCTestCase {
         XCTAssertEqual(Payload.of("abc").text, "abc")
         XCTAssertEqual(Payload.of(Data([1, 2, 3])).size, 3)
         XCTAssertEqual(defaultStreamChunkSize, 64 * 1024)
-        XCTAssertEqual(ProtocolConstants.sdkVersion, "0.1.0")
+        XCTAssertEqual(ProtocolConstants.sdkVersion, "0.2.0")
         XCTAssertEqual(ProtocolConstants.capReliableFailover, "reliable_failover")
 
         // Subscription default-arg symmetry with ConnektNoOp.Subscription.

@@ -137,7 +137,7 @@ internal data class HelloHeader(
     val manufacturer: String,
     val osVersion: String,
     val transport: TransportKind,
-    val sdkVersion: String = "0.1.0",
+    val sdkVersion: String = "0.2.0",
     val sessionId: String = "",
     val caps: List<String> = emptyList(),
     val lastRxSeq: Long = 0L,

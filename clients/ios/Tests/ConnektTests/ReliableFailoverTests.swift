@@ -1252,7 +1252,7 @@ final class ReliableFailoverTests: XCTestCase {
         sm.handleLinkOpened(usb)
         let helloFrame = try XCTUnwrap(usb.frames.first(where: { $0.type == .hello }))
         let hello = try helloFrame.parseHeader(HelloHeader.self)
-        XCTAssertEqual(hello.sdkVersion, "0.1.0", "E4: HELLO sdkVersion must match root VERSION")
+        XCTAssertEqual(hello.sdkVersion, "0.2.0", "E4: HELLO sdkVersion must match root VERSION")
         XCTAssertEqual(hello.caps, [ProtocolConstants.capReliableFailover])
 
         sm.handleFrame(usb, try makeReliableHelloAck(peerId: sm.peerId, resumed: false, hubId: "hub-1"))

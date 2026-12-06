@@ -1,6 +1,6 @@
 {
   "name": "@connekt/client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency TypeScript/JavaScript SDK for Connekt (PC Control API, Browser/H5 Peer, and Node.js Sidecar)",
   "type": "module",
   "license": "MIT",

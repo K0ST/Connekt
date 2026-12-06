@@ -511,7 +511,7 @@ function hasFrameSeq(frame) {
 
 // --- peer.ts ---
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
-const SDK_VERSION = "0.1.0";
+const SDK_VERSION = "0.2.0";
 const INBOUND_IDLE_TIMEOUT_MS = 30_000;
 export class BrowserWsAdapter {
     kind = "lan";

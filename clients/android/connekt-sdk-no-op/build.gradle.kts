@@ -35,7 +35,7 @@ dependencies {
 }
 
 val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("dev.mobra.connekt").get()
-val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.1.0").get()
+val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.2.0").get()
 val stagingDir = providers.gradleProperty("connektStagingDir").orNull
 val hasSigningCredentials =
     providers.gradleProperty("signingInMemoryKey").isPresent ||
