@@ -42,6 +42,6 @@ While paused in the grace window, a peer stays in the peer list with `"transport
 - **Link merging**: USB and LAN from the same app share one `peer_id` and merge into a single peer entry.
 - **USB trust & Hub isolation**: Once authenticated over USB, the Hub rejects mismatched LAN handshakes for that session's lifetime (including grace window). Mobile clients also reject standby LAN links pointing at a different `hub_id`.
 - **Bounded per-peer queues**: Multicast fans out zero-copy via `bytes::Bytes` with bounded queues so one slow peer never stalls others.
-- **Loopback Control default**: Control routes (`/`, `/api/v1/*`, `/api/v1/control`) are loopback-only unless `--lan-control` is set; device routes (`/ws`, `/m`, `/sdk/connekt-peer.js`) stay open on LAN.
+- **Loopback Control default**: Control routes (`/api/v1/*`, `/api/v1/control`) are loopback-only unless `--lan-control` is set; device routes (`/ws`, `/sdk/connekt-peer.js`) stay open on LAN.
 
 See [Wire Protocol (CK v1)](/protocol) and [PC Control API](/control-api) for exact specifications.

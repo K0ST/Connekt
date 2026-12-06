@@ -10,9 +10,10 @@ Download `connekt-hub` from [GitHub Releases](https://github.com/K0ST/Connekt/re
 ./connekt-hub
 ```
 
-This starts the Hub on `http://127.0.0.1:9527` with:
-- **`/`** — Web Debugger (inspect peers, copy `peer_id`, test calls)
-- **`/m`** — Built-in browser peer (open one tab to test right away without a phone)
+This starts the Hub with:
+- **USB bridges** — Android (`adb reverse`) and iOS (`usbmuxd`) automatically
+- **LAN device WebSocket** — `ws://<host>:9527/ws` (and browser peer SDK at `/sdk/connekt-peer.js`)
+- **PC Control API** — `http://127.0.0.1:9527/api/v1` (loopback-only by default)
 
 ## 2. Install & initialize
 
@@ -143,11 +144,7 @@ chat.broadcast("reload").await?;
 
 ## 4. Request & reply (RPC)
 
-Requests are 1-to-1 with timeouts and typed errors. Register `onRequest` on the receiving side.
-
-::: tip Testing phone → PC replies
-The `/m` tab replies to `echo` automatically. On the PC Web Debugger (`/`), click **Enable demo replies** (or register `echo` in your PC script) before calling `request("ping")` from a phone.
-:::
+Requests are 1-to-1 with timeouts and typed errors. Register `onRequest` on the receiving PC or peer using the same channel name.
 
 ::: code-group
 
@@ -285,13 +282,13 @@ hub.channel("files").on_stream(|mut s| async move {
 
 ## If the request fails
 
-- **No peers**: Keep `/m` open, or confirm USB trust and bring the Android debug app to the foreground.
+- **No peers**: Confirm at least one peer (mobile app or browser `@connekt/client/peer`) is connected. On Android, verify USB trust and keep the app in the foreground.
 - **Android USB (`adb reverse`)**: Run `adb reverse --list`. Default Hub uses `tcp:19527` and will not steal a port owned by another Hub — stop the other Hub and let it retry.
 - **iOS Wi-Fi (`Bonjour`)**: Set `enableLan = true` and add `NSLocalNetworkUsageDescription` + `NSBonjourServices` (`_connekt._tcp`) to `Info.plist`. See [iOS Guide](/sdks/ios#local-network-and-info-plist).
-- **`NO_HANDLER`**: Register a handler on the exact case-sensitive channel name (or click **Enable demo replies** on `/`).
+- **`NO_HANDLER`**: Register `onRequest` on the receiving side with the exact case-sensitive channel name.
 - **`APP_ID_MISMATCH` / wrong target**: Match `app_id` on both ends ([Multiple Hubs](/control-api#separate-products)), and always target `peer_id` (not `device_id`).
 
 ## Next steps
 
-- Deep-dive SDK guides: [Android](/sdks/android) · [iOS](/sdks/ios) · [TypeScript & Web](/sdks/typescript) · [Python](/sdks/python) · [Rust](/sdks/rust)
-- [API Reference](/api) · [Architecture & Failover](/guide/architecture) · [Production No-Op Builds](/guide/no-op)
+- SDK guides: [Android](/sdks/android) · [iOS](/sdks/ios) · [TypeScript & Web](/sdks/typescript) · [Python](/sdks/python) · [Rust](/sdks/rust)
+- [API Reference](/api) · [Architecture & Failover](/guide/architecture) · [Production No-Op Builds](/guide/no-op) · [Interactive Demos](/guide/demos)

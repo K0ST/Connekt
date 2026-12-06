@@ -37,19 +37,17 @@ Mobile SDKs use **USB by default** (zero root, zero iOS Local Network prompt); e
 
 ## Quick start
 
-1. **Start the Hub.** Download `connekt-hub` from [GitHub Releases](https://github.com/K0ST/Connekt/releases/latest) and run `./connekt-hub` (or `make build-js && make server` from source).
-2. **Open one browser peer tab** at [http://127.0.0.1:9527/m](http://127.0.0.1:9527/m) (inspect peers at [http://127.0.0.1:9527/](http://127.0.0.1:9527/)).
-3. **Run a client** (`npm install @connekt/client` on Node.js 22.6+):
+1. **Start the Hub.** Download `connekt-hub` from [GitHub Releases](https://github.com/K0ST/Connekt/releases/latest) and run `./connekt-hub` (or `make server` from source).
+2. **Connect a peer** from your Android app, iOS app, or browser (`@connekt/client/peer`) and register an `echo` handler.
+3. **Call it from your computer** (`npm install @connekt/client` on Node.js 22.6+):
 
 ```js
 import { ConnektClient } from "@connekt/client";
 
 const client = await ConnektClient.connect();
 try {
-  const peer = (await client.refreshPeers()).find(
-    (p) => p.platform === "web" && p.transports.length > 0,
-  );
-  if (!peer) throw new Error("Open http://127.0.0.1:9527/m first");
+  const peer = (await client.refreshPeers()).find((p) => p.transports.length > 0);
+  if (!peer) throw new Error("No connected peers.");
   const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");
   console.log(reply.text); // ping
 } finally {
@@ -73,7 +71,7 @@ See [API Reference](https://connekt.mobra.dev/api) and [Architecture & Failover]
 
 ## Interactive demos
 
-With the Hub running, try the [Web Demo](examples/web-demo/), install both [Android demos](examples/android-demo/) with `make demo-android`, or open the [iOS demo](examples/ios-demo/) with `make demo-ios`.
+Optional sample apps built on top of the SDKs (not part of the core runtime) — see the [Interactive Demos guide](https://connekt.mobra.dev/guide/demos), try the [Web Demo](examples/web-demo/), install the [Android demos](examples/android-demo/) with `make demo-android`, or open the [iOS demo](examples/ios-demo/) with `make demo-ios`.
 
 ### Live Topology, RPC & Instant Theme Sync
 

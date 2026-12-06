@@ -12,8 +12,8 @@ dependencies {
 }
 ```
 
-- **App requirements**: Android 5.0+ (`minSdk 21`), USB debugging on, debug app in foreground.
-- **Building from source**: JDK 17, `compileSdk 35` (see `examples/android-demo/settings.gradle.kts`).
+- **App requirements**: Android 5.0+ (`minSdk 21`), USB debugging on, app in foreground.
+- **Building from source**: JDK 17, `compileSdk 35`.
 
 ## Connect & observe state
 
@@ -73,7 +73,7 @@ suspend fun sendExamples() {
 
 ## Requests (RPC)
 
-Before calling `echo.request("ping")` toward the PC, open `http://127.0.0.1:9527/` and click **Enable demo replies** (or register `echo` in your PC SDK); otherwise the call throws `NO_HANDLER`.
+Register a matching `onRequest` handler on your PC client (or target peer) before calling `request("ping")`; otherwise the call throws `NO_HANDLER`.
 
 ```kotlin
 val echo = Connekt.channel("echo")
@@ -104,7 +104,7 @@ fun pingAsync(peerId: String) {
 
 ## File streams
 
-Omit `to` to stream to the PC. Match the channel name on the receiver (the built-in Web Debugger uses `"file_drop"` when **Apps → File Drop** is open).
+Omit `to` to stream to the PC. Register a matching `onStream` handler on the receiver with the same channel name.
 
 ```kotlin
 suspend fun upload(file: File) = withContext(Dispatchers.IO) {

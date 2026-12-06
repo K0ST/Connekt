@@ -102,7 +102,7 @@ try await sync.broadcast("reload")
 
 ## Requests (RPC)
 
-Before sending `request("ping")` to the PC, click **Enable demo replies** at `http://127.0.0.1:9527/` (or register `echo` in your PC SDK) to avoid `NO_HANDLER`.
+Register a matching `onRequest` handler on your PC client (or target peer) before calling `request("ping")`; otherwise the call throws `NO_HANDLER`.
 
 ```swift
 let reqSub = Connekt.channel("device_info").onRequest { _ in Payload.of("{\"ok\":true}") }
@@ -113,7 +113,7 @@ let info = try await Connekt.channel("device_info").requestTo(peerId)
 
 ## File streams
 
-Match channel names on sender and receiver (the Web Debugger uses `"file_drop"` when **Apps → File Drop** is open).
+Register a matching `onStream` handler on the receiver with the same channel name.
 
 ```swift
 let out = try await Connekt.channel("files").openStream(

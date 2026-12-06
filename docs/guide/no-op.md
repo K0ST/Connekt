@@ -47,5 +47,5 @@ targets: [
 
 ## Automated checks
 
-- `make check` runs `:connekt-sdk-no-op` unit tests, lint, release compile, `PublicApiParityContractTest`, Android Demo `assembleAppARelease`, and (on macOS) `ConnektNoOpTests`.
+- `make check` runs `:connekt-sdk-no-op` unit tests, lint, release compilation, `PublicApiParityContractTest`, and (on macOS) `ConnektNoOpTests`.
 - `tools/release/release-local.sh` inspects the Android no-op `.aar`/`.pom` (zero permissions, provider, or `kotlinx-coroutines-android`) and builds an external Swift consumer on macOS.

@@ -78,6 +78,7 @@ export default defineConfig({
           { text: 'Architecture & Failover', link: '/guide/architecture' },
           { text: 'Multiple Hubs & App IDs', link: '/control-api#separate-products' },
           { text: 'Production No-Op Builds', link: '/guide/no-op' },
+          { text: 'Interactive Demos', link: '/guide/demos' },
         ],
       },
       {

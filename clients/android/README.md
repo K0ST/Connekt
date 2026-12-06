@@ -23,7 +23,7 @@ import dev.mobra.connekt.Connekt
 Connekt.channel("telemetry").post("""{"fps":60}""")
 Connekt.channel("sync").broadcast("reload")
 
-// Request / response (enable PC replies at http://127.0.0.1:9527/ or register a PC handler)
+// Request / response (register a matching handler on the PC)
 val reply = Connekt.channel("echo").request("ping")
 
 // Binary stream
@@ -36,4 +36,3 @@ out.close()
 
 - [Android SDK Guide](../../docs/sdks/android.md) — state observation, Wi-Fi handover, method behavior matrix, streams, and multi-Hub `ConnektClient.create`.
 - [Production No-Op Builds](../../docs/guide/no-op.md) — stripping Connekt from release APKs.
-- [`examples/android-demo/`](../../examples/android-demo/) — multi-app Jetpack Compose demo.

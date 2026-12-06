@@ -9,7 +9,7 @@ pip install connekt
 ## Connect to a Hub vs. spawn a Sidecar
 
 - **Already running `connekt-hub` (`:9527`)**: Use `ConnektClient("http://127.0.0.1:9527")`.
-- **Managed Sidecar (`spawn_daemon`)**: Starts a separate Hub bound to **`127.0.0.1:0`** by default. Existing `/m` tabs on `:9527` do not migrate, and Wi-Fi phones need `listen="0.0.0.0:<port>"`.
+- **Managed Sidecar (`spawn_daemon`)**: Starts a separate Hub bound to **`127.0.0.1:0`** by default. Existing peers connected to `:9527` do not migrate, and Wi-Fi phones need `listen="0.0.0.0:<port>"`.
 
 ## 1. Connect to a running Hub
 

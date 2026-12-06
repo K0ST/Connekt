@@ -10,11 +10,11 @@ cargo add connekt-core bytes tokio --features tokio/full
 
 `ConnektHub::builder().start().await` starts with **zero transports** unless you attach them:
 
-| Mode | Accepted clients | Control API & `/m` Web UI |
+| Mode | Accepted clients | HTTP/WS Control API |
 | :--- | :--- | :---: |
 | **Embedded USB (`with_adb` + `with_usbmux`)** | Android & iOS USB only | No |
 | **Embedded USB + LAN (`+ with_lan_ws`)** | USB + LAN mobile & browser peers (`/ws`) | No |
-| **Standalone `connekt-hub`** | USB + LAN `/ws` + HTTP/WS Control API | Yes (`/` & `/m` in full build) |
+| **Standalone `connekt-hub`** | USB + LAN `/ws` + HTTP/WS Control API | Yes (`/api/v1/*`, `/sdk/connekt-peer.js`) |
 
 ## Quick start (USB + optional LAN WebSocket)
 

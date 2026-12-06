@@ -121,6 +121,9 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
         <symbol id="lu-wifi" viewBox="0 0 24 24"><path d="M12 20h.01" /><path d="M2 8.82a15 15 0 0 1 20 0" /><path d="M5 12.859a10 10 0 0 1 14 0" /><path d="M8.5 16.429a5 5 0 0 1 7 0" /></symbol>
         <symbol id="lu-cable" viewBox="0 0 24 24"><path d="M17 21v-2a1 1 0 0 1-1-1v-1a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1a1 1 0 0 1-1 1" /><path d="M19 15V6.5a1 1 0 0 0-7 0v11a1 1 0 0 1-7 0V9" /><path d="M21 21v-2h-4" /><path d="M3 5h4V3" /><path d="M7 5a1 1 0 0 1 1 1v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a1 1 0 0 1 1-1V3" /></symbol>
         <symbol id="lu-network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1" /><rect x="2" y="16" width="6" height="6" rx="1" /><rect x="9" y="2" width="6" height="6" rx="1" /><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3" /><path d="M12 12V8" /></symbol>
+        <symbol id="lu-layers" viewBox="0 0 24 24"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" /><path d="m2 12 8.58 3.91a2 2 0 0 0 1.66 0L22 12" /><path d="m2 17 8.58 3.91a2 2 0 0 0 1.66 0L22 17" /></symbol>
+        <symbol id="lu-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="m9 12 2 2 4-4" /></symbol>
+        <symbol id="lu-cpu" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2" /><rect width="6" height="6" x="9" y="9" rx="1" /><path d="M15 2v2" /><path d="M15 20v2" /><path d="M2 15h2" /><path d="M2 9h2" /><path d="M20 15h2" /><path d="M20 9h2" /><path d="M9 2v2" /><path d="M9 20v2" /></symbol>
         <symbol id="lu-unlink" viewBox="0 0 24 24"><path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71" /><path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71" /><line x1="8" x2="8" y1="2" y2="5" /><line x1="2" x2="5" y1="8" y2="8" /><line x1="16" x2="16" y1="19" y2="22" /><line x1="19" x2="22" y1="16" y2="16" /></symbol>
         <symbol id="lu-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></symbol>
         <symbol id="lu-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></symbol>
@@ -273,34 +276,74 @@ function copyButtonLabel(state: CopyState, idleLabel: string): string {
       </div>
     </section>
 
-    <!-- 3. THREE ENGINEERING PILLARS -->
-    <section class="ck-wrap">
-      <div class="ck-pillars">
-        <div class="ck-pillar">
-          <div class="ck-pillar-head">
-            <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-cable" /></svg></span>
-            <span class="ck-pillar-num">01</span>
-          </div>
-          <h3>USB + optional Wi-Fi handover</h3>
-          <p>Bridges Android via ADB reverse and iOS via usbmuxd without root. Turn on <code>enableLan</code> for zero-drop Wi-Fi handover when unplugged.</p>
+    <!-- 3. CORE CAPABILITIES -->
+    <section class="ck-band ck-band-features">
+      <div class="ck-wrap">
+        <div class="ck-features-head">
+          <div class="ck-sec-kicker">CAPABILITIES</div>
+          <h2 class="ck-sec-title">Built for real device workflows.</h2>
         </div>
 
-        <div class="ck-pillar">
-          <div class="ck-pillar-head">
-            <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-network" /></svg></span>
-            <span class="ck-pillar-num">02</span>
-          </div>
-          <h3>Multicast, RPC &amp; binary streams</h3>
-          <p>Target one peer, a subset list, or <code>broadcast</code> through the Hub. Stream files with backpressure and early receiver reject.</p>
-        </div>
+        <div class="ck-pillars">
+          <article class="ck-pillar">
+            <div class="ck-pillar-head">
+              <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-cable" /></svg></span>
+              <span class="ck-pillar-num">01</span>
+            </div>
+            <h3>USB-first + optional Wi-Fi handover</h3>
+            <p>Bridges Android via ADB reverse and iOS via usbmuxd without root. Enable <code>enableLan</code> for warm Wi-Fi failover with sequence replay and automatic USB failback.</p>
+            <div class="ck-pillar-tags">ADB &middot; USBMUXD &middot; ZERO-DROP REPLAY</div>
+          </article>
 
-        <div class="ck-pillar">
-          <div class="ck-pillar-head">
-            <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-unlink" /></svg></span>
-            <span class="ck-pillar-num">03</span>
-          </div>
-          <h3>Drop-in Release No-Op</h3>
-          <p>Swap in <code>connekt-sdk-no-op</code> (Android) or <code>ConnektNoOp</code> (iOS) in release builds — zero permissions, threads, or sockets.</p>
+          <article class="ck-pillar">
+            <div class="ck-pillar-head">
+              <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-network" /></svg></span>
+              <span class="ck-pillar-num">02</span>
+            </div>
+            <h3>Messages, RPC &amp; 0-RTT streams</h3>
+            <p>Target one <code>peer_id</code>, a subset list, or <code>broadcast</code> with zero-copy Hub fan-out. Stream chunked files with backpressure and early receiver <code>reject()</code>.</p>
+            <div class="ck-pillar-tags">DATA &middot; REQ / RESP &middot; 64 KIB STREAMS</div>
+          </article>
+
+          <article class="ck-pillar">
+            <div class="ck-pillar-head">
+              <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-layers" /></svg></span>
+              <span class="ck-pillar-num">03</span>
+            </div>
+            <h3>Multi-app &amp; multi-device native</h3>
+            <p>Run multiple apps on one unrooted phone and multiple browser tabs simultaneously. Each gets its own <code>peer_id</code>, merges USB + LAN links, and relays through the Hub.</p>
+            <div class="ck-pillar-tags">MULTI-APP &middot; LINK MERGE &middot; HUB RELAY</div>
+          </article>
+
+          <article class="ck-pillar">
+            <div class="ck-pillar-head">
+              <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-shield" /></svg></span>
+              <span class="ck-pillar-num">04</span>
+            </div>
+            <h3>Product isolation &amp; safe defaults</h3>
+            <p>Isolate separate products on the same host with <code>app_id</code> and automatic port derivation. Control routes stay loopback-only by default with strict <code>Origin</code> checks and optional Bearer auth.</p>
+            <div class="ck-pillar-tags">APP_ID &middot; LOOPBACK &middot; BEARER AUTH</div>
+          </article>
+
+          <article class="ck-pillar">
+            <div class="ck-pillar-head">
+              <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-cpu" /></svg></span>
+              <span class="ck-pillar-num">05</span>
+            </div>
+            <h3>Embeddable Rust core or managed Sidecar</h3>
+            <p>Embed <code>connekt-core</code> inside Tokio, run <code>connekt-hub</code> standalone, or spawn a headless Sidecar from Node.js, Electron, or Python with zero runtime dependencies.</p>
+            <div class="ck-pillar-tags">CONNEKT-CORE &middot; SIDECAR &middot; ZERO-DEP</div>
+          </article>
+
+          <article class="ck-pillar">
+            <div class="ck-pillar-head">
+              <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-unlink" /></svg></span>
+              <span class="ck-pillar-num">06</span>
+            </div>
+            <h3>Drop-in Release No-Op SDKs</h3>
+            <p>Link <code>connekt-sdk-no-op</code> (Android) or <code>ConnektNoOp</code> (iOS) in production builds to strip permissions, <code>ContentProvider</code>, background threads, and network sockets.</p>
+            <div class="ck-pillar-tags">NO-OP &middot; ZERO PERMISSIONS &middot; ZERO OVERHEAD</div>
+          </article>
         </div>
       </div>
     </section>

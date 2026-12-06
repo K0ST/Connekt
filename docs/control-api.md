@@ -11,8 +11,7 @@ Local **HTTP REST + WebSocket Control API** exposed by `connekt-hub` for desktop
 | Send | `POST http://127.0.0.1:9527/api/v1/send` | Loopback only |
 | Request | `POST http://127.0.0.1:9527/api/v1/request` | Loopback only |
 | Control WS | `WS ws://127.0.0.1:9527/api/v1/control` | Loopback only |
-| Web Debugger | `http://127.0.0.1:9527/` (full build) | Loopback only |
-| Device WS / H5 / SDK | `/ws`, `/m`, `/sdk/connekt-peer.js` | Open on LAN |
+| Device WS / Browser SDK | `/ws`, `/sdk/connekt-peer.js` | Open on LAN |
 
 ```bash
 curl -s http://127.0.0.1:9527/api/v1/peers
@@ -31,7 +30,7 @@ Always check **both** HTTP status and JSON `"ok"` — remote errors like `NO_HAN
 | Missing remote handler / handler threw | **`200`** | **`ok: false`**, `NO_HANDLER` or `HANDLER_ERROR` |
 | Bad input or `"*"` on `/request` | `400` | `ok: false`, `INVALID_REQUEST` |
 | Missing/bad Bearer token | `401` | `ok: false`, `UNAUTHORIZED` (`WWW-Authenticate: Bearer`) |
-| Non-loopback without `--lan-control`, or bad `Origin` | `403` | `ok: false`, `FORBIDDEN` (plain text on `/`) |
+| Non-loopback without `--lan-control`, or bad `Origin` | `403` | `ok: false`, `FORBIDDEN` |
 | Target `peer_id` offline (or passed `device_id`) | `404` | `ok: false`, `PEER_OFFLINE` |
 | Wrong `?app_id=` for named Hub | `409` | `err_code: "APP_ID_MISMATCH"` + header `x-connekt-error` |
 | Request or single-target queue timeout | `504` | `ok: false`, `TIMEOUT` |
@@ -49,7 +48,7 @@ connekt-hub --app-id app-b --ready-json
 | :--- | :--- | :--- |
 | **Android** | `Connekt.init(ctx) { appId = "app-a" }` | Use `ConnektClient.create(ctx, ConnektConfig(appId = "app-b")).start()` (re-init throws `IllegalStateException`). |
 | **iOS** | `Connekt.start { $0.appId = "app-a" }` | Use separate `ConnektClient(config:)`, or re-register listeners after `Connekt.start` switches `appId`. |
-| **Browser** | `Connekt.connect({ appId: "app-a", url })` or `/m?app_id=app-a` | Create a separate `new ConnektPeer({ appId })` per group (a bound peer cannot switch `appId`). |
+| **Browser** | `Connekt.connect({ appId: "app-a", url })` | Create a separate `new ConnektPeer({ appId })` per group (a bound peer cannot switch `appId`). |
 | **Node / Python** | `ConnektClient.connect({ appId, baseUrl })` / `ConnektClient(url, app_id=...)` | One client per Hub URL / `app_id`. |
 | **Rust** | `ConnektHub::builder().with_app_id("app-a")` | One `ConnektHub` per `app_id`. |
 | **Raw HTTP / WS** | Append `?app_id=app-a` | `/api/v1/health` works without `?app_id=` to inspect the Hub's scope. |
@@ -395,6 +394,6 @@ Uploads buffer up to 16 chunks per stream within a shared `4 MiB` allowance per 
 | `--auth-token <tok>` (`CONNEKT_AUTH_TOKEN`) | Requires Bearer auth on **all** Control requests including loopback. | **No** |
 | `--allow-origin <url>` (`CONNEKT_ALLOW_ORIGIN`) | Adds allowed browser CORS / Control WS origins (repeatable; comma-separated in env). | **No** |
 
-- **Credentials**: Pass `Authorization: Bearer <token>` (or `?token=` on `/` and `/api/v1/control` in browsers).
+- **Credentials**: Pass `Authorization: Bearer <token>` (or `?token=` on `/api/v1/control` in browsers).
 - **Origin policy**: Allows absent `Origin` (CLI/SDKs), exact loopback origins, `--allow-origin`, and same-`Host` origins when `--lan-control` is on. Rejects `Origin: null` (e.g. `file://`) and spoofed hostnames with `403`.
 - **Shutdown**: On `SIGINT` / `SIGTERM`, `connekt-hub` stops accepting traffic and waits up to a bounded `2s` cleanup timeout to remove owned ADB tunnels and reap Bonjour children.

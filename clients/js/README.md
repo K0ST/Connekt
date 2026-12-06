@@ -21,7 +21,7 @@ import { ConnektClient } from "@connekt/client";
 const client = await ConnektClient.connect();
 try {
   const peer = (await client.refreshPeers()).find((p) => p.transports.length > 0);
-  if (!peer) throw new Error("Open http://127.0.0.1:9527/m first.");
+  if (!peer) throw new Error("No connected peers.");
 
   await client.channel("notice").broadcast("reload");
   const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");

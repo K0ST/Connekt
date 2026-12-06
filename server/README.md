@@ -1,19 +1,19 @@
 # Connekt PC Server (Rust Workspace)
 
 - **`connekt-core`** ([crates.io](https://crates.io/crates/connekt-core)): Async Rust library (`tokio`) providing CK v1 wire framing, `PeerRegistry`, reliable USB ↔ Wi-Fi failover, and embeddable `ConnektHub`.
-- **`connekt-hub`** ([GitHub Releases](https://github.com/K0ST/Connekt/releases/latest)): Standalone Hub / Sidecar exposing HTTP/WS Control API, ADB/usbmuxd USB bridges, LAN `/ws` + discovery, and optional Web Debugger (`--no-default-features` for headless).
+- **`connekt-hub`** ([GitHub Releases](https://github.com/K0ST/Connekt/releases/latest)): Standalone Hub / Sidecar exposing the HTTP/WS Control API, ADB/usbmuxd USB bridges, and LAN `/ws` + discovery (`--no-default-features` for headless builds).
 
 ## Quick start
 
 ```bash
 cargo add connekt-core   # embed in Rust
-make server              # run full Hub + Web Debugger (:9527)
+make server              # run Hub (:9527)
 make server-headless     # run headless Sidecar
 ```
 
 ## Defaults & security
 
-- Control routes (`/`, `/api/v1/*`, `/api/v1/control`) are loopback-only by default; device routes (`/ws`, `/m`, `/sdk/connekt-peer.js`) stay open on LAN.
+- Control routes (`/api/v1/*`, `/api/v1/control`) are loopback-only by default; device routes (`/ws`, `/sdk/connekt-peer.js`) stay open on LAN.
 - Pass `--lan-control` to enable remote LAN Control (Bearer auth); `--auth-token` or `--allow-origin` alone keeps Control loopback-only.
 - On `SIGINT` / `SIGTERM`, `connekt-hub` cancels listeners and waits up to a bounded `2s` cleanup timeout for ADB/Bonjour teardown before exiting.
 

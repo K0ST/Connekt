@@ -14,7 +14,7 @@ from connekt import ConnektClient
 with ConnektClient("http://127.0.0.1:9527") as client:
     peers = [p for p in client.refresh_peers() if p.transports]
     if not peers:
-        raise SystemExit("Open http://127.0.0.1:9527/m first.")
+        raise SystemExit("No connected peers.")
 
     client.channel("notice").broadcast("reload")
     reply = client.channel("echo").request_to(peers[0].peer_id, "ping", timeout_ms=3000)

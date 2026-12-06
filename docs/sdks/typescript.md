@@ -17,8 +17,8 @@ npm install @connekt/client
 
 ## Connect to a Hub vs. spawn a Sidecar
 
-- **Already running `connekt-hub` (`:9527`)**: Use `ConnektClient.connect()` — talks to the Hub where your `/m` tabs and USB/Wi-Fi phones are connected.
-- **Own the Hub lifecycle (`spawnDaemon`)**: Starts a separate `connekt-hub` child process bound to **`127.0.0.1:0`** by default. Existing `/m` tabs on `:9527` do not migrate, and Wi-Fi phones need `listen: "0.0.0.0:<port>"`.
+- **Already running `connekt-hub` (`:9527`)**: Use `ConnektClient.connect()` to talk to peers already connected to that Hub.
+- **Own the Hub lifecycle (`spawnDaemon`)**: Starts a separate `connekt-hub` child process bound to **`127.0.0.1:0`** by default. Existing peers connected to `:9527` do not migrate, and Wi-Fi phones need `listen: "0.0.0.0:<port>"`.
 
 ## 1. Control Client (`@connekt/client`)
 
@@ -82,8 +82,6 @@ try {
   await daemon.stop();
 }
 ```
-
-> Channel names are custom; the built-in Web Debugger uses `"file_drop"` when **Apps → File Drop** is open.
 
 ## 3. Browser / H5 Peer (`@connekt/client/peer`)
 
