@@ -1,5 +1,6 @@
 """Category: Stream concurrency, isolation & close wakeup tests (M4-Python)."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
 import time
@@ -13,6 +14,78 @@ from _mock_ws_server import MockControlWsServer, MockWsConnection
 
 
 class StreamIsolationAndWakeupTest(unittest.TestCase):
+    def test_second_reader_cannot_take_chunks_or_cancel_first_reader(self) -> None:
+        stream = InboundStream(ConnektClient(), 2, "phone", "files", {})
+        for chunk in (b"one", b"two", b"three"):
+            self.assertTrue(stream._try_push_chunk(chunk))
+        stream._push_close(True)
+        reader = iter(stream)
+        self.assertEqual(next(reader).bytes, b"one")
+        with self.assertRaisesRegex(ConnektError, "INVALID_REQUEST"):
+            next(iter(stream))
+        self.assertEqual([item.bytes for item in reader], [b"two", b"three"])
+        self.assertEqual(list(stream), [])
+
+    def test_whole_writes_and_close_do_not_interleave(self) -> None:
+        for action in ("write", "close"):
+            with self.subTest(action=action):
+                client = ConnektClient()
+                ws = mock.Mock()
+                client._ws = ws
+                self.addCleanup(client.close)
+                stream = client.channel("files").open_stream("phone")
+                started, resume = threading.Event(), threading.Event()
+                frames = []
+
+                def send(data: bytes) -> None:
+                    frames.append(data[4:5])
+                    if len(frames) == 1:
+                        started.set()
+                        self.assertTrue(resume.wait(2))
+
+                ws.send_binary.side_effect = send
+                ws.send_text.side_effect = lambda data: frames.append(json.loads(data)["action"])
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    first = pool.submit(stream.write, b"a" * 65537)
+                    try:
+                        self.assertTrue(started.wait(1))
+                        self.assertFalse(stream.try_write(b"skip"))
+                        second = pool.submit(stream.write, b"b") if action == "write" else pool.submit(stream.close)
+                        self.assertFalse(second.done())
+                    finally:
+                        resume.set()
+                    first.result(timeout=1)
+                    second.result(timeout=1)
+                self.assertEqual(frames, [b"a", b"a", b"b" if action == "write" else "stream_close"])
+
+    def test_failed_open_and_invalid_targets_do_not_leave_streams(self) -> None:
+        client = ConnektClient()
+        self.addCleanup(client.close)
+        ws = mock.Mock()
+        client._ws = ws
+        channel = client.channel("files")
+        for dst in ("", [], ["phone", " "], None):
+            with self.assertRaisesRegex(ConnektError, "INVALID_REQUEST"):
+                channel.open_stream(dst)
+            with self.assertRaisesRegex(ConnektError, "INVALID_REQUEST"):
+                channel.send_to(dst, "data")
+        ws.send_text.assert_not_called()
+        ws.send_text.side_effect = OSError("offline")
+        with self.assertRaisesRegex(ConnektError, "PEER_OFFLINE"):
+            channel.open_stream("phone")
+        self.assertEqual(client._outbound_streams, {})
+
+    def test_old_stream_cancellation_cannot_close_reused_id(self) -> None:
+        client = ConnektClient()
+        self.addCleanup(client.close)
+        client._ws = mock.Mock()
+        old = InboundStream(client, 2, "phone", "files", {})
+        current = InboundStream(client, 2, "phone", "files", {})
+        client._inbound_streams[2] = current
+        old.cancel()
+        self.assertIs(client._inbound_streams[2], current)
+        client._ws.send_text.assert_not_called()
+
     def test_try_write_aborts_on_partial_send_instead_of_returning_false(self) -> None:
         client = ConnektClient()
         ws = mock.Mock()
@@ -292,8 +365,8 @@ class StreamIsolationAndWakeupTest(unittest.TestCase):
         terminated = []
 
         class _StubClient:
-            def _terminate_inbound_stream(self, stream_id: int, code: str, reason: str) -> None:
-                terminated.append((stream_id, code, reason))
+            def _terminate_inbound_stream(self, stream: InboundStream, code: str, reason: str) -> None:
+                terminated.append((stream.stream_id, code, reason))
 
         # 1. Byte budget overflow via _try_push_chunk
         s = InboundStream(

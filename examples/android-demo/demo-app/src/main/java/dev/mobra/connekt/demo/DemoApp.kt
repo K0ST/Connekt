@@ -22,6 +22,7 @@ import dev.mobra.connekt.Payload
 import dev.mobra.connekt.Subscription
 import dev.mobra.connekt.Target
 import dev.mobra.connekt.protocol.ConnectionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,7 +64,7 @@ data class InspectorEntry(
     val channel: String,
     val peer: String,
     val summary: String,
-    val sizeBytes: Int = 0,
+    val sizeBytes: Long = 0L,
 )
 
 data class TrafficPulse(
@@ -71,7 +72,7 @@ data class TrafficPulse(
     val direction: LogDirection,
     val peer: String,
     val channel: String,
-    val sizeBytes: Int,
+    val sizeBytes: Long,
     val createdAtMs: Long,
     val peers: List<String> = emptyList(),
 )
@@ -90,8 +91,8 @@ data class StreamRecord(
     val channel: String,
     val mime: String,
     val filename: String = "",
-    val bytes: Int,
-    val chunks: Int,
+    val bytes: Long,
+    val chunks: Long,
     val elapsedMs: Double,
     val crc32: String = "",
     val savedPath: String = "",
@@ -364,7 +365,7 @@ class DemoApp : Application() {
             .put("vy", String.format(Locale.US, "%.4f", vy).toDouble())
             .put("ts", ts)
             .toString()
-        Connekt.channel("game_in").post(body, to = Target.PC)
+        Connekt.channel("game_in").post(body)
     }
 
     fun sendArenaCharge(value: Float) {
@@ -374,7 +375,7 @@ class DemoApp : Application() {
             .put("v", String.format(Locale.US, "%.2f", value.coerceIn(0f, 1f)).toDouble())
             .put("ts", ts)
             .toString()
-        Connekt.channel("game_in").post(body, to = Target.PC)
+        Connekt.channel("game_in").post(body)
     }
 
     fun sendArenaFire(power: Float) {
@@ -384,12 +385,12 @@ class DemoApp : Application() {
             .put("p", String.format(Locale.US, "%.2f", power.coerceIn(0f, 1f)).toDouble())
             .put("ts", ts)
             .toString()
-        Connekt.channel("game_in").post(body, to = Target.PC)
+        Connekt.channel("game_in").post(body)
     }
 
     fun sendArenaCtl(action: String) {
         val body = JSONObject().put("k", "ctl").put("a", action).toString()
-        Connekt.channel("game_in").post(body, to = Target.PC)
+        Connekt.channel("game_in").post(body)
     }
 
     private val _pongState = MutableStateFlow(PongSnapshot())
@@ -404,18 +405,18 @@ class DemoApp : Application() {
             .put("p", String.format(Locale.US, "%.4f", pos.coerceIn(0.05f, 0.95f)).toDouble())
             .put("ts", ts)
             .toString()
-        Connekt.channel("pong_in").post(body, to = Target.PC)
+        Connekt.channel("pong_in").post(body)
     }
 
     fun sendPongSmash() {
         val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
         val body = JSONObject().put("k", "smash").put("ts", ts).toString()
-        Connekt.channel("pong_in").post(body, to = Target.PC)
+        Connekt.channel("pong_in").post(body)
     }
 
     fun sendPongCtl(action: String) {
         val body = JSONObject().put("k", "ctl").put("a", action).toString()
-        Connekt.channel("pong_in").post(body, to = Target.PC)
+        Connekt.channel("pong_in").post(body)
     }
 
     @Volatile
@@ -431,7 +432,7 @@ class DemoApp : Application() {
     fun broadcastTheme(dark: Boolean) {
         currentDarkTheme = dark
         val body = JSONObject().put("theme", if (dark) "dark" else "light").toString()
-        Connekt.channel("theme_sync").post(body, to = Target.ALL)
+        Connekt.channel("theme_sync").postTo(Target.ALL, body)
     }
 
     fun clearHubFeed() {
@@ -472,9 +473,9 @@ class DemoApp : Application() {
     suspend fun hubSend(target: String, channel: String, text: String): Boolean {
         val ch = channel.trim().ifBlank { "chat" }
         return try {
-            Connekt.channel(ch).send(text, to = target)
+            Connekt.channel(ch).sendTo(target, text)
             val label = resolvePeerLabel(target)
-            recordLog(LogDirection.OUT_DATA, ch, target, text.take(160), text.toByteArray().size)
+            recordLog(LogDirection.OUT_DATA, ch, target, text.take(160), text.toByteArray().size.toLong())
             val item = HubFeedItem(
                 id = entryIdSeq.getAndIncrement(),
                 timestamp = nowTimestamp(),
@@ -505,9 +506,9 @@ class DemoApp : Application() {
         val label = resolvePeerLabel(target)
         val startNs = System.nanoTime()
         return try {
-            val resp = Connekt.channel(ch).request(text, to = target, timeoutMs = 6_000L)
+            val resp = Connekt.channel(ch).requestTo(target, text, timeoutMs = 6_000L)
             val ms = (System.nanoTime() - startNs) / 1_000_000.0
-            recordLog(LogDirection.OUT_REQ, ch, target, "Reply (${String.format(Locale.US, "%.1f", ms)}ms): ${resp.text.take(140)}", resp.size)
+            recordLog(LogDirection.OUT_REQ, ch, target, "Reply (${String.format(Locale.US, "%.1f", ms)}ms): ${resp.text.take(140)}", resp.size.toLong())
             val item = HubFeedItem(
                 id = entryIdSeq.getAndIncrement(),
                 timestamp = nowTimestamp(),
@@ -606,16 +607,10 @@ class DemoApp : Application() {
             var windowBytes = 0L
             var seq = 0L
             try {
-                Connekt.channel("video_stream").openStream(to = targets, meta = meta).use { out ->
+                Connekt.channel("video_stream").openStream(to = targets, meta = meta).writeToEnd { out ->
                     for (frame in queue) {
                         val packet = LiveFrameCodec.encode(frame.jpegBytes, frame.posMs, frame.durMs)
-                        var offset = 0
-                        val step = 64 * 1024
-                        while (offset < packet.size) {
-                            val end = minOf(packet.size, offset + step)
-                            out.write(if (offset == 0 && end == packet.size) packet else packet.copyOfRange(offset, end))
-                            offset = end
-                        }
+                        out.write(packet)
                         seq += 1
                         windowFrames += 1
                         windowBytes += packet.size
@@ -700,7 +695,7 @@ class DemoApp : Application() {
             if (benchMode != null) put("bench_mode", benchMode)
             if (apiLang != null) put("api_lang", apiLang)
         }
-        Connekt.channel("scene_sync").post(obj.toString(), to = Target.ALL)
+        Connekt.channel("scene_sync").postTo(Target.ALL, obj.toString())
     }
 
     fun broadcastScene(scene: MiniAppScene) {
@@ -713,7 +708,7 @@ class DemoApp : Application() {
             put("state", state)
             put("from", _myName.value)
         }
-        Connekt.channel("bench_sync").post(obj.toString(), to = target)
+        Connekt.channel("bench_sync").postTo(target, obj.toString())
     }
 
     private fun recordInboundBenchPacket(srcPeerId: String, byteLen: Int, mode: String, crcOk: Boolean) {
@@ -806,11 +801,11 @@ class DemoApp : Application() {
                     _myName.value = fresh
                     _peerAliases.update { it + (Connekt.peerId to fresh) }
                     val body = JSONObject().put("peer_id", Connekt.peerId).put("name", fresh).toString()
-                    Connekt.channel("peer_alias").post(body, to = Target.ALL)
+                    Connekt.channel("peer_alias").postTo(Target.ALL, body)
                 } else if (_peerAliases.value[Connekt.peerId] == mine) {
                     // Re-broadcast renamed alias when peers join so newcomers stay in sync.
                     val body = JSONObject().put("peer_id", Connekt.peerId).put("name", mine).toString()
-                    Connekt.channel("peer_alias").post(body, to = Target.ALL)
+                    Connekt.channel("peer_alias").postTo(Target.ALL, body)
                 }
             }
         }
@@ -866,7 +861,7 @@ class DemoApp : Application() {
                 channel = msg.channel,
                 peer = msg.src,
                 summary = preview,
-                sizeBytes = byteLen,
+                sizeBytes = byteLen.toLong(),
             )
         }
 
@@ -877,7 +872,7 @@ class DemoApp : Application() {
                 channel = "echo",
                 peer = req.src,
                 summary = req.text.take(200),
-                sizeBytes = req.bytes.size,
+                sizeBytes = req.bytes.size.toLong(),
             )
             Payload.of("${BuildConfig.DEMO_LABEL}-echo:${req.text}")
         }
@@ -917,13 +912,13 @@ class DemoApp : Application() {
                 peer = req.src,
                 summary = "Relaying echo to $target: '$text'",
             )
-            val peerResp = Connekt.channel("echo").request(text, to = target, timeoutMs = 4_000L)
+            val peerResp = Connekt.channel("echo").requestTo(target, text, timeoutMs = 4_000L)
             recordLog(
                 direction = LogDirection.OUT_REQ,
                 channel = "echo",
                 peer = target,
                 summary = "Relay reply: ${peerResp.text.take(160)}",
-                sizeBytes = peerResp.size,
+                sizeBytes = peerResp.size.toLong(),
             )
             peerResp
         }
@@ -950,7 +945,7 @@ class DemoApp : Application() {
                 channel = "bench_sink",
                 peer = req.src,
                 summary = "Verified ${formatBytes(bytes.size)} (crc32=$crc)",
-                sizeBytes = bytes.size,
+                sizeBytes = bytes.size.toLong(),
             )
             val reply = JSONObject().apply {
                 put("bytes", bytes.size)
@@ -968,7 +963,7 @@ class DemoApp : Application() {
                 channel = "bench_echo",
                 peer = req.src,
                 summary = "Echoed ${formatBytes(bytes.size)}",
-                sizeBytes = bytes.size,
+                sizeBytes = bytes.size.toLong(),
             )
             Payload.of(bytes)
         }
@@ -1008,6 +1003,15 @@ class DemoApp : Application() {
         // Demo Stream Handler: applies live `streamPolicy` on `meta["mime"]` (accepts or early-rejects),
         // computes streaming CRC32, and saves named files (<= 32 MiB) into cacheDir/connekt_received/.
         Connekt.channel("stream_demo").onStream { stream ->
+            suspend fun recordResult(record: StreamRecord, error: String? = null) {
+                _recentStreams.update { (listOf(record) + it).take(20) }
+                try {
+                    StreamReceipts.respond(stream.meta[StreamReceipts.ID], record, error)
+                } catch (e: ConnektException) {
+                    recordLog(LogDirection.ERROR, "stream_receipt", stream.src, "Receipt failed: ${e.message}")
+                }
+            }
+
             val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
             val filename = stream.meta["filename"].orEmpty().trim()
             val rejectReason = when {
@@ -1034,8 +1038,7 @@ class DemoApp : Application() {
                     status = "REJECTED",
                     ok = false,
                 )
-                StreamReceipts.respond(stream, rec, rejectReason)
-                _recentStreams.update { (listOf(rec) + it).take(20) }
+                recordResult(rec, rejectReason)
                 recordLog(
                     direction = LogDirection.SYSTEM,
                     channel = "stream_demo",
@@ -1045,43 +1048,36 @@ class DemoApp : Application() {
                 return@onStream
             }
             val startNs = System.nanoTime()
-            var totalBytes = 0
-            var chunkCount = 0
-            val crc = CRC32()
             var outFile: File? = null
             var fos: FileOutputStream? = null
-            val maxSaveBytes = 32 * 1024 * 1024
+            val maxSaveBytes = 32L * 1024 * 1024
+            val stats = StreamStats { data, offset, length, total ->
+                val file = fos ?: return@StreamStats
+                if (total <= maxSaveBytes) {
+                    file.write(data, offset, length)
+                } else {
+                    file.close()
+                    fos = null
+                    outFile?.delete()
+                    outFile = null
+                }
+            }
             val expectedBytes = stream.meta["size"]?.toLongOrNull() ?: -1L
-            try {
+            val received = try {
                 if (filename.isNotEmpty() && expectedBytes <= maxSaveBytes) {
                     val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
                     val dir = File(cacheDir, "connekt_received").apply { mkdirs() }
                     outFile = File.createTempFile("in_", "_$safeName", dir)
                     fos = FileOutputStream(outFile)
                 }
-                stream.chunks.collect { chunk ->
-                    val data = chunk.bytes
-                    crc.update(data)
-                    totalBytes += data.size
-                    chunkCount++
-                    if (fos != null) {
-                        if (totalBytes <= maxSaveBytes) {
-                            fos!!.write(data)
-                        } else {
-                            runCatching { fos!!.close() }
-                            fos = null
-                            outFile?.delete()
-                            outFile = null
-                        }
-                    }
-                }
-                checkFileSize(expectedBytes, totalBytes.toLong())
+                stream.readTo(stats)
+                checkFileSize(expectedBytes, stats.bytes)
                 fos?.close()
                 fos = null
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-                val crcHex = String.format(Locale.US, "%08x", crc.value)
+                val crcHex = stats.crc32
                 val savedPath = outFile?.absolutePath.orEmpty()
-                val rec = StreamRecord(
+                StreamRecord(
                     id = entryIdSeq.getAndIncrement(),
                     timestamp = nowTimestamp(),
                     streamId = stream.streamId,
@@ -1089,37 +1085,19 @@ class DemoApp : Application() {
                     channel = stream.channel,
                     mime = mime,
                     filename = filename,
-                    bytes = totalBytes,
-                    chunks = chunkCount,
+                    bytes = stats.bytes,
+                    chunks = stats.chunks,
                     elapsedMs = elapsedMs,
                     crc32 = crcHex,
                     savedPath = savedPath,
                     status = "EOF",
                     ok = true,
                 )
-                StreamReceipts.respond(stream, rec)
-                _recentStreams.update { (listOf(rec) + it).take(20) }
-                val namePrefix = if (filename.isNotEmpty()) "$filename, " else ""
-                recordLog(
-                    direction = LogDirection.IN_DATA,
-                    channel = "stream_demo",
-                    peer = stream.src,
-                    summary = String.format(
-                        Locale.US,
-                        "Stream #%d EOF: %s%s (%d chunks, %.1f ms, crc=%s)",
-                        stream.streamId,
-                        namePrefix,
-                        formatBytes(totalBytes),
-                        chunkCount,
-                        elapsedMs,
-                        crcHex,
-                    ),
-                    sizeBytes = totalBytes,
-                )
             } catch (t: Throwable) {
                 stream.cancel("Receive failed")
                 runCatching { fos?.close() }
                 outFile?.delete()
+                if (t is CancellationException) throw t
                 val rec = StreamRecord(
                     id = entryIdSeq.getAndIncrement(),
                     timestamp = nowTimestamp(),
@@ -1128,21 +1106,40 @@ class DemoApp : Application() {
                     channel = stream.channel,
                     mime = mime,
                     filename = filename,
-                    bytes = totalBytes,
-                    chunks = chunkCount,
+                    bytes = stats.bytes,
+                    chunks = stats.chunks,
                     elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0,
                     status = "ERROR",
                     ok = false,
                 )
-                StreamReceipts.respond(stream, rec, t.message ?: "Receive failed")
-                _recentStreams.update { (listOf(rec) + it).take(20) }
+                recordResult(rec, t.message ?: "Receive failed")
                 recordLog(
                     direction = LogDirection.ERROR,
                     channel = "stream_demo",
                     peer = stream.src,
                     summary = "Stream #${stream.streamId} interrupted: ${t.message}",
                 )
+                return@onStream
             }
+            // A failed receipt must not delete a successfully received file.
+            recordResult(received)
+            val namePrefix = if (filename.isNotEmpty()) "$filename, " else ""
+            recordLog(
+                direction = LogDirection.IN_DATA,
+                channel = "stream_demo",
+                peer = stream.src,
+                summary = String.format(
+                    Locale.US,
+                    "Stream #%d EOF: %s%s (%d chunks, %.1f ms, crc=%s)",
+                    stream.streamId,
+                    namePrefix,
+                    formatBytes(stats.bytes),
+                    stats.chunks,
+                    received.elapsedMs,
+                    received.crc32,
+                ),
+                sizeBytes = stats.bytes,
+            )
         }
 
         // Demo RPC 8: return latest received stream summary (for E2E CRC32 & byte-count verification).
@@ -1187,7 +1184,7 @@ class DemoApp : Application() {
                 val targets = if (dst.contains(",")) dst.split(",").map { it.trim() }.filter { it.isNotEmpty() } else listOf(dst)
                 var sent = 0L
                 withContext(Dispatchers.IO) {
-                    Connekt.channel(channel).openStream(to = targets, meta = meta).use { out ->
+                    Connekt.channel(channel).openStream(to = targets, meta = meta).writeToEnd { out ->
                         for (idx in 0 until frames) {
                             val jpeg = renderLiveTestJpegFrame(idx, frames)
                             val packet = LiveFrameCodec.encode(jpeg, idx * 1000, frames * 1000)
@@ -1233,7 +1230,7 @@ class DemoApp : Application() {
                 } else {
                     "${result.status}: ${result.error}"
                 },
-                sizeBytes = payloadBytes.size,
+                sizeBytes = payloadBytes.size.toLong(),
             )
             val reply = JSONObject().apply {
                 put("ok", result.ok)
@@ -1556,8 +1553,8 @@ class DemoApp : Application() {
                     direction = LogDirection.IN_DATA,
                     channel = "file_drop",
                     peer = stream.src,
-                    summary = "Saved $safeName (${formatBytes(received.toInt())})",
-                    sizeBytes = received.toInt(),
+                    summary = "Saved $safeName (${formatBytes(received)})",
+                    sizeBytes = received,
                 )
             } catch (t: Throwable) {
                 stream.cancel("File save failed")
@@ -1586,7 +1583,7 @@ class DemoApp : Application() {
                     channel = "toggle_test",
                     peer = req.src,
                     summary = "Active handler replied to '${req.text.take(120)}'",
-                    sizeBytes = req.bytes.size,
+                    sizeBytes = req.bytes.size.toLong(),
                 )
                 Payload.of("${BuildConfig.DEMO_LABEL}-toggle-active:${req.text}")
             }
@@ -1659,11 +1656,11 @@ class DemoApp : Application() {
                     put("load", load)
                 }.toString()
 
-                val posted = Connekt.channel("live_events").post(payloadJson, to = target)
+                val posted = Connekt.channel("live_events").postTo(target, payloadJson)
                 if (posted) {
                     _streamSentCount.update { it + 1 }
                     if (seq % 3L == 1L) {
-                        emitPulse(LogDirection.OUT_DATA, target, "live_events", payloadJson.length)
+                        emitPulse(LogDirection.OUT_DATA, target, "live_events", payloadJson.length.toLong())
                     }
                     val item = LiveEventItem(
                         id = entryIdSeq.getAndIncrement(),
@@ -1731,9 +1728,9 @@ class DemoApp : Application() {
                 while (isActive) {
                     val transport = currentTransportLabel()
                     val t0 = System.nanoTime()
-                    val resp = Connekt.channel(mode.channel).request(
-                        data = payload,
+                    val resp = Connekt.channel(mode.channel).requestTo(
                         to = target,
+                        data = payload,
                         timeoutMs = 15_000L,
                     )
                     val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
@@ -1757,7 +1754,7 @@ class DemoApp : Application() {
                     val allSec = ((System.nanoTime() - startAllNs) / 1_000_000_000.0).coerceAtLeast(0.001)
                     val avgMbps = (totalBytes.toDouble() / (1024.0 * 1024.0)) / allSec
                     if (iter % 2 == 1) {
-                        emitPulse(LogDirection.OUT_REQ, target, mode.channel, sizeBytes)
+                        emitPulse(LogDirection.OUT_REQ, target, mode.channel, sizeBytes.toLong())
                     }
                     _continuousBench.update { cur ->
                         cur.copy(
@@ -1833,9 +1830,9 @@ class DemoApp : Application() {
                 val transport = currentTransportLabel()
 
                 val startNs = System.nanoTime()
-                val resp = Connekt.channel(mode.channel).request(
-                    data = payload,
+                val resp = Connekt.channel(mode.channel).requestTo(
                     to = target,
+                    data = payload,
                     timeoutMs = 30_000L,
                 )
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
@@ -1885,7 +1882,7 @@ class DemoApp : Application() {
                         elapsedMs,
                         if (verified) "CRC MATCH" else "CRC MISMATCH",
                     ),
-                    sizeBytes = sizeBytes,
+                    sizeBytes = sizeBytes.toLong(),
                 )
                 result
             }
@@ -1925,7 +1922,7 @@ class DemoApp : Application() {
         channel: String,
         peer: String,
         summary: String,
-        sizeBytes: Int = 0,
+        sizeBytes: Long = 0L,
         targets: List<String> = emptyList(),
     ) {
         val entry = InspectorEntry(
@@ -1949,7 +1946,7 @@ class DemoApp : Application() {
         direction: LogDirection,
         peer: String,
         channel: String,
-        sizeBytes: Int = 0,
+        sizeBytes: Long = 0L,
         targets: List<String> = emptyList(),
     ) {
         val now = System.currentTimeMillis()
@@ -2136,8 +2133,8 @@ class DemoApp : Application() {
                     direction = LogDirection.OUT_DATA,
                     channel = "file_drop",
                     peer = targets.joinToString(","),
-                    summary = "Sent $filename (${formatBytes(sent.toInt())}) -> $targetLabel",
-                    sizeBytes = sent.toInt(),
+                    summary = "Sent $filename (${formatBytes(sent)}) -> $targetLabel",
+                    sizeBytes = sent,
                 )
                 withContext(Dispatchers.Main) { onDone("Sent $filename to $targetLabel") }
             } catch (t: Throwable) {
@@ -2241,7 +2238,9 @@ class DemoApp : Application() {
             return String.format(Locale.US, "%08x", crc.value)
         }
 
-        fun formatBytes(bytes: Int): String {
+        fun formatBytes(bytes: Int): String = formatBytes(bytes.toLong())
+
+        fun formatBytes(bytes: Long): String {
             return when {
                 bytes < 1024 -> "$bytes B"
                 bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)

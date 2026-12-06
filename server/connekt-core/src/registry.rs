@@ -268,18 +268,29 @@ impl LinkRx {
 
     /// Yield one slot to waiting bulk traffic after each high-priority burst.
     pub fn try_recv(&mut self) -> Option<Frame> {
+        self.try_recv_with_priority().map(|(frame, _)| frame)
+    }
+
+    // Preserve explicit priority overrides, in particular upstream cancellations.
+    pub(crate) fn try_recv_with_priority(&mut self) -> Option<(Frame, bool)> {
         if self.burst_limit > 0 && self.high_streak >= self.burst_limit {
             self.high_streak = 0;
             if let Some(frame) = self.try_recv_bulk() {
-                return Some(frame);
+                return Some((frame, false));
             }
         }
-        self.try_recv_high().or_else(|| self.try_recv_bulk())
+        self.try_recv_high()
+            .map(|frame| (frame, true))
+            .or_else(|| self.try_recv_bulk().map(|frame| (frame, false)))
     }
 
     pub async fn recv(&mut self) -> Option<Frame> {
+        self.recv_with_priority().await.map(|(frame, _)| frame)
+    }
+
+    pub(crate) async fn recv_with_priority(&mut self) -> Option<(Frame, bool)> {
         loop {
-            if let Some(frame) = self.try_recv() {
+            if let Some(frame) = self.try_recv_with_priority() {
                 return Some(frame);
             }
             if self.high_closed && self.bulk_closed {
@@ -288,11 +299,11 @@ impl LinkRx {
             tokio::select! {
                 biased;
                 maybe_high = self.high.recv(), if !self.high_closed => match maybe_high {
-                    Some(frame) => { self.high_streak += 1; return Some(frame); }
+                    Some(frame) => { self.high_streak += 1; return Some((frame, true)); }
                     None => self.high_closed = true,
                 },
                 maybe_bulk = self.bulk.recv(), if !self.bulk_closed => match maybe_bulk {
-                    Some(item) => { self.high_streak = 0; return Some(item.frame); }
+                    Some(item) => { self.high_streak = 0; return Some((item.frame, false)); }
                     None => self.bulk_closed = true,
                 },
             }

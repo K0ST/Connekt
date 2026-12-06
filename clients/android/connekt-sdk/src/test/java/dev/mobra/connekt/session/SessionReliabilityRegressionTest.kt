@@ -4,6 +4,7 @@ import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ConnektLogger
 import dev.mobra.connekt.ErrorCode
+import dev.mobra.connekt.InboundStream
 import dev.mobra.connekt.LanAutoSwitch
 import dev.mobra.connekt.Payload
 import dev.mobra.connekt.Target
@@ -21,12 +22,14 @@ import dev.mobra.connekt.protocol.TransportKind
 import dev.mobra.connekt.transport.FrameConnection
 import dev.mobra.connekt.transport.FrameTransportClient
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -259,6 +262,99 @@ class SessionReliabilityRegressionTest {
             val replay = lan.nextReliableBusinessToHub()
             assertEquals(2L, replay.seq)
             assertEquals("replay", String(replay.payload))
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun wrongPeerCannotAcknowledgeOrTakeOverAnExistingSession() = runBlocking {
+        assertRejectedResumePreservesTraffic(
+            reliableAckHeader(lastRxSeq = 1, resumed = true).copy(acceptedPeerId = "another-device/app"),
+        )
+    }
+
+    @Test
+    fun differentHubCannotClaimToResumeAnExistingSession() = runBlocking {
+        assertRejectedResumePreservesTraffic(
+            reliableAckHeader(lastRxSeq = 1, resumed = true, hubId = "hub-2"),
+        )
+    }
+
+    private suspend fun assertRejectedResumePreservesTraffic(invalidAck: HelloAckHeader) {
+        val lan = FaultyConnection(TransportKind.LAN)
+        val queue = LinkedBlockingQueue<FrameConnection>().apply { put(lan) }
+        val session = SessionManager(
+            testIdentity(),
+            ConnektConfig(enableLan = true, logger = silentLogger),
+            listOf(ScriptedTransport(TransportKind.LAN, queue)),
+        )
+        fun rejectUsb() {
+            val usb = FaultyConnection(TransportKind.ADB)
+            assertFalse(session.onConnectionEstablishedForTest(TransportKind.ADB, usb, invalidAck))
+            assertTrue(usb.isClosed)
+        }
+        session.start()
+        try {
+            assertEquals(FrameType.HELLO, lan.pollToHub()!!.type)
+            lan.pushFromHub(reliableAckFrame())
+            withTimeout(2_000L) { session.connectionState.first { it is ConnectionState.Connected } }
+            session.send("pc", "sample", "before".toByteArray())
+            assertEquals(1L, lan.nextReliableBusinessToHub().seq)
+
+            rejectUsb()
+            assertFalse(lan.isClosed)
+            session.send("pc", "sample", "after".toByteArray())
+            assertEquals(2L, lan.nextReliableBusinessToHub().seq)
+            lan.close()
+            withTimeout(2_000L) { session.connectionState.first { it !is ConnectionState.Connected } }
+            rejectUsb()
+            assertFalse(session.isConnected)
+
+            // A rejected last_rx_seq=1 must not discard the original unacknowledged message.
+            val valid = FaultyConnection(TransportKind.ADB)
+            assertTrue(session.onConnectionEstablishedForTest(TransportKind.ADB, valid, reliableAckHeader(resumed = true)))
+            val replay = List(2) { valid.nextReliableBusinessToHub() }
+            assertEquals(listOf(1L, 2L), replay.map { it.seq })
+            assertEquals(listOf("before", "after"), replay.map { String(it.payload) })
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun delayedUsbHelloAckFromBeforeHubRestartCannotReplaceFreshSession() = runBlocking {
+        val lan = FaultyConnection(TransportKind.LAN)
+        val wifiQueue = LinkedBlockingQueue<FrameConnection>().apply { put(lan) }
+        val usbQueue = LinkedBlockingQueue<FrameConnection>()
+        val session = SessionManager(
+            testIdentity(),
+            ConnektConfig(enableLan = true, handshakeTimeoutMs = 10_000L, logger = silentLogger),
+            listOf(ScriptedTransport(TransportKind.LAN, wifiQueue), ScriptedTransport(TransportKind.ADB, usbQueue)),
+        )
+        session.start()
+        try {
+            assertEquals(FrameType.HELLO, lan.pollToHub()!!.type)
+            lan.pushFromHub(reliableAckFrame())
+            withTimeout(2_000L) { session.connectionState.first { it is ConnectionState.Connected } }
+            val delayedUsb = FaultyConnection(TransportKind.ADB)
+            usbQueue.put(delayedUsb)
+            val oldHello = JSONObject(delayedUsb.pollToHub()!!.headerAsString())
+
+            lan.close()
+            withTimeout(2_000L) { session.connectionState.first { it !is ConnectionState.Connected } }
+            val freshLan = FaultyConnection(TransportKind.LAN)
+            wifiQueue.put(freshLan)
+            val newHello = JSONObject(freshLan.pollToHub()!!.headerAsString())
+            assertEquals(oldHello.getString("session_id"), newHello.getString("session_id"))
+            freshLan.pushFromHub(reliableAckFrame(hubId = "hub-2"))
+            withTimeout(2_000L) { session.connectionState.first { it is ConnectionState.Connected } }
+            delayedUsb.pushFromHub(reliableAckFrame(hubId = "hub-1"))
+            withTimeout(2_000L) { while (!delayedUsb.isClosed && !freshLan.isClosed) delay(5) }
+            assertTrue(delayedUsb.isClosed)
+            assertFalse(freshLan.isClosed)
+            session.send("pc", "sample", "current".toByteArray())
+            assertEquals("current", String(freshLan.nextReliableBusinessToHub().payload))
         } finally {
             session.stop()
         }
@@ -585,6 +681,130 @@ class SessionReliabilityRegressionTest {
             val secondOnAdb = adb.nextReliableBusinessToHub()
             assertEquals(3L, secondOnAdb.seq)
             assertEquals("after-adb", String(secondOnAdb.payload))
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun requestsCancelledOrExpiredDuringAnOutageDoNotAffectTheSurvivingCall() = runBlocking {
+        val usb = FaultyConnection(TransportKind.ADB)
+        val wifi = FaultyConnection(TransportKind.LAN)
+        val wifiQueue = LinkedBlockingQueue<FrameConnection>()
+        val session = SessionManager(
+            testIdentity(), ConnektConfig(enableLan = true, logger = silentLogger),
+            listOf(
+                ScriptedTransport(TransportKind.ADB, LinkedBlockingQueue<FrameConnection>().apply { put(usb) }),
+                ScriptedTransport(TransportKind.LAN, wifiQueue),
+            ),
+        )
+        session.start()
+        try {
+            assertEquals(FrameType.HELLO, usb.pollToHub()?.type)
+            usb.pushFromHub(reliableAckFrame())
+            withTimeout(2_000) { session.connectionState.first { it is ConnectionState.Connected } }
+            fun call(text: String) = async(start = CoroutineStart.UNDISPATCHED) {
+                session.request("peer-b", "echo", text.toByteArray())
+            }
+            val cancelled = call("cancel me")
+            val first = usb.nextReliableBusinessToHub()
+            val waiting = call("keep me")
+            val second = usb.nextReliableBusinessToHub()
+            assertNotEquals(first.reqId, second.reqId)
+
+            // Run the observer inline, before the transport loop can continue after publishing the state.
+            val posted = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                session.connectionState.first { it !is ConnectionState.Connected }
+                session.post("peer-b", "echo", "during outage".toByteArray())
+            }
+            usb.close()
+            assertTrue(withTimeout(2_000) { posted.await() })
+            cancelled.cancel()
+            cancelled.join()
+            assertTrue(cancelled.isCancelled)
+            val queued = call("never send")
+            queued.cancel()
+            queued.join()
+            assertTrue(queued.isCancelled)
+            val timeout = runCatching {
+                session.request("peer-b", "echo", "expired".toByteArray(), timeoutMs = 80)
+            }.exceptionOrNull()
+            assertEquals(ErrorCode.TIMEOUT, (timeout as? ConnektException)?.code)
+
+            // The Hub received both USB requests. Neither unsent call may appear on Wi-Fi.
+            wifiQueue.put(wifi)
+            assertEquals(FrameType.HELLO, wifi.pollToHub()?.type)
+            wifi.pushFromHub(reliableAckFrame(lastRxSeq = second.seq, resumed = true))
+            withTimeout(2_000) { session.connectionState.first { it is ConnectionState.Connected } }
+            session.send("peer-b", "echo", "barrier".toByteArray())
+            val duringOutage = wifi.nextReliableBusinessToHub()
+            assertEquals("during outage", String(duringOutage.payload))
+            assertEquals(second.seq + 1, duringOutage.seq)
+            val barrier = wifi.nextReliableBusinessToHub()
+            assertEquals(FrameType.DATA, barrier.type)
+            assertEquals(second.seq + 2, barrier.seq)
+            assertEquals("barrier", String(barrier.payload))
+
+            val late = Frame(FrameType.RESP, reqId = first.reqId, payload = "late".toByteArray()).withSeq(1)
+            wifi.pushFromHub(late)
+            wifi.pushFromHub(late)
+            wifi.pushFromHub(Frame(FrameType.RESP, reqId = second.reqId, payload = "ok".toByteArray()).withSeq(2))
+            assertEquals("ok", withTimeout(2_000) { waiting.await().text })
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun stopDuringGraceAndImmediateRestartDiscardOldWritesAndRequests() = runBlocking {
+        val old = FaultyConnection(TransportKind.ADB)
+        val queue = LinkedBlockingQueue<FrameConnection>().apply { put(old) }
+        val session = SessionManager(
+            testIdentity(), ConnektConfig(logger = silentLogger),
+            listOf(ScriptedTransport(TransportKind.ADB, queue)),
+        )
+        session.start()
+        try {
+            val oldHello = JSONObject(checkNotNull(old.pollToHub()).headerAsString())
+            old.pushFromHub(reliableAckFrame())
+            withTimeout(2_000) { session.connectionState.first { it is ConnectionState.Connected } }
+            val stream = session.openStream(Target.PC, "file")
+            assertEquals(FrameType.STREAM_OPEN, old.nextReliableBusinessToHub().type)
+            val request = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { session.request(Target.PC, "echo", "old".toByteArray()) }.exceptionOrNull()
+            }
+            val oldCall = old.nextReliableBusinessToHub()
+            assertEquals(FrameType.REQ, oldCall.type)
+            old.close()
+            withTimeout(2_000) { session.connectionState.first { it !is ConnectionState.Connected } }
+            val write = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { stream.write("unfinished") }.exceptionOrNull()
+            }
+            assertFalse(write.isCompleted)
+            session.stop()
+            session.start()
+            val fresh = FaultyConnection(TransportKind.ADB)
+            queue.put(fresh)
+            val newHello = JSONObject(checkNotNull(fresh.pollToHub()).headerAsString())
+            assertNotEquals(oldHello.getString("session_id"), newHello.getString("session_id"))
+            fresh.pushFromHub(reliableAckFrame())
+            withTimeout(2_000) { session.connectionState.first { it is ConnectionState.Connected } }
+            for (operation in listOf(request, write)) {
+                val error = withTimeout(2_000) { operation.await() } as? ConnektException
+                assertEquals(ErrorCode.PEER_OFFLINE, error?.code)
+            }
+            assertTrue(stream.isClosed)
+            assertEquals(0, session.activeStreamCount)
+            val current = async(start = CoroutineStart.UNDISPATCHED) {
+                session.request(Target.PC, "echo", "new".toByteArray())
+            }
+            val call = fresh.nextReliableBusinessToHub()
+            assertEquals(FrameType.REQ, call.type)
+            assertEquals(1L, call.seq)
+            assertEquals("new", String(call.payload))
+            fresh.pushFromHub(Frame(FrameType.RESP, reqId = oldCall.reqId, payload = "late".toByteArray()).withSeq(1))
+            fresh.pushFromHub(Frame(FrameType.RESP, reqId = call.reqId, payload = "ok".toByteArray()).withSeq(2))
+            assertEquals("ok", withTimeout(2_000) { current.await().text })
         } finally {
             session.stop()
         }
@@ -1456,6 +1676,142 @@ class SessionReliabilityRegressionTest {
                 release.complete(Unit)
                 session.stop()
             }
+        }
+    }
+
+    @Test
+    fun cancellingAnOldReaderAfterEofCannotCloseAReusedStreamId() = runBlocking {
+        val conn = FaultyConnection(TransportKind.ADB)
+        val queue = LinkedBlockingQueue<FrameConnection>().apply { put(conn) }
+        val session = SessionManager(
+            testIdentity(), ConnektConfig(logger = silentLogger),
+            listOf(ScriptedTransport(TransportKind.ADB, queue)),
+        )
+        val readers = LinkedBlockingQueue<InboundStream>()
+        val release = CompletableDeferred<Unit>()
+        session.onStream("download") { stream ->
+            readers.put(stream)
+            release.await()
+        }
+        session.start()
+        try {
+            assertEquals(FrameType.HELLO, conn.pollToHub()?.type)
+            conn.pushFromHub(reliableAckFrame())
+            val route = RouteHeader(src = "pc", dst = "devReg/app", ch = "download").toJsonString()
+            val open = Frame.withJsonHeader(FrameType.STREAM_OPEN, route, streamId = 2)
+            conn.pushFromHub(open.withSeq(1))
+            val old = checkNotNull(readers.poll(2, TimeUnit.SECONDS))
+            conn.pushFromHub(Frame(FrameType.STREAM_CLOSE, streamId = 2).withSeq(2))
+            conn.pushFromHub(open.withSeq(3))
+            val current = checkNotNull(readers.poll(2, TimeUnit.SECONDS))
+
+            old.cancel("late cancellation")
+            assertEquals(1, session.activeStreamCount)
+            conn.pushFromHub(Frame.streamChunk(2, "new".toByteArray()).withSeq(4))
+            conn.pushFromHub(Frame(FrameType.STREAM_CLOSE, streamId = 2).withSeq(5))
+            val output = java.io.ByteArrayOutputStream()
+            assertEquals(3L, withTimeout(2_000) { current.readTo(output) })
+            assertEquals("new", output.toString("UTF-8"))
+            session.send("pc", "barrier", byteArrayOf())
+            assertEquals(FrameType.DATA, conn.nextReliableBusinessToHub().type)
+        } finally {
+            release.complete(Unit)
+            session.stop()
+        }
+    }
+
+    @Test
+    fun replayWindowChecksTheNextFrameAndStillAllowsSmallRequests() = runBlocking {
+        val conn = FaultyConnection(TransportKind.ADB)
+        val queue = LinkedBlockingQueue<FrameConnection>().apply { put(conn) }
+        val session = SessionManager(
+            testIdentity(), ConnektConfig(logger = silentLogger, replayMaxBytes = 64 * 1024),
+            listOf(ScriptedTransport(TransportKind.ADB, queue)),
+        )
+        session.start()
+        try {
+            assertEquals(FrameType.HELLO, conn.pollToHub()?.type)
+            conn.pushFromHub(reliableAckFrame())
+            withTimeout(2_000) { session.connectionState.first { it is ConnectionState.Connected } }
+            session.send("pc", "bulk", ByteArray(48 * 1024))
+            assertEquals(1L, conn.nextReliableBusinessToHub().seq)
+            assertTrue(session.post("pc", "bulk", ByteArray(128 * 1024)))
+            assertEquals(null, conn.pollToHub(150))
+            session.send("pc", "small", byteArrayOf(42))
+            assertEquals(2L, conn.nextReliableBusinessToHub().seq)
+            conn.pushFromHub(Frame.ack(1))
+            assertEquals(null, conn.pollToHub(150))
+            conn.pushFromHub(Frame.ack(2))
+            val large = conn.nextReliableBusinessToHub()
+            assertEquals(3L, large.seq)
+            assertEquals(128 * 1024, large.payload.size)
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun idleWriterFlushesASingleAckAndStopFailsWaitingBulkSend() = runBlocking {
+        val conn = FaultyConnection(TransportKind.ADB)
+        val queue = LinkedBlockingQueue<FrameConnection>().apply { put(conn) }
+        val session = SessionManager(
+            testIdentity(), ConnektConfig(logger = silentLogger, replayMaxBytes = 64 * 1024),
+            listOf(ScriptedTransport(TransportKind.ADB, queue)),
+        )
+        session.start()
+        try {
+            assertEquals(FrameType.HELLO, conn.pollToHub()?.type)
+            conn.pushFromHub(reliableAckFrame())
+            val route = RouteHeader(src = "pc", dst = "devReg/app", ch = "event").toJsonString()
+            conn.pushFromHub(Frame.withJsonHeader(FrameType.DATA, route).withSeq(1))
+            assertEquals(1L, conn.pollToHub(1_000)?.ackSeq())
+
+            session.send("pc", "bulk", ByteArray(48 * 1024))
+            assertEquals(1L, conn.nextReliableBusinessToHub().seq)
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { session.send("pc", "bulk", ByteArray(48 * 1024)) }.exceptionOrNull()
+            }
+            assertEquals(null, conn.pollToHub(100))
+            session.stop()
+            val failure = withTimeout(1_000) { waiting.await() } as ConnektException
+            assertEquals(ErrorCode.PEER_OFFLINE, failure.code)
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun parentTimeoutAndSuccessCallbackFailuresAreNotReportedAsRequestFailures() = runBlocking {
+        val conn = FaultyConnection(TransportKind.ADB)
+        val queue = LinkedBlockingQueue<FrameConnection>().apply { put(conn) }
+        val session = SessionManager(
+            testIdentity(), ConnektConfig(logger = silentLogger),
+            listOf(ScriptedTransport(TransportKind.ADB, queue)),
+        )
+        session.start()
+        try {
+            assertEquals(FrameType.HELLO, conn.pollToHub()?.type)
+            conn.pushFromHub(reliableAckFrame())
+            withTimeout(2_000) { session.connectionState.first { it is ConnectionState.Connected } }
+            assertEquals(null, withTimeoutOrNull(100) {
+                session.request("pc", "slow", byteArrayOf(), timeoutMs = 5_000)
+            })
+            assertEquals(FrameType.REQ, conn.nextReliableBusinessToHub().type)
+
+            val callbacks = LinkedBlockingQueue<String>()
+            val data = byteArrayOf(42)
+            session.requestAsync("pc", "echo", data,
+                onSuccess = { callbacks.add(it.text); error("caller failure") },
+                onError = { callbacks.add("unexpected error") },
+            )
+            data.fill(0)
+            val request = conn.nextReliableBusinessToHub()
+            assertEquals(42.toByte(), request.payload.single())
+            conn.pushFromHub(Frame(FrameType.RESP, reqId = request.reqId, payload = "ok".toByteArray()).withSeq(1))
+            assertEquals("ok", callbacks.poll(2, TimeUnit.SECONDS))
+            assertEquals(null, callbacks.poll(150, TimeUnit.MILLISECONDS))
+        } finally {
+            session.stop()
         }
     }
 }

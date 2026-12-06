@@ -14,12 +14,7 @@ struct HubTabView: View {
     @State private var showLinkDetails: Bool = false
     @State private var quickLanUrl: String = ""
 
-    private var effectiveTarget: String {
-        let sel = store.selectedHubTarget
-        if sel == Target.pc || sel == Target.all { return sel }
-        if store.otherPeers.contains(where: { $0.peerId == sel }) { return sel }
-        return Target.pc
-    }
+    private var effectiveTarget: String { store.selectedHubTarget }
 
     private var targetLabel: String {
         if effectiveTarget == Target.pc { return "PC Hub" }
@@ -145,8 +140,9 @@ struct HubTabView: View {
                     systemImage: "arrow.left.arrow.right",
                     enabled: !busy && isConnected && !isBroadcast
                 ) {
+                    guard store.canSend(to: effectiveTarget) else { return }
                     busy = true
-                    Task {
+                    Task { [effectiveTarget] in
                         let body = reqChannel == "device_info" ? "" : payloadText
                         let res = await store.hubRequest(target: effectiveTarget, channel: reqChannel, text: body)
                         busy = false
@@ -180,8 +176,9 @@ struct HubTabView: View {
                     systemImage: "paperplane.fill",
                     enabled: !busy && isConnected && !payloadText.trimmingCharacters(in: .whitespaces).isEmpty
                 ) {
+                    guard store.canSend(to: effectiveTarget) else { return }
                     busy = true
-                    Task {
+                    Task { [effectiveTarget] in
                         let ok = await store.hubSend(target: effectiveTarget, channel: sendChannel, text: payloadText)
                         busy = false
                         if ok { store.showToast("Sent to \(targetLabel)") }

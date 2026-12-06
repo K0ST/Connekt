@@ -31,7 +31,7 @@ internal class ReliableSession(
     private var nextSeq: Long = 1L
     private var ackedSeq: Long = 0L
     private val unacked = ArrayDeque<BufferedFrame>()
-    private var unackedBytes: Int = 0
+    private var unackedBytes = 0L
     private val pendingReplay = ArrayDeque<Frame>()
     private var lastAckProgressNanos: Long = System.nanoTime()
 
@@ -50,10 +50,8 @@ internal class ReliableSession(
         }
         val seq = nextSeq
         nextSeq += 1L
-        val sequenced = frame.withSeq(seq).copy(
-            header = if (frame.header.isEmpty()) ByteArray(0) else frame.header.copyOf(),
-            payload = if (frame.payload.isEmpty()) ByteArray(0) else frame.payload.copyOf(),
-        )
+        // Queued frames own their bytes. Replays only need to retain the same snapshot.
+        val sequenced = frame.withSeq(seq)
         val bytes = (sequenced.payload.size + sequenced.header.size).coerceAtLeast(1)
         unacked.addLast(BufferedFrame(seq = seq, frame = sequenced, bytes = bytes))
         unackedBytes += bytes
@@ -99,12 +97,16 @@ internal class ReliableSession(
 
     fun hasPendingReplay(): Boolean = synchronized(lock) { pendingReplay.isNotEmpty() }
 
-    fun canSendNewBulk(): Boolean = synchronized(lock) {
-        unacked.isEmpty() || unackedBytes < maxReplayBytes
-    }
+    fun canSendNewBulk(frame: Frame? = null): Boolean = fitsReplayWindow(frame, maxReplayBytes.toLong())
 
-    fun canSendNewHigh(): Boolean = synchronized(lock) {
-        unacked.isEmpty() || unackedBytes < maxReplayBytes + HIGH_PRIORITY_REPLAY_HEADROOM
+    fun canSendNewHigh(frame: Frame? = null): Boolean =
+        fitsReplayWindow(frame, maxReplayBytes.toLong() + HIGH_PRIORITY_REPLAY_HEADROOM)
+
+    private fun fitsReplayWindow(frame: Frame?, limit: Long): Boolean = synchronized(lock) {
+        // A single legal frame can be larger than the configured window. Let it through
+        // only when no earlier frames are still waiting for acknowledgement.
+        unacked.isEmpty() || (frame != null && !frame.isReliableBusinessFrame) ||
+            unackedBytes + (frame?.let(::frameCostBytes) ?: 1L) <= limit
     }
 
     fun stallDurationMs(): Long? = synchronized(lock) {
@@ -121,7 +123,7 @@ internal class ReliableSession(
 
     fun unackedCount(): Int = synchronized(lock) { unacked.size }
 
-    fun unackedBytes(): Int = synchronized(lock) { unackedBytes }
+    fun unackedBytes(): Long = synchronized(lock) { unackedBytes }
 
     fun onInboundFrame(frame: Frame): Pair<List<Frame>, Boolean> = synchronized(lock) {
         if (!frame.hasSeq || frame.seq <= 0L) {

@@ -221,7 +221,7 @@ async fn small_messages_and_rpc_cut_ahead_of_queued_large_file_stream() {
     let small_count = 10usize;
     let small_start = Instant::now();
     for i in 0..small_count {
-        hub.send("devB/app", "stats", format!("stat-{i}"))
+        hub.send_to("devB/app", "stats", format!("stat-{i}"))
             .await
             .expect("send small stat");
     }
@@ -230,7 +230,7 @@ async fn small_messages_and_rpc_cut_ahead_of_queued_large_file_stream() {
     let rpc_task = tokio::spawn(async move {
         let t0 = Instant::now();
         let resp = rpc_hub
-            .request("devB/app", "ping_rpc", "now", Duration::from_secs(3))
+            .request_to("devB/app", "ping_rpc", "now", Duration::from_secs(3))
             .await
             .expect("rpc ok");
         (resp, t0.elapsed())
@@ -358,7 +358,7 @@ async fn continuous_small_message_flood_never_starves_large_file_transfer() {
     let flood_task = tokio::spawn(async move {
         for i in 0..total_small {
             flood_hub
-                .send("devB/app", "telemetry", format!("tick-{i}"))
+                .send_to("devB/app", "telemetry", format!("tick-{i}"))
                 .await
                 .expect("send small");
         }

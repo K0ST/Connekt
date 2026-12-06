@@ -144,10 +144,9 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
     return `pc:${req.text}`;
   });
 
-  let pcReceivedStreamBytes: Uint8Array | null = null;
-  let pcReceivedStreamMeta: Record<string, string> | null = null;
+  const pcFile: { meta?: Record<string, string>; bytes?: Uint8Array } = {};
   const subPcStream = daemon.client.channel("file_drop").onStream(async (stream) => {
-    pcReceivedStreamMeta = stream.meta;
+    pcFile.meta = stream.meta;
     const chunks: Uint8Array[] = [];
     for await (const c of stream) {
       chunks.push(c.bytes);
@@ -159,7 +158,7 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
       merged.set(c, offset);
       offset += c.byteLength;
     }
-    pcReceivedStreamBytes = merged;
+    pcFile.bytes = merged;
   });
 
   try {
@@ -202,24 +201,36 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
     // 2. Peer -> PC RPC
     const echoResp = await peerB.channel("echo").request("ping-h5");
     assert.strictEqual(echoResp.text, "pc:ping-h5");
+    assert.equal((await peerB.channel("echo").request()).text, "pc:");
+    assert.equal((await peerB.channel("echo").requestTo(PeerTarget.PC, "explicit", 1000)).text, "pc:explicit");
     // Connected controls that only listen for DATA must not stall an unhandled request.
     await assert.rejects(
-      () => peerB.channel("no-pc-handler").request("ping", PeerTarget.PC, 1000),
+      () => peerB.channel("no-pc-handler").request("ping", 1000),
       (err: unknown) => err instanceof PeerError && err.code === "NO_HANDLER",
     );
 
     // 3. Peer <-> Peer direct P2P DATA + RPC + error propagation
-    await peerB.channel("chat").send("direct-p2p", Connekt.peerId);
+    const chat = peerB.channel("chat");
+    await chat.sendTo(Connekt.peerId, "direct-p2p");
     await waitFor(() => singletonMsgs.some((m) => m.text === "direct-p2p"));
     assert.strictEqual(singletonMsgs[0].src, peerB.peerId);
+    assert.equal(chat.postTo(Connekt.peerId, "direct-post"), true);
+    assert.equal(chat.postTo([Connekt.peerId, PeerTarget.PC], "group-post"), true);
+    await chat.sendTo([Connekt.peerId, PeerTarget.PC], "group-send");
+    await chat.broadcast("broadcast");
+    await waitFor(() => singletonMsgs.length >= 5 && pcReceivedMsgs.length >= 5);
+    assert.deepEqual(singletonMsgs.map((msg) => msg.text).sort(),
+      ["broadcast", "direct-p2p", "direct-post", "group-post", "group-send"]);
+    assert.deepEqual(pcReceivedMsgs.slice(2).map((msg) => msg.text).sort(),
+      ["broadcast", "group-post", "group-send"]);
 
     const sumResp = await peerB
       .channel("math")
-      .request(PeerPayload.json({ a: 19, b: 23 }), Connekt.peerId);
+      .requestTo(Connekt.peerId, PeerPayload.json({ a: 19, b: 23 }));
     assert.deepEqual(sumResp.json(), { sum: 42 });
 
     await assert.rejects(
-      () => peerB.channel("math").request(PeerPayload.json({ a: 1, b: 0 }), Connekt.peerId),
+      () => peerB.channel("math").requestTo(Connekt.peerId, PeerPayload.json({ a: 1, b: 0 })),
       (err: unknown) =>
         err instanceof PeerError &&
         err.code === "INVALID_REQUEST" &&
@@ -229,7 +240,7 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
     // 4. PC -> Peer RPC (using handler registered BEFORE Connekt.connect())
     const pcRpcResp = await daemon.client
       .channel("math")
-      .request(Connekt.peerId, PeerPayload.json({ a: 100, b: 23 }));
+      .requestTo(Connekt.peerId, PeerPayload.json({ a: 100, b: 23 }));
     assert.deepEqual(pcRpcResp.json(), { sum: 123 });
 
     // 5. Peer -> Peer 0-RTT Binary Blob Stream (200 KiB > 3 chunks)
@@ -271,9 +282,9 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
     await pcOut.write(sampleBytes);
     pcOut.close();
 
-    await waitFor(() => pcReceivedStreamBytes !== null);
-    assert.strictEqual(pcReceivedStreamMeta?.filename, "to-pc.bin");
-    assert.deepEqual(pcReceivedStreamBytes, sampleBytes);
+    await waitFor(() => pcFile.bytes !== undefined);
+    assert.strictEqual(pcFile.meta?.filename, "to-pc.bin");
+    assert.deepEqual(pcFile.bytes, sampleBytes);
 
     // 8. Clean disconnect removes peers from Hub
     peerB.disconnect();
@@ -312,7 +323,7 @@ test("Named and default Hubs isolate requests, broadcasts and control clients", 
     }
     await Promise.all(hubs.map(async (hub, i) => {
       assert.deepEqual((await hub.client.refreshPeers()).map((p) => p.peer_id), [peers[i].peerId]);
-      assert.equal(await hub.client.channel("notice").send("*", String(i)), 1);
+      assert.equal(await hub.client.channel("notice").broadcast(String(i)), 1);
       assert.equal((await peers[i].channel("same").request("hello")).text, `${i}:hello`);
       for (const id of ids.filter((id) => id !== ids[i])) {
         const wrong = new ConnektPeer({ appId: id, autoReconnect: false, persistIdentity: false });

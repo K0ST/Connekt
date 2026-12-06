@@ -16,6 +16,9 @@ import dev.mobra.connekt.transport.LanWsTransportClient
 import dev.mobra.connekt.transport.TransportClient
 import kotlinx.coroutines.flow.StateFlow
 
+internal val ConnektConfig.shouldStartLanImmediately: Boolean
+    get() = lanServerUrl != null || (enableLan && lanAutoSwitch != LanAutoSwitch.OFF)
+
 /**
  * Independent `connekt-sdk` client instance.
  *
@@ -79,7 +82,7 @@ class ConnektClient private constructor(
         session.stop()
     }
 
-    /** Returns a channel-scoped handle exposing `post`, `send`, `request`, `onMessage`, and `onRequest`. */
+    /** Returns a [ConnektChannel] for messaging, requests, and streams. */
     fun channel(name: String): ConnektChannel = ConnektChannel(name) { this }
 
     /** Subscribes to all incoming `DATA` messages across every channel (useful for global logging). */
@@ -175,6 +178,7 @@ class ConnektClient private constructor(
                     check(existing.config.appId.orEmpty().trim() == config.appId.orEmpty().trim()) {
                         "Connekt is already initialized with a different appId. Use ConnektClient.create for another appId."
                     }
+                    existing.start()
                     return existing
                 }
                 val next = create(context, config, extraTransports)
@@ -216,15 +220,6 @@ class ConnektClient private constructor(
                 )
             }
 
-            val shouldStartLanImmediately = config.lanServerUrl != null || (
-                config.enableLan && (
-                    config.lanAutoSwitch == LanAutoSwitch.HOT_STANDBY ||
-                        !config.enableAdb ||
-                        config.lanAutoSwitch == LanAutoSwitch.ON_USB_DISCONNECT ||
-                        config.enableLanDiscovery
-                    )
-                )
-
             val transports = buildList {
                 if (config.enableAdb) {
                     add(
@@ -234,7 +229,7 @@ class ConnektClient private constructor(
                         ),
                     )
                 }
-                if (shouldStartLanImmediately) {
+                if (config.shouldStartLanImmediately) {
                     add(autoLanFactory())
                 }
                 addAll(extraTransports)

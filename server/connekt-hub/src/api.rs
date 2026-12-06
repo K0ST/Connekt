@@ -105,7 +105,7 @@ pub fn map_error(err: ConnektError) -> (ErrorCode, String) {
         ConnektError::PeerOffline(p) => (ErrorCode::PeerOffline, format!("peer '{p}' is offline")),
         ConnektError::Timeout(d) => (
             ErrorCode::Timeout,
-            format!("request timed out after {}ms", d.as_millis()),
+            format!("operation timed out after {}ms", d.as_millis()),
         ),
         ConnektError::Remote { code, message } => (code, message),
         ConnektError::InvalidArgument(msg) => (ErrorCode::InvalidRequest, msg),
@@ -265,7 +265,7 @@ pub async fn send_message(
         }
     };
 
-    match state.hub.send(&body.dst, &body.ch, payload).await {
+    match state.hub.send_to(&body.dst, &body.ch, payload).await {
         Ok(delivered) => (
             StatusCode::OK,
             Json(SendResponseBody {
@@ -279,6 +279,7 @@ pub async fn send_message(
             let (code, msg) = map_error(err);
             let status = match code {
                 ErrorCode::PeerOffline => StatusCode::NOT_FOUND,
+                ErrorCode::Timeout => StatusCode::GATEWAY_TIMEOUT,
                 ErrorCode::InvalidRequest => StatusCode::BAD_REQUEST,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
@@ -351,7 +352,7 @@ pub async fn send_request(
     };
 
     let timeout = Duration::from_millis(body.timeout_ms.max(1));
-    match state.hub.request(&body.dst, &body.ch, payload, timeout).await {
+    match state.hub.request_to(&body.dst, &body.ch, payload, timeout).await {
         Ok(resp_bytes) => {
             let (enc, encoded) = encode_payload(&resp_bytes);
             (

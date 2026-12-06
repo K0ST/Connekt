@@ -2,21 +2,36 @@
 
 Pure Kotlin Android SDK (`dev.mobra.connekt:connekt-sdk`) with zero NDK dependencies, automatic `ADB reverse` initialization via `ContentProvider`, and optional LAN WebSocket hot-standby failover.
 
-## Installation (Maven Central)
+## Use the current source
+
+The routing methods below are available in this checkout. The `v0.1.0` release predates these changes. To follow along, use the [Android demo](https://github.com/K0ST/Connekt/blob/main/examples/android-demo/settings.gradle.kts) or include the SDK in your own build.
+
+Add the following to your app's `settings.gradle.kts`. Adjust the relative path to point to the repository's `clients/android` directory.
 
 ```kotlin
-// app/build.gradle.kts
+includeBuild("../Connekt/clients/android") {
+    dependencySubstitution {
+        substitute(module("dev.mobra.connekt:connekt-sdk")).using(project(":connekt-sdk"))
+        substitute(module("dev.mobra.connekt:connekt-sdk-no-op")).using(project(":connekt-sdk-no-op"))
+    }
+}
+```
+
+In `app/build.gradle.kts`, select the full SDK for debug builds and the no-op SDK for release builds. The substitution above resolves both `local` dependencies from source.
+
+```kotlin
 dependencies {
-    debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
-    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:0.1.0")
+    debugImplementation("dev.mobra.connekt:connekt-sdk:local")
+    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:local")
 }
 ```
 
 ## Lifecycle & Configuration
 
-`ConnektInitProvider` automatically initializes `Connekt` over ADB (`tcp:19527`) at app startup with zero boilerplate. To customize app name or enable Wi-Fi hot-standby failover, call `Connekt.init(context)` in `Application.onCreate()`:
+The debug SDK starts automatically over ADB on port 19527. To customize the app name or enable Wi-Fi, call `Connekt.init(context)` in `Application.onCreate()` before registering listeners. If you use an `appId`, set the same value on the Hub.
 
 ```kotlin
+import android.app.Application
 import dev.mobra.connekt.Connekt
 import dev.mobra.connekt.LanAutoSwitch
 
@@ -69,45 +84,92 @@ Connekt.transports.register(object : StreamTransportClient {
 
 Registration replaces the link of the same kind. Implementing only `TransportClient` throws `IllegalArgumentException` and leaves the current link in place.
 
-## Messaging, RPC & Binary Streams
+## Send messages and requests
+
+`send`, `post`, and `request` address the computer. For another destination, put the peer ID or list first in `sendTo` or `postTo`. Use `broadcast` when everyone should receive the message. A dynamic destination can still be `Target.ALL`.
+
+All message and request methods accept `String`, `ByteArray`, or `Payload`. Call suspending methods from a coroutine. A successful `post` or `postTo` means the message entered the local queue. A full queue or offline connection returns `false`.
 
 ```kotlin
 import dev.mobra.connekt.Connekt
 import dev.mobra.connekt.Payload
-import dev.mobra.connekt.Target
 
-// 1. Messages (non-blocking post or suspending send)
-Connekt.channel("telemetry").post("""{"fps":60}""")
-Connekt.channel("sync").send("reload", to = Target.ALL)
-
-val msgSub = Connekt.channel("commands").onMessage { msg ->
+val chat = Connekt.channel("chat")
+val subscription = chat.onMessage { msg ->
     println("From ${msg.src}: ${msg.text}")
 }
 
-// 2. Request / Response
-val reply = Connekt.channel("echo").request("ping", timeoutMs = 5_000)
+suspend fun sendExamples() {
+    chat.send("hello computer")
+    chat.post("sampling started")
+    val ids = Connekt.peers.value
+        .filter { it.peerId != Connekt.peerId && it.transports.isNotEmpty() }
+        .map { it.peerId }
+    if (ids.isNotEmpty()) {
+        chat.sendTo(ids.first(), "hello phone")
+        chat.postTo(ids.first(), byteArrayOf(1, 2))
+        chat.sendTo(ids.take(2), Payload.of("hello group"))
+    }
+    chat.broadcast("hello everyone")
+}
+```
 
-val reqSub = Connekt.channel("device_info").onRequest { req ->
-    Payload.of("""{"model":"${android.os.Build.MODEL}"}""")
+Cancel the subscription with `subscription.cancel()` when the listener is no longer needed. To request a reply, choose one peer or the computer. Omitting the payload sends an empty request. The configured timeout applies unless you pass `timeoutMs`.
+
+```kotlin
+import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.Payload
+
+val echo = Connekt.channel("echo")
+val handler = echo.onRequest { req -> Payload.of(req.text) }
+
+suspend fun ping(peerId: String) {
+    val computer = echo.request("ping")
+    val phone = echo.requestTo(peerId, "ping", timeoutMs = 3_000)
+    val info = Connekt.channel("device_info").requestTo(peerId)
+    println(listOf(computer.text, phone.text, info.text))
 }
 
-// 3. 0-RTT Binary Streams
-val out = Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png"))
-try {
-    file.inputStream().use { out.writeFrom(it) }
-    out.close()
-} catch (t: Throwable) {
-    out.abort("File transfer failed")
-    throw t
+fun pingWithCallbacks(peerId: String) {
+    val success: (Payload) -> Unit = { println(it.text) }
+    val failure: (Throwable) -> Unit = { println(it.message) }
+    echo.requestAsync("ping", onSuccess = success, onError = failure)
+    echo.requestToAsync(peerId, "ping", onSuccess = success, onError = failure)
+}
+```
+
+## Transfer files
+
+`openStream(to, meta)` still accepts a peer ID, a collection of IDs, or `Target.ALL`. Omitting `to` sends to the computer. Read an incoming stream once, using either `readTo` or `chunks.collect`. A second reader gets `INVALID_REQUEST`.
+
+```kotlin
+import dev.mobra.connekt.Connekt
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+suspend fun upload(peerId: String, file: File) = withContext(Dispatchers.IO) {
+    val out = Connekt.channel("files").openStream(peerId, mapOf("size" to file.length().toString()))
+    try {
+        file.inputStream().use { out.writeFrom(it) }
+        out.close()
+    } catch (error: Throwable) {
+        out.abort("File transfer failed")
+        throw error
+    }
 }
 
-val streamSub = Connekt.channel("files").onStream { stream ->
+fun receiveFiles(directory: File) = Connekt.channel("files").onStream { stream ->
     if (stream.meta["mime"] == "video/mp4") {
-        stream.reject("video rejected")
+        stream.reject("Video files are disabled")
         return@onStream
     }
-    stream.chunks.collect { chunk ->
-        handleBytes(chunk.bytes)
+    val file = File.createTempFile("received-", ".bin", directory)
+    try {
+        file.outputStream().use { stream.readTo(it) }
+    } catch (error: Throwable) {
+        file.delete()
+        throw error
     }
 }
 ```

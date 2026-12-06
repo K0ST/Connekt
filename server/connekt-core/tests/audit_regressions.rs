@@ -465,7 +465,7 @@ async fn stalled_usb_writer_fails_over_to_lan_promptly_and_aborts_old_link_strea
     assert!(lan_close.is_error());
 
     // 3. Subsequent traffic routes cleanly over LAN.
-    hub.send("devFailover/app", "ping_after_failover", Bytes::from_static(b"ok"))
+    hub.send_to("devFailover/app", "ping_after_failover", Bytes::from_static(b"ok"))
         .await
         .expect("send over LAN");
     let after = tokio::time::timeout(Duration::from_secs(2), read_non_peerlist(&mut lan))

@@ -1,10 +1,12 @@
 package dev.mobra.connekt.session
 
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.NoopConnektLogger
 import dev.mobra.connekt.Payload
+import dev.mobra.connekt.Target
 import dev.mobra.connekt.TransportController
 import dev.mobra.connekt.internal.LocalIdentity
 import dev.mobra.connekt.internal.SessionManager
@@ -115,6 +117,72 @@ class SessionManagerTest {
             """{"hub_id":"pc","hub_version":"0.1.0","accepted_peer_id":"abcd1234/com.test.app","heartbeat_interval_ms":10000}""",
         )
         conn.pushFromHub(ack)
+    }
+
+    @Test
+    fun channelSeparatesComputerPeerGroupAndBroadcastTargets() = runBlocking {
+        val conn = InMemoryConnection(TransportKind.ADB)
+        val session = SessionManager(
+            testIdentity, testConfig, listOf(ScriptedTransport(TransportKind.ADB, mutableListOf(conn))),
+        )
+        // Inject a local session without starting an Android Application or opening a socket.
+        val client = ConnektClient::class.java
+            .getDeclaredConstructor(SessionManager::class.java, ConnektConfig::class.java)
+            .apply { isAccessible = true }
+            .newInstance(session, testConfig)
+        val channel = client.channel("chat")
+        fun expect(to: String, data: String, group: List<String> = emptyList(), request: Boolean = false) {
+            val sent = conn.pollSentToHub()
+            val route = RouteHeader.fromJsonString(sent.headerAsString())
+            assertEquals(if (request) FrameType.REQ else FrameType.DATA, sent.type)
+            assertEquals("chat", route.ch)
+            assertEquals(to, route.dst)
+            assertEquals(group, route.dsts)
+            assertEquals(data, String(sent.payload, Charsets.UTF_8))
+            if (request) {
+                val response = RouteHeader(src = to, dst = client.peerId, ch = route.ch)
+                conn.pushFromHub(
+                    Frame.withJsonHeader(FrameType.RESP, response.toJsonString(), "ok".toByteArray(), reqId = sent.reqId),
+                )
+            }
+        }
+        try {
+            client.start()
+            completeHandshake(conn)
+            withTimeout(2_000L) { client.state.first { it is ConnectionState.Connected } }
+            val group = listOf("phone-a", "phone-b")
+            channel.send("computer")
+            expect(Target.PC, "computer")
+            channel.sendTo("phone-a", "\u7ed9\u624b\u673a")
+            expect("phone-a", "\u7ed9\u624b\u673a")
+            channel.sendTo(group, Payload.of("group"))
+            expect("", "group", group)
+            channel.broadcast("all".toByteArray())
+            expect(Target.ALL, "all")
+            assertTrue(channel.post("local"))
+            expect(Target.PC, "local")
+            assertTrue(channel.postTo(group, "sample"))
+            expect("", "sample", group)
+            assertTrue(channel.postTo(Target.ALL, Payload.of("event")))
+            expect(Target.ALL, "event")
+
+            val pc = async(Dispatchers.Default) { channel.request() }
+            expect(Target.PC, "", request = true)
+            assertEquals("ok", pc.await().text)
+            val peer = async(Dispatchers.Default) { channel.requestTo("phone-a", "ping") }
+            expect("phone-a", "ping", request = true)
+            assertEquals("ok", peer.await().text)
+            val result = CompletableDeferred<Payload>()
+            channel.requestToAsync(
+                "phone-b", onSuccess = { result.complete(it) }, onError = { result.completeExceptionally(it) },
+            )
+            expect("phone-b", "", request = true)
+            assertEquals("ok", withTimeout(2_000L) { result.await() }.text)
+            val failure = runCatching { channel.requestTo(Target.ALL) }.exceptionOrNull()
+            assertEquals(ErrorCode.INVALID_REQUEST, (failure as? ConnektException)?.code)
+        } finally {
+            client.stop()
+        }
     }
 
     @Test

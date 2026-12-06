@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, Mutex, Notify};
 
 /// Default maximum payload bytes per `STREAM_CHUNK` frame (64 KiB) to prevent head-of-line blocking.
 pub const DEFAULT_STREAM_CHUNK_SIZE: usize = 64 * 1024;
@@ -151,6 +151,8 @@ pub(crate) enum UpstreamOwner {
     Peer {
         peer_id: String,
         link_id: u64,
+        // Pin cancellation to the original session even if the peer reconnects.
+        tx: LinkTx,
     },
 }
 
@@ -318,6 +320,7 @@ impl StreamTable {
                 UpstreamOwner::Peer {
                     peer_id: p,
                     link_id: l,
+                    ..
                 } if p == peer_id && *l == link_id => Some((src.clone(), *sid)),
                 _ => None,
             })
@@ -411,6 +414,7 @@ pub struct OutboundStream {
     stream_id: u32,
     channel: String,
     chunk_size: usize,
+    write_lock: Mutex<()>,
     close_state: Arc<OutboundCloseState>,
 }
 
@@ -426,6 +430,7 @@ impl OutboundStream {
             inner,
             stream_id,
             channel,
+            write_lock: Mutex::new(()),
             chunk_size: chunk_size.clamp(1024, crate::protocol::DEFAULT_MAX_PAYLOAD_LEN),
             close_state,
         }
@@ -453,12 +458,13 @@ impl OutboundStream {
     }
 
     /// Reliably writes bytes to the stream with full backpressure.
-    /// Automatically slices payloads larger than `chunk_size` with zero-copy `Bytes::slice`.
+    /// Concurrent calls on this stream never interleave chunks from different writes.
     pub async fn write(&self, data: impl Into<Bytes>) -> Result<()> {
+        let bytes = data.into();
+        let _write = self.write_lock.lock().await;
         if self.close_state.is_terminated() {
             return Err(self.close_state.current_error());
         }
-        let bytes = data.into();
         if bytes.is_empty() {
             return Ok(());
         }
@@ -474,7 +480,7 @@ impl OutboundStream {
 
             let delivered = self
                 .inner
-                .write_pc_stream_chunk(self.stream_id, slice, false)
+                .write_pc_stream_chunk(self.stream_id, slice)
                 .await?;
             if !delivered {
                 return Err(self.close_state.current_error());
@@ -495,18 +501,12 @@ impl OutboundStream {
             return Ok(true);
         }
 
-        let chunk_count = bytes.len().div_ceil(self.chunk_size);
-        let mut chunks = Vec::with_capacity(chunk_count);
-        let mut offset = 0usize;
-        while offset < bytes.len() {
-            let end = (offset + self.chunk_size).min(bytes.len());
-            chunks.push(bytes.slice(offset..end));
-            offset = end;
-        }
-
+        let Ok(_write) = self.write_lock.try_lock() else {
+            return Ok(false);
+        };
         let queued = self
             .inner
-            .try_write_pc_stream_chunks(self.stream_id, chunks)
+            .try_write_pc_stream_chunks(self.stream_id, bytes, self.chunk_size)
             .await?;
         if !queued && self.close_state.is_terminated() {
             return Err(self.close_state.current_error());

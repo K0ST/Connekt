@@ -4,48 +4,51 @@ import dev.mobra.connekt.protocol.IncomingMessage
 import dev.mobra.connekt.protocol.IncomingRequest
 
 class ConnektChannel internal constructor(val name: String) {
-    @JvmOverloads
-    fun post(data: ByteArray, to: String = Target.PC): Boolean = false
+    fun post(data: ByteArray): Boolean = false
+    fun post(data: String): Boolean = false
+    fun post(data: Payload): Boolean = false
 
-    @JvmOverloads
-    fun post(text: String, to: String = Target.PC): Boolean = false
+    fun postTo(to: String, data: ByteArray): Boolean = false
+    fun postTo(to: String, data: String): Boolean = false
+    fun postTo(to: String, data: Payload): Boolean = false
 
-    @JvmOverloads
-    fun post(payload: Payload, to: String = Target.PC): Boolean = false
+    fun postTo(to: Collection<String>, data: ByteArray): Boolean = false
+    fun postTo(to: Collection<String>, data: String): Boolean = false
+    fun postTo(to: Collection<String>, data: Payload): Boolean = false
 
-    fun post(data: ByteArray, to: Collection<String>): Boolean = false
-    fun post(text: String, to: Collection<String>): Boolean = false
-    fun post(payload: Payload, to: Collection<String>): Boolean = false
+    suspend fun send(data: ByteArray) = Unit
+    suspend fun send(data: String) = Unit
+    suspend fun send(data: Payload) = Unit
 
-    suspend fun send(data: ByteArray, to: String = Target.PC) = Unit
-    suspend fun send(text: String, to: String = Target.PC) = Unit
-    suspend fun send(payload: Payload, to: String = Target.PC) = Unit
-    suspend fun send(data: ByteArray, to: Collection<String>) = Unit
-    suspend fun send(text: String, to: Collection<String>) = Unit
-    suspend fun send(payload: Payload, to: Collection<String>) = Unit
+    suspend fun sendTo(to: String, data: ByteArray) = Unit
+    suspend fun sendTo(to: String, data: String) = Unit
+    suspend fun sendTo(to: String, data: Payload) = Unit
 
-    suspend fun request(
-        data: ByteArray = ByteArray(0),
-        to: String = Target.PC,
-        timeoutMs: Long = 5_000L,
-    ): Payload = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    suspend fun sendTo(to: Collection<String>, data: ByteArray) = Unit
+    suspend fun sendTo(to: Collection<String>, data: String) = Unit
+    suspend fun sendTo(to: Collection<String>, data: Payload) = Unit
 
-    suspend fun request(
-        text: String,
-        to: String = Target.PC,
-        timeoutMs: Long = 5_000L,
-    ): Payload = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    suspend fun broadcast(data: ByteArray) = Unit
+    suspend fun broadcast(data: String) = Unit
+    suspend fun broadcast(data: Payload) = Unit
 
-    suspend fun request(
-        payload: Payload,
-        to: String = Target.PC,
-        timeoutMs: Long = 5_000L,
-    ): Payload = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    suspend fun request(data: ByteArray = ByteArray(0), timeoutMs: Long = 5_000L): Payload =
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    suspend fun request(data: String, timeoutMs: Long = 5_000L): Payload =
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    suspend fun request(data: Payload, timeoutMs: Long = 5_000L): Payload =
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+
+    suspend fun requestTo(to: String, data: ByteArray = ByteArray(0), timeoutMs: Long = 5_000L): Payload =
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    suspend fun requestTo(to: String, data: String, timeoutMs: Long = 5_000L): Payload =
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    suspend fun requestTo(to: String, data: Payload, timeoutMs: Long = 5_000L): Payload =
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
 
     @JvmOverloads
     fun requestAsync(
-        data: ByteArray,
-        to: String = Target.PC,
+        data: ByteArray = ByteArray(0),
         timeoutMs: Long = 5_000L,
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
@@ -55,8 +58,50 @@ class ConnektChannel internal constructor(val name: String) {
 
     @JvmOverloads
     fun requestAsync(
-        text: String,
-        to: String = Target.PC,
+        data: String,
+        timeoutMs: Long = 5_000L,
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+    }
+
+    @JvmOverloads
+    fun requestAsync(
+        data: Payload,
+        timeoutMs: Long = 5_000L,
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+    }
+
+    @JvmOverloads
+    fun requestToAsync(
+        to: String,
+        data: ByteArray = ByteArray(0),
+        timeoutMs: Long = 5_000L,
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+    }
+
+    @JvmOverloads
+    fun requestToAsync(
+        to: String,
+        data: String,
+        timeoutMs: Long = 5_000L,
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+    }
+
+    @JvmOverloads
+    fun requestToAsync(
+        to: String,
+        data: Payload,
         timeoutMs: Long = 5_000L,
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,

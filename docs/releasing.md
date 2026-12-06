@@ -12,6 +12,10 @@ Connekt uses a single canonical version stored in [`VERSION`](https://github.com
 | Python Client SDK | `clients/python` | `connekt` (`.whl` + `.tar.gz`) | PyPI (Trusted Publishing / OIDC) |
 | Android Demo APKs | `examples/android-demo` | `connekt-demo-android-appA` & `appB` (`.apk`) | GitHub Releases |
 
+## Before creating a tag
+
+Run `make check-release` on the candidate checkout with the [Chrome and three-phone test setup](./guide/release-checks.md). This runs the automated suites, builds the iOS Demo, verifies packages in a temporary directory, then checks Chrome and the phones against the release Hub. Add `INSTALL=1` to update the Android demos. The tag workflow runs the automated tests and has no access to these phones.
+
 ## Local Release & Consumer Verification
 
 Run the end-to-end local release pipeline (builds, packages, publishes locally to `~/.m2` and `dist/release/<VERSION>/`, and verifies every artifact from isolated clean consumers — **never pushes to remote registries**):

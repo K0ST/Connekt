@@ -123,6 +123,22 @@ internal struct Frame: Sendable {
         return frame
     }
 
+    /// Error text supplied by an app can exceed the header limit. The stream/request
+    /// ID and error code still let the Hub finish the operation without that text.
+    static func errorReply(
+        type: FrameType, header: RouteHeader, reqId: UInt32 = 0, streamId: UInt32 = 0
+    ) -> Frame {
+        let fallback = RouteHeader(errCode: header.errCode, errMsg: "Error details too long")
+        let encoded = try? JSONEncoder().encode(header)
+        let bytes: Data
+        if let encoded, encoded.count <= Int(UInt16.max) {
+            bytes = encoded
+        } else {
+            bytes = (try? JSONEncoder().encode(fallback)) ?? Data("{}".utf8)
+        }
+        return Frame(type: type, flags: ProtocolConstants.flagIsError, reqId: reqId, streamId: streamId, header: bytes)
+    }
+
     func parseHeader<T: Decodable>(_ type: T.Type = T.self) throws -> T {
         guard !header.isEmpty else {
             throw ConnektError(.invalidRequest, "Missing JSON header")

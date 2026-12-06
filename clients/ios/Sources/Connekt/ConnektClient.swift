@@ -6,30 +6,27 @@ import Foundation
 public final class ConnektClient: @unchecked Sendable {
     internal let session: SessionManager
 
-    public private(set) lazy var transports: TransportController = TransportController(
-        connectLanFn: { [weak self] url in
-            self?.session.connectLan(url)
-        },
-        disconnectLanFn: { [weak self] in
-            self?.session.disconnectLan()
-        },
-        cachedLanUrlsFn: { [weak self] in
-            self?.session.cachedLanUrls() ?? []
-        },
-        clearLanCacheFn: { [weak self] in
-            self?.session.clearLanCache()
-        }
-    )
+    public let transports: TransportController
 
-    public init(config: ConnektConfig = ConnektConfig()) {
+    public convenience init(config: ConnektConfig = ConnektConfig()) {
         // Independent clients share the device, but each needs its own stable route
         // for the lifetime of the client, including across stop/start and reconnects.
-        self.session = SessionManager(config: config, peerId: EndpointIdentityStore.makePeerId())
+        self.init(session: SessionManager(config: config, peerId: EndpointIdentityStore.makePeerId()))
     }
 
     /// The singleton keeps its persistent identity. Isolated tests can opt out of storage.
-    internal init(config: ConnektConfig, ephemeralIdentity: Bool) {
-        self.session = SessionManager(config: config, ephemeralIdentity: ephemeralIdentity)
+    internal convenience init(config: ConnektConfig, ephemeralIdentity: Bool) {
+        self.init(session: SessionManager(config: config, ephemeralIdentity: ephemeralIdentity))
+    }
+
+    private init(session: SessionManager) {
+        self.session = session
+        self.transports = TransportController(
+            connectLanFn: { [weak session] url in session?.connectLan(url) },
+            disconnectLanFn: { [weak session] in session?.disconnectLan() },
+            cachedLanUrlsFn: { [weak session] in session?.cachedLanUrls() ?? [] },
+            clearLanCacheFn: { [weak session] in session?.clearLanCache() }
+        )
     }
 
     public var peerId: String { session.peerId }
@@ -38,30 +35,10 @@ public final class ConnektClient: @unchecked Sendable {
     public var peers: [PeerInfo] { session.peers }
 
     /// Async stream emitting the current connection state and all subsequent transitions.
-    public var stateStream: AsyncStream<ConnectionState> {
-        AsyncStream { continuation in
-            continuation.yield(self.state)
-            let sub = self.onStateChanged { next in
-                continuation.yield(next)
-            }
-            continuation.onTermination = { _ in
-                sub.cancel()
-            }
-        }
-    }
+    public var stateStream: AsyncStream<ConnectionState> { session.stateStream }
 
     /// Async stream emitting the current peer list snapshot and all subsequent updates.
-    public var peersStream: AsyncStream<[PeerInfo]> {
-        AsyncStream { continuation in
-            continuation.yield(self.peers)
-            let sub = self.onPeersChanged { next in
-                continuation.yield(next)
-            }
-            continuation.onTermination = { _ in
-                sub.cancel()
-            }
-        }
-    }
+    public var peersStream: AsyncStream<[PeerInfo]> { session.peersStream }
 
     @discardableResult
     public func onStateChanged(_ listener: @escaping @Sendable (ConnectionState) -> Void) -> Subscription {
@@ -83,7 +60,7 @@ public final class ConnektClient: @unchecked Sendable {
         session.stop()
     }
 
-    /// Returns a channel-scoped handle exposing `post`, `send`, `request`, `openStream`, and `on*`.
+    /// Returns a channel for messages, requests, streams, and subscriptions.
     public func channel(_ name: String) -> ConnektChannel {
         ConnektChannel(name: name) { self }
     }

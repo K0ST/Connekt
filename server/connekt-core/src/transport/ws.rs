@@ -286,8 +286,8 @@ impl FrameReader for WsFrameReader {
         loop {
             match self.stream.next().await {
                 Some(Ok(Message::Binary(data))) => {
-                    return Ok(Some(Frame::decode_with_limit(
-                        data.as_ref(),
+                    return Ok(Some(Frame::decode_bytes_with_limit(
+                        data,
                         self.max_payload_len,
                     )?));
                 }

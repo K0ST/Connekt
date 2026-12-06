@@ -209,12 +209,6 @@ private struct FileDropView: View {
     @State private var showFileImporter = false
     @State private var selectedPhoto: PhotosPickerItem? = nil
 
-    private var effectiveTarget: String {
-        if selectedTarget == Target.pc || selectedTarget == Target.all { return selectedTarget }
-        if store.otherPeers.contains(where: { $0.peerId == selectedTarget }) { return selectedTarget }
-        return Target.pc
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             SceneTopBar(title: "File Drop", badge: "0-RTT STREAM", badgeTone: .accent, onBack: onBack)
@@ -225,17 +219,17 @@ private struct FileDropView: View {
                         Spacer().frame(height: 10)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                Chip(label: "PC Hub", systemImage: "desktopcomputer", selected: effectiveTarget == Target.pc) {
+                                Chip(label: "PC Hub", systemImage: "desktopcomputer", selected: selectedTarget == Target.pc) {
                                     selectedTarget = Target.pc
                                 }
-                                Chip(label: "All *", systemImage: "antenna.radiowaves.left.and.right", selected: effectiveTarget == Target.all) {
+                                Chip(label: "All *", systemImage: "antenna.radiowaves.left.and.right", selected: selectedTarget == Target.all) {
                                     selectedTarget = Target.all
                                 }
                                 ForEach(store.otherPeers, id: \.peerId) { p in
                                     Chip(
                                         label: store.displayName(for: p.peerId, fallback: p.appName),
                                         platformIcon: p.platform,
-                                        selected: effectiveTarget == p.peerId
+                                        selected: selectedTarget == p.peerId
                                     ) {
                                         selectedTarget = p.peerId
                                     }
@@ -267,7 +261,7 @@ private struct FileDropView: View {
                             .buttonStyle(.plain)
 
                             SecondaryButton(title: "Sample PNG", systemImage: "sparkles", enabled: store.fileDropProgress == nil) {
-                                Task { await store.sendSamplePngDrop(target: effectiveTarget) }
+                                Task { await store.sendSamplePngDrop(target: selectedTarget) }
                             }
                         }
 
@@ -337,24 +331,30 @@ private struct FileDropView: View {
         .background(c.bg)
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                    let name = url.lastPathComponent
-                    Task { await store.sendFileDrop(data: data, filename: name, mime: mime, target: effectiveTarget) }
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                Task { [selectedTarget] in
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    await store.sendFileDrop(.file(url), filename: url.lastPathComponent, mime: mime, target: selectedTarget)
                 }
             }
         }
         .onChange(of: selectedPhoto) { newItem in
             guard let newItem else { return }
-            Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    let isVideo = newItem.supportedContentTypes.contains(where: { $0.conforms(to: .movie) })
-                    let ts = Int(Date().timeIntervalSince1970) % 10000
-                    let name = isVideo ? "ios-clip-\(ts).mov" : "ios-photo-\(ts).jpg"
-                    let mime = isVideo ? "video/quicktime" : "image/jpeg"
-                    await store.sendFileDrop(data: data, filename: name, mime: mime, target: effectiveTarget)
+            Task { [selectedTarget] in
+                do {
+                    if newItem.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                        if let movie = try await newItem.loadTransferable(type: PickedVideoMovie.self) {
+                            defer { try? FileManager.default.removeItem(at: movie.url) }
+                            let mime = UTType(filenameExtension: movie.url.pathExtension)?.preferredMIMEType ?? "video/quicktime"
+                            await store.sendFileDrop(.file(movie.url), filename: movie.filename, mime: mime, target: selectedTarget)
+                        }
+                    } else if let data = try await newItem.loadTransferable(type: Data.self) {
+                        let name = "ios-photo-\(Int(Date().timeIntervalSince1970) % 10000).jpg"
+                        await store.sendFileDrop(.data(data), filename: name, mime: "image/jpeg", target: selectedTarget)
+                    }
+                } catch {
+                    store.showToast("Cannot load selection: \(error.localizedDescription)")
                 }
                 selectedPhoto = nil
             }
@@ -611,16 +611,10 @@ private struct VideoStreamView: View {
     @State private var loadingVideo: Bool = false
     @StateObject private var broadcaster = LocalVideoBroadcaster()
 
-    private var effectiveTarget: String {
-        if selectedTarget == Target.pc || selectedTarget == Target.all { return selectedTarget }
-        if store.otherPeers.contains(where: { $0.peerId == selectedTarget }) { return selectedTarget }
-        return Target.pc
-    }
-
     private var targetLabel: String {
-        if effectiveTarget == Target.pc { return "PC" }
-        if effectiveTarget == Target.all { return "All (\(store.otherPeers.count + 1))" }
-        return store.displayName(for: effectiveTarget)
+        if selectedTarget == Target.pc { return "PC" }
+        if selectedTarget == Target.all { return "All (\(store.otherPeers.count + 1))" }
+        return store.displayName(for: selectedTarget)
     }
 
     private var viewportAspect: CGFloat {
@@ -811,19 +805,19 @@ private struct VideoStreamView: View {
                                 .foregroundColor(c.text2)
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    Chip(label: "PC", systemImage: "desktopcomputer", selected: effectiveTarget == Target.pc) {
+                                    Chip(label: "PC", systemImage: "desktopcomputer", selected: selectedTarget == Target.pc) {
                                         selectedTarget = Target.pc
                                     }
                                     ForEach(store.otherPeers, id: \.peerId) { p in
                                         Chip(
                                             label: store.displayName(for: p.peerId, fallback: p.appName),
                                             platformIcon: p.platform,
-                                            selected: effectiveTarget == p.peerId
+                                            selected: selectedTarget == p.peerId
                                         ) {
                                             selectedTarget = p.peerId
                                         }
                                     }
-                                    Chip(label: "All (\(store.otherPeers.count + 1))", systemImage: "antenna.radiowaves.left.and.right", selected: effectiveTarget == Target.all) {
+                                    Chip(label: "All (\(store.otherPeers.count + 1))", systemImage: "antenna.radiowaves.left.and.right", selected: selectedTarget == Target.all) {
                                         selectedTarget = Target.all
                                     }
                                 }
@@ -869,7 +863,7 @@ private struct VideoStreamView: View {
         .onChange(of: pickedPhotoVideo) { item in
             guard let item else { return }
             loadingVideo = true
-            let target = effectiveTarget
+            let target = selectedTarget
             let label = targetLabel
             Task {
                 defer {
@@ -896,7 +890,7 @@ private struct VideoStreamView: View {
                 let dst = dir.appendingPathComponent("\(UUID().uuidString)_\(url.lastPathComponent)")
                 do {
                     try FileManager.default.copyItem(at: url, to: dst)
-                    store.startVideoBroadcast(fileURL: dst, filename: url.lastPathComponent, target: effectiveTarget, targetLabel: targetLabel)
+                    store.startVideoBroadcast(fileURL: dst, filename: url.lastPathComponent, target: selectedTarget, targetLabel: targetLabel)
                 } catch {
                     store.showToast("Cannot open video: \(error.localizedDescription)")
                 }

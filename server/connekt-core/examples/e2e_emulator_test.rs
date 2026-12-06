@@ -1,142 +1,127 @@
-use connekt_core::{AdbConfig, ConnektHub, HubConfig};
-use bytes::Bytes;
+use connekt_core::{AdbConfig, ConnektHub, TransportKind};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-/// Real end-to-end verification against a live Android emulator/device running both
-/// `dev.mobra.connekt.demo.appa` and `dev.mobra.connekt.demo.appb` over the real ADB server (`127.0.0.1:5037`).
+const APP_A: &str = "dev.mobra.connekt.demo.appa";
+const APP_B: &str = "dev.mobra.connekt.demo.appb";
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Run both Android demo apps on one device. Set ANDROID_SERIAL to select it.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("[E2E] Starting Rust ConnektHub with real AdbTransport (127.0.0.1:5037)...");
     let hub = ConnektHub::builder()
-        .with_config(HubConfig::default())
         .with_adb(AdbConfig::default())
         .start()
         .await?;
+    let result = verify(&hub).await;
+    hub.shutdown_and_wait(TIMEOUT).await;
+    result
+}
 
-    let (log_tx, mut log_rx) = mpsc::channel::<String>(16);
-    hub.on_message("log", move |msg| {
-        let text = String::from_utf8_lossy(&msg.payload).to_string();
-        println!("[E2E] PC received DATA on 'log' from {}: {}", msg.src, text);
-        let _ = log_tx.try_send(format!("{}|{}", msg.src, text));
-    })
-    .await;
-
-    // 1. Wait up to 30s for BOTH demo apps (`dev.mobra.connekt.demo.appa` and `dev.mobra.connekt.demo.appb`) to connect.
-    println!("[E2E] Waiting for both dev.mobra.connekt.demo.appa and dev.mobra.connekt.demo.appb to come online...");
+async fn verify(hub: &ConnektHub) -> Result<(), Box<dyn std::error::Error>> {
+    let target = std::env::var("ANDROID_SERIAL")
+        .ok()
+        .filter(|s| !s.is_empty());
+    println!("[E2E] Waiting for both demo apps on the same ADB device...");
     let deadline = Instant::now() + Duration::from_secs(30);
     let (peer_a, peer_b) = loop {
+        // A suspended session can retain both its serial and its last active transport.
         let peers = hub.list_peers().await;
-        let a = peers
-            .iter()
-            .find(|p| p.package_name == "dev.mobra.connekt.demo.appa")
-            .cloned();
-        let b = peers
-            .iter()
-            .find(|p| p.package_name == "dev.mobra.connekt.demo.appb")
-            .cloned();
-        if let (Some(a), Some(b)) = (a, b) {
-            break (a, b);
+        let online = peers.iter().filter(|p| {
+            p.active_transport == TransportKind::Adb
+                && p.transports.contains(&TransportKind::Adb)
+                && p.serial.as_deref().is_some_and(|s| !s.is_empty())
+                && (target.is_none() || p.serial == target)
+        });
+        if let Some(pair) = online
+            .clone()
+            .filter(|a| a.package_name == APP_A)
+            .find_map(|a| {
+                online
+                    .clone()
+                    .find(|b| b.package_name == APP_B && b.serial == a.serial)
+                    .map(|b| (a.clone(), b.clone()))
+            })
+        {
+            break pair;
         }
         if Instant::now() > deadline {
             return Err(format!(
-                "Timed out waiting for both demo apps. Currently online: {:?}",
-                peers
-                    .iter()
-                    .map(|p| (&p.peer_id, &p.package_name, &p.serial))
+                "Timed out waiting for both demo apps on {target:?}. Active ADB apps: {:?}",
+                online
+                    .map(|p| (&p.package_name, &p.serial))
                     .collect::<Vec<_>>()
             )
             .into());
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
-
     println!(
-        "[E2E] PASS 1: Both apps online on SAME device!\n  App A: peer_id={} serial={:?} model={} os={} transport={}\n  App B: peer_id={} serial={:?} model={} os={} transport={}",
-        peer_a.peer_id,
-        peer_a.serial,
-        peer_a.model,
-        peer_a.os_version,
-        peer_a.active_transport.as_str(),
-        peer_b.peer_id,
-        peer_b.serial,
-        peer_b.model,
-        peer_b.os_version,
-        peer_b.active_transport.as_str()
+        "[E2E] PASS 1: serial={:?} App A={} App B={}",
+        peer_a.serial, peer_a.peer_id, peer_b.peer_id
     );
-    assert!(peer_a.serial.is_some(), "App A should have USB serial");
-    assert_eq!(peer_a.serial, peer_b.serial, "Both apps must share same emulator serial");
 
-    // 2. Test PC -> App A request/response (`echo`).
-    let resp_a = hub
-        .request(
-            &peer_a.peer_id,
-            "echo",
-            Bytes::from_static(b"hello-from-rust-pc"),
-            Duration::from_secs(5),
-        )
+    let echo = hub
+        .request_to(&peer_a.peer_id, "echo", "hello-from-rust-pc", TIMEOUT)
         .await?;
-    let resp_a_str = String::from_utf8(resp_a.to_vec())?;
-    assert_eq!(resp_a_str, "appA-echo:hello-from-rust-pc");
-    println!("[E2E] PASS 2: PC -> App A request/response = '{resp_a_str}'");
+    if echo.as_ref() != b"ConnektDemo-echo:hello-from-rust-pc" {
+        return Err(format!("Unexpected App A echo: {echo:?}").into());
+    }
+    println!("[E2E] PASS 2: App A replied to echo");
 
-    // 3. Test PC -> App B request/response (`device_info`).
-    let info_b = hub
-        .request(&peer_b.peer_id, "device_info", Bytes::new(), Duration::from_secs(5))
+    let info = hub
+        .request_to(&peer_b.peer_id, "device_info", "", TIMEOUT)
         .await?;
-    let info_b_str = String::from_utf8(info_b.to_vec())?;
-    let info_json: serde_json::Value = serde_json::from_str(&info_b_str)?;
-    assert_eq!(info_json["package_name"], "dev.mobra.connekt.demo.appb");
-    assert_eq!(info_json["label"], "appB");
-    println!("[E2E] PASS 3: PC -> App B device_info = {info_b_str}");
+    let info: serde_json::Value = serde_json::from_slice(&info)?;
+    if info["package_name"] != APP_B || info["label"] != "appB" {
+        return Err(format!("Unexpected App B device_info: {info}").into());
+    }
+    println!("[E2E] PASS 3: App B device_info = {info}");
 
-    // 4. Test App A -> PC Hub -> App B peer-to-peer request/response!
-    let relay_payload = serde_json::json!({
+    let relay = serde_json::json!({
         "target": peer_b.peer_id,
         "text": "cross-app-hello"
-    })
-    .to_string();
-    let relay_resp = hub
-        .request(
-            &peer_a.peer_id,
-            "relay_test",
-            Bytes::from(relay_payload),
-            Duration::from_secs(5),
-        )
+    });
+    let reply = hub
+        .request_to(&peer_a.peer_id, "relay_test", relay.to_string(), TIMEOUT)
         .await?;
-    let relay_str = String::from_utf8(relay_resp.to_vec())?;
-    assert_eq!(relay_str, "appB-echo:cross-app-hello");
-    println!("[E2E] PASS 4: App A -> PC Hub -> App B peer-to-peer RPC = '{relay_str}'");
+    if reply.as_ref() != b"appB-echo:cross-app-hello" {
+        return Err(format!("Unexpected relay reply: {reply:?}").into());
+    }
+    println!("[E2E] PASS 4: App A -> Hub -> App B request and reply");
 
-    // 5. Test App A -> PC unidirectional DATA push on channel `log`.
-    let trig_resp = hub
-        .request(
+    let source = peer_a.peer_id.clone();
+    let (log_tx, mut log_rx) = mpsc::channel(1);
+    hub.on_message("log", move |msg| {
+        if msg.src == source && msg.payload.as_ref() == b"ConnektDemo:realtime-log-payload" {
+            let _ = log_tx.try_send(());
+        }
+    })
+    .await;
+    let reply = hub
+        .request_to(
             &peer_a.peer_id,
             "trigger_log",
-            Bytes::from_static(b"realtime-log-payload"),
-            Duration::from_secs(5),
+            "realtime-log-payload",
+            TIMEOUT,
         )
         .await?;
-    assert_eq!(trig_resp.as_ref(), b"ok");
-    let got_log = tokio::time::timeout(Duration::from_secs(5), log_rx.recv())
-        .await?
+    if reply.as_ref() != b"ok" {
+        return Err(format!("Unexpected trigger_log reply: {reply:?}").into());
+    }
+    tokio::time::timeout(TIMEOUT, log_rx.recv())
+        .await
+        .map_err(|_| "Timed out waiting for App A's log message")?
         .ok_or("log channel closed")?;
-    assert_eq!(
-        got_log,
-        format!("{}|appA:realtime-log-payload", peer_a.peer_id)
-    );
-    println!("[E2E] PASS 5: App A -> PC unidirectional DATA push verified = '{got_log}'");
+    println!("[E2E] PASS 5: received the expected log from App A");
 
-    // 6. Test PC broadcast DATA to `*`.
-    let delivered = hub
-        .send("*", "notice", Bytes::from_static(b"broadcast-to-all"))
-        .await?;
-    assert_eq!(delivered, 2);
-    println!("[E2E] PASS 6: PC broadcast DATA delivered to {delivered} peers");
-
-    hub.shutdown();
-    // Give shutdown cleanup a brief moment to remove reverse rules cleanly.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The Hub may also have other devices. Exclude sessions waiting for reconnection.
+    let (connected, _) = hub.peer_connection_counts().await;
+    let queued = hub.broadcast("notice", "broadcast-to-all").await?;
+    if queued != connected || queued < 2 {
+        return Err(format!("Broadcast queued for {queued} of {connected} connected apps").into());
+    }
+    println!("[E2E] PASS 6: broadcast queued for all {queued} connected apps");
     println!("[E2E] ALL REAL EMULATOR END-TO-END CHECKS PASSED!");
     Ok(())
 }

@@ -506,7 +506,7 @@ async fn concurrent_multiplexed_streams_and_rpc_have_zero_collision_and_corrupti
             let msg = format!("rpc-{i}");
             let reply = hub_r
                 .channel("echo")
-                .request("dev1/appA", msg.clone(), Duration::from_secs(3))
+                .request_to("dev1/appA", msg.clone(), Duration::from_secs(3))
                 .await
                 .expect("concurrent rpc ok");
             assert_eq!(reply.as_ref(), msg.as_bytes());
@@ -1458,7 +1458,7 @@ async fn full_queue_stream_close_and_abort_preserve_order_and_terminate_receiver
     let end_hdr: RouteHeader = end.parse_header().unwrap();
     assert_eq!(end_hdr.err_code, Some(ErrorCode::Timeout));
 
-    hub.send("p", "probe", "alive").await.unwrap();
+    hub.send_to("p", "probe", "alive").await.unwrap();
     let check = next_business(&mut resumed).await.unwrap();
     assert_eq!(check.payload, Bytes::from_static(b"alive"));
     wait_active_streams_zero(&hub).await;
@@ -1627,7 +1627,7 @@ async fn dropped_stream_open_cleans_up_route_and_aborts_partially_opened_multica
     usb.disconnect.cancel();
     wait_suspended(&hub, "p").await;
 
-    hub.send("p", "large", Bytes::from(vec![1u8; 20_000]))
+    hub.send_to("p", "large", Bytes::from(vec![1u8; 20_000]))
         .await
         .unwrap();
     for _ in 0..3 {
@@ -1660,13 +1660,13 @@ async fn dropped_stream_open_cleans_up_route_and_aborts_partially_opened_multica
     .await;
     slow.disconnect.cancel();
     wait_suspended(&hub, "mc-slow").await;
-    hub.send("mc-slow", "fill", Bytes::from(vec![2u8; 20_000]))
+    hub.send_to("mc-slow", "fill", Bytes::from(vec![2u8; 20_000]))
         .await
         .unwrap();
 
     let open_res = tokio::time::timeout(
         Duration::from_millis(20),
-        hub.open_stream(["mc-fast", "mc-slow"], "mc_drop", StreamMeta::new()),
+        hub.open_stream(["mc-slow", "mc-fast"], "mc_drop", StreamMeta::new()),
     )
     .await;
     assert!(open_res.is_err(), "multicast open must stall on slow peer");
@@ -1826,6 +1826,83 @@ async fn reliable_sessions_never_accept_legacy_even_ids() {
         reply.parse_header::<RouteHeader>().unwrap().err_code,
         Some(ErrorCode::InvalidRequest)
     );
+    assert_eq!(hub.active_stream_count().await, 0);
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn concurrent_writes_keep_each_multichunk_payload_contiguous() {
+    use common::{connect_pipe, next_business, ConnectOpts};
+
+    let hub = ConnektHub::builder()
+        .with_config(HubConfig {
+            bulk_queue_capacity: 1,
+            stream_chunk_size: 1024,
+            ..HubConfig::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let mut peer = connect_pipe(&hub, ConnectOpts::legacy("p", TransportKind::Lan)).await;
+    let stream = hub
+        .open_stream("p", "file", StreamMeta::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        next_business(&mut peer).await.unwrap().frame_type,
+        FrameType::StreamOpen
+    );
+    let (a, b) = tokio::join!(stream.write(vec![1; 8192]), stream.write(vec![2; 8192]),);
+    a.unwrap();
+    b.unwrap();
+    stream.close().await.unwrap();
+
+    let mut chunks = Vec::new();
+    for _ in 0..16 {
+        let frame = next_business(&mut peer).await.unwrap();
+        assert_eq!(frame.frame_type, FrameType::StreamChunk);
+        chunks.push(frame.payload[0]);
+    }
+    assert_eq!(chunks.iter().filter(|&&n| n == 1).count(), 8);
+    chunks.dedup();
+    assert_eq!(chunks.len(), 2, "writes interleaved: {chunks:?}");
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn multicast_open_terminates_when_one_peer_rejects_and_the_other_times_out() {
+    use common::{connect_pipe, next_business, wait_suspended, ConnectOpts};
+
+    let hub = ConnektHub::builder()
+        .with_config(HubConfig {
+            bulk_queue_capacity: 1,
+            slow_consumer_timeout: Duration::from_millis(120),
+            ..HubConfig::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let mut fast = connect_pipe(&hub, ConnectOpts::legacy("fast", TransportKind::Lan)).await;
+    let slow = connect_pipe(&hub, ConnectOpts::reliable("slow", "s", TransportKind::Adb)).await;
+    slow.disconnect.cancel();
+    wait_suspended(&hub, "slow").await;
+    hub.send_to("slow", "fill", vec![0; 20_000]).await.unwrap();
+
+    let (result, ()) = tokio::join!(
+        hub.open_stream(["fast", "slow"], "file", StreamMeta::new()),
+        async {
+            let open = next_business(&mut fast).await.unwrap();
+            let reject = Frame::new(FrameType::StreamClose)
+                .with_flags(connekt_core::protocol::FLAG_IS_ERROR)
+                .with_stream_id(open.stream_id);
+            write_frame(&mut fast.stream, &reject).await.unwrap();
+        },
+    );
+    let stream = result.unwrap();
+    let closed = tokio::time::timeout(Duration::from_millis(300), stream.watch_closed())
+        .await
+        .expect("last unavailable target must release the sender");
+    assert!(closed.is_some());
     assert_eq!(hub.active_stream_count().await, 0);
     hub.shutdown();
 }

@@ -1,8 +1,9 @@
-.PHONY: help check release-local server server-headless demo-android demo-ios ios-sim docs docs-build build-js brand e2e
+.PHONY: help check check-release release-local server server-headless demo-android demo-ios ios-sim docs docs-build build-js brand e2e e2e-matrix
 
 help:
 	@echo "Connekt Developer Shortcuts:"
 	@echo "  make check            Run full cross-platform build & test suite (tools/check/check-all.sh)"
+	@echo "  make check-release    Run tests, package checks, Chrome and three phones on macOS"
 	@echo "  make release-local    Build, package, publish locally & verify all SDKs (tools/release/release-local.sh)"
 	@echo "  make server           Build and run PC Hub Server with Web UI (http://127.0.0.1:9527)"
 	@echo "  make server-headless  Build and run pure headless PC Hub Server (no Web Demo UI)"
@@ -14,9 +15,26 @@ help:
 	@echo "  make build-js         Compile @connekt/client dist/ and embedded browser bundle"
 	@echo "  make brand            Regenerate brand SVG/PNG/Android/Web icons"
 	@echo "  make e2e              Run live Android device E2E regression (tools/check/e2e-device.py)"
+	@echo "  make e2e-matrix       Test two Android phones and an iPhone (INSTALL=1 to update Android demos)"
 
 check:
 	./tools/check/check-all.sh
+
+DEVICE_FLAGS = $(if $(filter 1,$(INSTALL)),--install) $(if $(filter 1,$(UNPLUG)),--unplug)
+
+# Run in order, even under make -j. The matrix must exercise the full release Hub.
+check-release:
+	@test "$$(uname -s)" = Darwin && command -v swift >/dev/null || { echo "Release checks need macOS and Xcode. Use make check for the hardware-free suite."; exit 1; }
+	$(MAKE) check
+	$(MAKE) ios-sim
+	./tools/release/release-local.sh --verify-only
+	node tools/check/e2e-browser.mjs
+	node tools/check/device-matrix.mjs --release $(DEVICE_FLAGS)
+	@echo "Release checks passed. Nothing was published."
+
+e2e-matrix: build-js
+	cargo build --manifest-path server/Cargo.toml -p connekt-hub
+	node tools/check/device-matrix.mjs $(DEVICE_FLAGS)
 
 release-local:
 	./tools/release/release-local.sh

@@ -14,7 +14,7 @@ use connekt_core::{ConnektHub, HubConfig};
 use std::time::{Duration, Instant};
 
 /// Bug 06: Oversized payloads (`DEFAULT_MAX_PAYLOAD_LEN + 1`) MUST be rejected synchronously with
-/// `ConnektError::InvalidArgument` across `send` (unicast, multicast, broadcast), `request`,
+/// `ConnektError::InvalidArgument` across `send_to`, `broadcast`, `request_to`,
 /// `reply_to_request`, and `on_request` handlers BEFORE entering the outbound queue or replay
 /// buffer. Exact max (`DEFAULT_MAX_PAYLOAD_LEN`) MUST succeed, and after a rejection the peer
 /// connection MUST remain healthy and deliver subsequent normal messages.
@@ -36,19 +36,19 @@ async fn oversized_payload_rejected_before_replay_buffer_across_all_entry_points
 
     // 1. All public outbound APIs must reject `max + 1` immediately with `InvalidArgument`.
     assert!(matches!(
-        hub.send("p", "sample", too_big.clone()).await,
+        hub.send_to("p", "sample", too_big.clone()).await,
         Err(ConnektError::InvalidArgument(_))
     ));
     assert!(matches!(
-        hub.send(PEER_BROADCAST, "sample", too_big.clone()).await,
+        hub.send_to(PEER_BROADCAST, "sample", too_big.clone()).await,
         Err(ConnektError::InvalidArgument(_))
     ));
     assert!(matches!(
-        hub.send(["p", "p2"], "sample", too_big.clone()).await,
+        hub.send_to(["p", "p2"], "sample", too_big.clone()).await,
         Err(ConnektError::InvalidArgument(_))
     ));
     assert!(matches!(
-        hub.request("p", "sample", too_big.clone(), Duration::from_secs(1))
+        hub.request_to("p", "sample", too_big.clone(), Duration::from_secs(1))
             .await,
         Err(ConnektError::InvalidArgument(_))
     ));
@@ -88,7 +88,7 @@ async fn oversized_payload_rejected_before_replay_buffer_across_all_entry_points
 
     // 3. Peer link is still completely healthy after all rejections; normal send succeeds.
     assert_eq!(hub.list_peers().await[0].transports, vec![TransportKind::Adb]);
-    hub.send("p", "sample", "still-healthy").await.unwrap();
+    hub.send_to("p", "sample", "still-healthy").await.unwrap();
     let healthy = next_business(&mut peer)
         .await
         .expect("normal message after rejections");
@@ -99,7 +99,7 @@ async fn oversized_payload_rejected_before_replay_buffer_across_all_entry_points
 
     // 4. Exact maximum (`DEFAULT_MAX_PAYLOAD_LEN`) MUST be accepted and delivered intact.
     let exact_max = Bytes::from(vec![0x42u8; DEFAULT_MAX_PAYLOAD_LEN]);
-    assert_eq!(hub.send("p", "max_ok", exact_max).await.unwrap(), 1);
+    assert_eq!(hub.send_to("p", "max_ok", exact_max).await.unwrap(), 1);
     let max_frame = next_business_timeout(&mut peer, Duration::from_secs(5))
         .await
         .expect("exact 16 MiB frame delivered");
@@ -271,10 +271,10 @@ async fn reliable_replay_budget_respects_next_frame_size_and_allows_single_overs
     let mut peer = connect_pipe(&hub, opts).await;
 
     // 1. Send two 180 KiB frames: 180 KiB fits, 180 + 180 = 360 KiB > 256 KiB MUST wait for ACK!
-    hub.send("p", "bulk", Bytes::from(vec![1u8; 180 * 1024]))
+    hub.send_to("p", "bulk", Bytes::from(vec![1u8; 180 * 1024]))
         .await
         .unwrap();
-    hub.send("p", "bulk", Bytes::from(vec![2u8; 180 * 1024]))
+    hub.send_to("p", "bulk", Bytes::from(vec![2u8; 180 * 1024]))
         .await
         .unwrap();
 
@@ -290,7 +290,7 @@ async fn reliable_replay_budget_respects_next_frame_size_and_allows_single_overs
     );
 
     // Small high-priority message MUST still cut through using high-priority headroom!
-    hub.send("p", "urgent", "tiny").await.unwrap();
+    hub.send_to("p", "urgent", "tiny").await.unwrap();
     let tiny = next_business(&mut peer)
         .await
         .expect("high-priority frame bypasses bulk budget wait");
@@ -311,7 +311,7 @@ async fn reliable_replay_budget_respects_next_frame_size_and_allows_single_overs
     tokio::time::sleep(Duration::from_millis(30)).await;
 
     // 2. When replay buffer is empty, a single 320 KiB frame (> 256 KiB budget) MUST still send.
-    hub.send("p", "bulk", Bytes::from(vec![3u8; 320 * 1024]))
+    hub.send_to("p", "bulk", Bytes::from(vec![3u8; 320 * 1024]))
         .await
         .unwrap();
     let f3 = next_business(&mut peer)
@@ -375,7 +375,7 @@ async fn heartbeat_ping_flood_and_oversized_ping_payload_are_capped_and_never_st
             .unwrap();
     }
     for i in 0..5 {
-        hub.send("p", "biz", format!("msg-{i}")).await.unwrap();
+        hub.send_to("p", "biz", format!("msg-{i}")).await.unwrap();
     }
     let mut biz_received = Vec::new();
     for _ in 0..5 {
@@ -444,7 +444,7 @@ async fn sustained_dual_pipe_ping_flood_never_starves_business_traffic_or_siblin
     // Queue 20 business messages while both pipes are continuously flooding PINGs.
     let expected_count = 20usize;
     for i in 0..expected_count {
-        hub.send("p-flood", "biz", format!("flood-biz-{i}"))
+        hub.send_to("p-flood", "biz", format!("flood-biz-{i}"))
             .await
             .unwrap();
     }
@@ -661,5 +661,153 @@ async fn multicast_and_broadcast_only_report_targets_that_accepted_the_frame() {
             assert!(!event.dsts.iter().any(|s| s == "slow"));
         }
     }
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn pc_unicast_bounds_queue_wait_without_delivering_timed_out_messages() {
+    let (hub, payload) = full_suspended_queue().await;
+    let result = tokio::time::timeout(Duration::from_secs(1), hub.send_to("p", "late", payload))
+        .await
+        .expect("single-target send exceeded its queue timeout");
+    assert!(matches!(result, Err(ConnektError::Timeout(_))));
+    let mut peer = connect_pipe(&hub, ConnectOpts::reliable("p", "s", TransportKind::Lan)).await;
+    assert_eq!(next_business(&mut peer).await.unwrap().payload[0], 7);
+    hub.send_to("p", "next", vec![8; 20_000]).await.unwrap();
+    assert_eq!(next_business(&mut peer).await.unwrap().payload[0], 8);
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn pc_stream_open_reports_queue_timeout_and_releases_its_route() {
+    let (hub, _) = full_suspended_queue().await;
+    let result = hub.open_stream("p", "file", Default::default()).await;
+    assert_eq!(hub.active_stream_count().await, 0);
+    assert!(matches!(result, Err(ConnektError::Timeout(_))));
+    hub.shutdown();
+}
+
+async fn full_suspended_queue() -> (ConnektHub, Bytes) {
+    let hub = ConnektHub::builder()
+        .with_config(HubConfig {
+            bulk_queue_capacity: 1,
+            slow_consumer_timeout: Duration::from_millis(50),
+            ..HubConfig::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let peer = connect_pipe(&hub, ConnectOpts::reliable("p", "s", TransportKind::Adb)).await;
+    peer.disconnect.cancel();
+    common::wait_suspended(&hub, "p").await;
+    hub.send_to("p", "first", vec![7; 20_000]).await.unwrap();
+    (hub, Bytes::from(vec![9; 20_000]))
+}
+
+#[tokio::test]
+async fn pc_fanout_skips_stalled_queues_and_counts_only_accepted_messages() {
+    let hub = ConnektHub::builder()
+        .with_config(HubConfig {
+            bulk_queue_capacity: 1,
+            slow_consumer_timeout: Duration::from_millis(150),
+            ..HubConfig::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let mut fast = connect_pipe(&hub, ConnectOpts::legacy("fast", TransportKind::Lan)).await;
+    let slow = connect_pipe(&hub, ConnectOpts::reliable("slow", "s", TransportKind::Adb)).await;
+    slow.disconnect.cancel();
+    common::wait_suspended(&hub, "slow").await;
+    let payload = Bytes::from(vec![7; 20_000]);
+    hub.send_to("slow", "fill", payload.clone()).await.unwrap();
+
+    for targets in [vec!["slow", "fast"], vec![PEER_BROADCAST]] {
+        let send = hub.send_to(targets.as_slice(), "fan", payload.clone());
+        tokio::pin!(send);
+        tokio::select! {
+            result = &mut send => panic!("send finished before slow queue timed out: {result:?}"),
+            received = next_business_timeout(&mut fast, Duration::from_millis(100)) => {
+                assert_eq!(received.expect("ready peer must not wait for slow peer").payload, payload);
+            }
+        }
+        let count = tokio::time::timeout(Duration::from_secs(1), send)
+            .await
+            .expect("full queue must time out")
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn stalled_stream_cancellation_follows_its_queued_open_on_resume() {
+    let hub = ConnektHub::builder()
+        .with_config(HubConfig {
+            bulk_queue_capacity: 1,
+            slow_consumer_timeout: Duration::from_millis(30),
+            ..HubConfig::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let peer = connect_pipe(&hub, ConnectOpts::reliable("p", "s", TransportKind::Adb)).await;
+    peer.disconnect.cancel();
+    common::wait_suspended(&hub, "p").await;
+
+    // OPEN fills the only bulk slot while offline. No chunk can be queued.
+    let stream = hub
+        .open_stream("p", "file", Default::default())
+        .await
+        .unwrap();
+    assert!(stream.write("blocked").await.is_err());
+    assert_eq!(hub.active_stream_count().await, 0);
+    let mut peer = connect_pipe(&hub, ConnectOpts::reliable("p", "s", TransportKind::Lan)).await;
+    let open = next_business(&mut peer).await.unwrap();
+    assert_eq!(open.frame_type, FrameType::StreamOpen);
+    let close = next_business(&mut peer).await.unwrap();
+    assert_eq!(close.frame_type, FrameType::StreamClose);
+    assert!(close.is_error());
+    assert_eq!(close.stream_id, open.stream_id);
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn upstream_rejection_does_not_replace_deferred_bulk_data() {
+    let hub = ConnektHub::builder()
+        .with_config(HubConfig {
+            replay_max_bytes: 64 * 1024,
+            priority_payload_threshold: 1024,
+            ..HubConfig::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let mut peer = connect_pipe(&hub, ConnectOpts::reliable("p", "s", TransportKind::Adb)).await;
+    hub.send_to("p", "fill", vec![1u8; 63_000]).await.unwrap();
+    let first = next_business(&mut peer).await.unwrap();
+    let pending = Bytes::from(vec![2; 4096]);
+    hub.send_to("p", "file", pending.clone()).await.unwrap();
+    assert!(next_business_timeout(&mut peer, Duration::from_millis(20))
+        .await
+        .is_none());
+
+    // Rejections use the high lane, independent of the full bulk replay window.
+    let open = Frame::with_json_header(
+        FrameType::StreamOpen,
+        &route_header("p", PEER_PC, &"x".repeat(3000)),
+        Bytes::new(),
+    )
+    .unwrap()
+    .with_stream_id(1)
+    .with_seq(1);
+    write_frame(&mut peer.stream, &open).await.unwrap();
+    let reject = next_business(&mut peer).await.expect("prompt rejection");
+    assert_eq!(reject.frame_type, FrameType::StreamClose);
+    assert!(reject.is_error());
+    write_frame(&mut peer.stream, &Frame::ack(first.seq))
+        .await
+        .unwrap();
+    assert_eq!(next_business(&mut peer).await.unwrap().payload, pending);
     hub.shutdown();
 }

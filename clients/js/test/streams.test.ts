@@ -193,7 +193,7 @@ test("M2-JS Control: InboundStream enforces byte and chunk limits, aborts upstre
 
 test("M2-JS Control: real 16 MiB default cap triggers over Control WS while active >16 MiB transfer succeeds", async () => {
   const clientMessages: Array<Record<string, unknown>> = [];
-  let activeConn: { sendText(t: string): void; sendBin(b: Buffer): void } | null = null;
+  const control: { connection?: { sendText(t: string): void; sendBin(b: Buffer): void } } = {};
   const sockets = new Set<net.Socket>();
   const server = http.createServer((_req, res) => {
     res.writeHead(404);
@@ -208,7 +208,7 @@ test("M2-JS Control: real 16 MiB default cap triggers over Control WS while acti
       "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
         `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
-    let rxBuf = Buffer.alloc(0);
+    let rxBuf: Buffer = Buffer.alloc(0);
     socket.on("data", (chunk: Buffer) => {
       rxBuf = Buffer.concat([rxBuf, chunk]);
       const parsed = parseClientWsFrames(rxBuf);
@@ -219,32 +219,27 @@ test("M2-JS Control: real 16 MiB default cap triggers over Control WS while acti
         }
       }
     });
-    activeConn = {
+    control.connection = {
       sendText: (t) => socket.write(buildWsFrame(0x1, Buffer.from(t, "utf8"))),
       sendBin: (b) => socket.write(buildWsFrame(0x2, b)),
     };
-    activeConn.sendText(JSON.stringify({ event: "peer_list", peers: [] }));
+    control.connection.sendText(JSON.stringify({ event: "peer_list", peers: [] }));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const addr = server.address();
   assert.ok(addr && typeof addr !== "string");
 
   const client = new ConnektClient({ baseUrl: `http://127.0.0.1:${addr.port}` });
-  let releaseStalled: (() => void) | null = null;
+  const stalledGate = Promise.withResolvers<void>();
   let stalledError: unknown = null;
   let stalledDone: Promise<void> | null = null;
   let fastTotalBytes = 0;
   let fastChecksum = 0;
-  let resolveFastDone: (() => void) | null = null;
-  const fastDone = new Promise<void>((r) => {
-    resolveFastDone = r;
-  });
+  const fastDone = Promise.withResolvers<void>();
 
   client.channel("stalled").onStream((stream) => {
     stalledDone = (async () => {
-      await new Promise<void>((r) => {
-        releaseStalled = r;
-      });
+      await stalledGate.promise;
       try {
         for await (const _c of stream) {
           // Consume only after release
@@ -261,11 +256,12 @@ test("M2-JS Control: real 16 MiB default cap triggers over Control WS while acti
       fastTotalBytes += c.bytes.byteLength;
       fastChecksum = (fastChecksum + c.bytes[0]) & 0xffffffff;
     }
-    resolveFastDone?.();
+    fastDone.resolve();
   });
 
   try {
     await client.connect();
+    const activeConn = control.connection;
     assert.ok(activeConn);
 
     // 1. Stalled stream exceeds 16 MiB default cap (257 x 64 KiB)
@@ -291,7 +287,7 @@ test("M2-JS Control: real 16 MiB default cap triggers over Control WS while acti
     assert.equal(cancelMsg.ok, false);
     assert.equal(cancelMsg.err_code, "STREAM_CANCELLED");
 
-    releaseStalled?.();
+    stalledGate.resolve();
     await stalledDone;
     assert.ok(stalledError instanceof ConnektError);
     assert.equal(stalledError.code, "STREAM_CANCELLED");
@@ -313,7 +309,7 @@ test("M2-JS Control: real 16 MiB default cap triggers over Control WS while acti
       }
     }
     activeConn.sendText(JSON.stringify({ event: "stream_close", stream_id: 22, ok: true }));
-    await fastDone;
+    await fastDone.promise;
     assert.equal(fastTotalBytes, totalChunks * 64 * 1024);
     assert.equal(fastChecksum, expectedChecksum);
   } finally {
@@ -326,26 +322,21 @@ test("M2-JS Control: real 16 MiB default cap triggers over Control WS while acti
 test("M2-JS Peer: PeerInboundStream enforces 16 MiB and 4096-chunk caps, aborts upstream, and streams >16 MiB when active", async () => {
   const { peer, adapter } = await connectMockPeer();
 
-  let releaseStalled: (() => void) | null = null;
+  const stalledGate = Promise.withResolvers<void>();
   let stalledErr: unknown = null;
   let stalledTask: Promise<void> | null = null;
 
-  let tinyStream: PeerInboundStreamHandle | null = null;
-  let releaseTiny: (() => void) | null = null;
+  const tiny: { stream?: PeerInboundStreamHandle } = {};
+  const tinyGate = Promise.withResolvers<void>();
   let tinyErr: unknown = null;
   let tinyTask: Promise<void> | null = null;
 
   let fastBytes = 0;
-  let resolveFast: (() => void) | null = null;
-  const fastDone = new Promise<void>((r) => {
-    resolveFast = r;
-  });
+  const fastDone = Promise.withResolvers<void>();
 
   peer.channel("stalled_bytes").onStream((stream) => {
     stalledTask = (async () => {
-      await new Promise<void>((r) => {
-        releaseStalled = r;
-      });
+      await stalledGate.promise;
       try {
         for await (const _c of stream) {
           // Consumed after overflow
@@ -358,11 +349,9 @@ test("M2-JS Peer: PeerInboundStream enforces 16 MiB and 4096-chunk caps, aborts 
   });
 
   peer.channel("stalled_chunks").onStream((stream) => {
-    tinyStream = stream;
+    tiny.stream = stream;
     tinyTask = (async () => {
-      await new Promise<void>((r) => {
-        releaseTiny = r;
-      });
+      await tinyGate.promise;
       try {
         for await (const _c of stream) {
           // Consumed after overflow
@@ -378,7 +367,7 @@ test("M2-JS Peer: PeerInboundStream enforces 16 MiB and 4096-chunk caps, aborts 
     for await (const c of stream) {
       fastBytes += c.bytes.byteLength;
     }
-    resolveFast?.();
+    fastDone.resolve();
   });
 
   try {
@@ -407,7 +396,7 @@ test("M2-JS Peer: PeerInboundStream enforces 16 MiB and 4096-chunk caps, aborts 
     assert.equal(isFrameError(closeFrame100), true);
     assert.equal(parseFrameHeader<RouteHeader>(closeFrame100).err_code, "STREAM_CANCELLED");
 
-    releaseStalled?.();
+    stalledGate.resolve();
     await stalledTask;
     assert.ok(stalledErr instanceof ConnektError && stalledErr.code === "STREAM_CANCELLED");
 
@@ -427,14 +416,14 @@ test("M2-JS Peer: PeerInboundStream enforces 16 MiB and 4096-chunk caps, aborts 
     for (let i = 0; i < 4097; i++) {
       adapter.inject(tinyChunkFrame);
     }
-    assert.equal(tinyStream?.isFinished, true);
+    assert.equal(tiny.stream?.isFinished, true);
     const closeFrame102 = adapter.sent
       .map((b) => decodeFrame(b))
       .find((f) => f.frameType === FrameType.STREAM_CLOSE && f.streamId === 102);
     assert.ok(closeFrame102, "chunk-count overflow must send STREAM_CLOSE upstream");
     assert.equal(parseFrameHeader<RouteHeader>(closeFrame102).err_code, "STREAM_CANCELLED");
 
-    releaseTiny?.();
+    tinyGate.resolve();
     await tinyTask;
     assert.ok(tinyErr instanceof ConnektError && tinyErr.code === "STREAM_CANCELLED");
 
@@ -458,7 +447,7 @@ test("M2-JS Peer: PeerInboundStream enforces 16 MiB and 4096-chunk caps, aborts 
       }
     }
     adapter.inject(encodeFrame(makeFrame({ frameType: FrameType.STREAM_CLOSE, streamId: 104 })));
-    await fastDone;
+    await fastDone.promise;
     assert.equal(fastBytes, 288 * 64 * 1024);
   } finally {
     peer.disconnect();
@@ -528,14 +517,8 @@ test("B5-JS: PeerOutboundStream.tryWrite is atomic (0 chunks sent on false) for 
 
   // 2. Real BrowserWsAdapter byte-budget enforcement with controlled WebSocket.bufferedAmount
   const origWebSocket = globalThis.WebSocket;
-  let mockWs: {
-    readyState: number;
-    bufferedAmount: number;
-    sent: Uint8Array[];
-    events: Record<string, Array<(evt: unknown) => void>>;
-    emit(kind: string, evt: unknown): void;
-  } | null = null;
   class ControlledMockWebSocket {
+    static instance?: ControlledMockWebSocket;
     static CONNECTING = 0;
     static OPEN = 1;
     static CLOSING = 2;
@@ -546,7 +529,7 @@ test("B5-JS: PeerOutboundStream.tryWrite is atomic (0 chunks sent on false) for 
     sent: Uint8Array[] = [];
     events: Record<string, Array<(evt: unknown) => void>> = {};
     constructor(_url: string) {
-      mockWs = this;
+      ControlledMockWebSocket.instance = this;
       queueMicrotask(() => this.emit("open", {}));
     }
     addEventListener(kind: string, fn: (evt: unknown) => void) {
@@ -572,6 +555,7 @@ test("B5-JS: PeerOutboundStream.tryWrite is atomic (0 chunks sent on false) for 
     });
     const wp = wsPeer.connect();
     await new Promise((r) => setTimeout(r, 10));
+    const mockWs = ControlledMockWebSocket.instance;
     assert.ok(mockWs);
     const ackBytes = encodeFrame(
       makeFrame({
@@ -622,14 +606,8 @@ test("B5-JS: PeerOutboundStream.tryWrite is atomic (0 chunks sent on false) for 
 
 test("B5-JS Control: OutboundStream.tryWrite enforces full-batch byte budget with 0 partial frames on false", async () => {
   const origWebSocket = globalThis.WebSocket;
-  let mockWs: {
-    readyState: number;
-    bufferedAmount: number;
-    binaryFrames: Uint8Array[];
-    events: Record<string, Array<(evt: unknown) => void>>;
-    emit(kind: string, evt: unknown): void;
-  } | null = null;
   class ControlMockWebSocket {
+    static instance?: ControlMockWebSocket;
     static CONNECTING = 0;
     static OPEN = 1;
     static CLOSING = 2;
@@ -640,7 +618,7 @@ test("B5-JS Control: OutboundStream.tryWrite enforces full-batch byte budget wit
     binaryFrames: Uint8Array[] = [];
     events: Record<string, Array<(evt: unknown) => void>> = {};
     constructor(_url: string) {
-      mockWs = this;
+      ControlMockWebSocket.instance = this;
       queueMicrotask(() => {
         this.emit("open", {});
         this.emit("message", { data: JSON.stringify({ event: "peer_list", peers: [] }) });
@@ -666,6 +644,7 @@ test("B5-JS Control: OutboundStream.tryWrite enforces full-batch byte budget wit
   try {
     const client = new ConnektClient({ baseUrl: "http://127.0.0.1:9527" });
     await client.connect(500);
+    const mockWs = ControlMockWebSocket.instance;
     assert.ok(mockWs);
 
     const out = client.channel("files").openStream("dev/1");
@@ -690,8 +669,7 @@ test("B5-JS Control: OutboundStream.tryWrite enforces full-batch byte budget wit
     assert.equal(mockWs.binaryFrames.length, 0);
 
     const sent: Array<string | Uint8Array> = [];
-    const ws = mockWs as unknown as ControlMockWebSocket;
-    ws.send = (data) => {
+    mockWs.send = (data) => {
       if (data instanceof Uint8Array && sent.length === 1) throw new Error("second send failed");
       sent.push(data);
     };
@@ -729,6 +707,62 @@ class AutoAckPeerAdapter extends MockPeerAdapter {
     })));
   }
 }
+
+test("Concurrent peer sends share one writable slot and never cross a reconnect", { timeout: 2000 }, async () => {
+  const adapter = new AutoAckPeerAdapter();
+  const peer = new ConnektPeer({ transportAdapter: adapter, persistIdentity: false });
+  const channel = peer.channel("demo");
+  let writable = true;
+  const delivered: string[] = [];
+  const send = adapter.sendFrame.bind(adapter);
+  adapter.canSend = () => writable;
+  adapter.sendFrame = (bytes) => {
+    const frame = decodeFrame(bytes);
+    if (frame.frameType === FrameType.DATA) {
+      assert.ok(writable, "another send took the last slot");
+      writable = false;
+      delivered.push(new TextDecoder().decode(frame.payload));
+      setImmediate(() => { writable = true; });
+    }
+    send(bytes);
+  };
+  try {
+    await peer.connect("ws://a/ws");
+    await Promise.all(["a", "b", "c", "d"].map((value) => channel.send(value)));
+    assert.deepEqual(delivered, ["a", "b", "c", "d"]);
+    const old = ["old1", "old2"].map((value) => assert.rejects(channel.send(value), { code: "PEER_OFFLINE" }));
+    await peer.connect("ws://b/ws");
+    await Promise.all(old);
+    await channel.send("new");
+    assert.deepEqual(delivered, ["a", "b", "c", "d", "new"]);
+  } finally {
+    peer.disconnect();
+  }
+});
+
+test("A state listener switching Hub supersedes the old automatic retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const adapter = new AutoAckPeerAdapter();
+  const peer = new ConnektPeer({ transportAdapter: adapter, persistIdentity: false });
+  try {
+    await peer.connect("ws://a/ws");
+    const switched = Promise.withResolvers<void>();
+    const sub = peer.onStateChanged((state) => {
+      if (state.status !== "connecting") return;
+      sub.cancel();
+      switched.resolve(peer.connect("ws://b/ws"));
+    });
+    adapter.callbacks!.onClose();
+    await switched.promise;
+    t.mock.timers.tick(500);
+    await Promise.resolve();
+    assert.equal(adapter.hellos.length, 2);
+    assert.equal(peer.isConnected, true);
+  } finally {
+    peer.disconnect();
+    t.mock.timers.reset();
+  }
+});
 
 test("Browser peers share device identity but use distinct routes, and the singleton honors opt-out", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -873,13 +907,37 @@ test("Peer detects a silent transport, resets the idle deadline on traffic, and 
   }
 });
 
+test("Old destination-last browser calls fail before sending anything to the PC", async () => {
+  const control = new ConnektClient().channel("example");
+  for (const name of ["send", "post", "request", "postTo"]) assert.equal(name in control, false);
+  const { peer, adapter } = await connectMockPeer();
+  try {
+    const api = peer.channel("example");
+    const before = adapter.sent.length;
+    // Reflect.apply simulates plain JavaScript callers without weakening the TypeScript signatures.
+    const legacy = (name: "send" | "post" | "request", ...args: unknown[]): unknown =>
+      Reflect.apply(api[name], api, args);
+    for (const to of ["phone", ["a", "b"], "*"]) {
+      await assert.rejects(async () => legacy("send", "hello", to), { code: "INVALID_REQUEST", message: /sendTo/ });
+      assert.throws(() => legacy("post", "hello", to), { code: "INVALID_REQUEST", message: /postTo/ });
+      await assert.rejects(async () => legacy("request", "hello", to), { code: "INVALID_REQUEST", message: /requestTo/ });
+    }
+    await assert.rejects(async () => legacy("request", "hello", "phone", 500), { code: "INVALID_REQUEST" });
+    await assert.rejects(async () => legacy("request", "hello", undefined, 500), { code: "INVALID_REQUEST" });
+    assert.equal(adapter.sent.length, before);
+  } finally {
+    peer.disconnect();
+  }
+});
+
 test("Missing and broadcast request targets fail locally without opening a stream or request", async () => {
   const ctl = new ConnektClient();
   const ch = ctl.channel("echo");
   const missing = [][0] as unknown as string;
-  await assert.rejects(ch.request(missing, "ping"), { code: "INVALID_REQUEST" });
-  await assert.rejects(ch.request("*", "ping"), { code: "INVALID_REQUEST" });
-  await assert.rejects(ch.send(["ok", " "], "hi"), { code: "INVALID_REQUEST" });
+  await assert.rejects(ch.requestTo(missing, "ping"), { code: "INVALID_REQUEST" });
+  await assert.rejects(ch.requestTo("*", "ping"), { code: "INVALID_REQUEST" });
+  await assert.rejects(async () => Reflect.apply(ch.requestTo, ch, [["a", "b"], "ping"]), { code: "INVALID_REQUEST" });
+  await assert.rejects(ch.sendTo(["ok", " "], "hi"), { code: "INVALID_REQUEST" });
   assert.throws(() => ch.openStream([]), { code: "INVALID_REQUEST" });
   const adapter = new AutoAckPeerAdapter();
   const peer = new ConnektPeer({ url: "ws://mock/ws", persistIdentity: false, transportAdapter: adapter });
@@ -887,11 +945,143 @@ test("Missing and broadcast request targets fail locally without opening a strea
     await peer.connect();
     const api = peer.channel("echo");
     const n = adapter.sent.length;
-    await assert.rejects(api.request("ping", "*"), { code: "INVALID_REQUEST" });
-    await assert.rejects(api.send("hi", []), { code: "INVALID_REQUEST" });
-    assert.equal(api.post("hi", []), false);
+    await assert.rejects(api.requestTo("*", "ping"), { code: "INVALID_REQUEST" });
+    await assert.rejects(async () => Reflect.apply(api.requestTo, api, [["a"], "ping"]), { code: "INVALID_REQUEST" });
+    await assert.rejects(api.sendTo([], "hi"), { code: "INVALID_REQUEST" });
+    assert.equal(api.postTo([], "hi"), false);
     assert.throws(() => api.openStream([""]), { code: "INVALID_REQUEST" });
     assert.equal(adapter.sent.length, n);
+  } finally {
+    peer.disconnect();
+  }
+});
+
+test("Control write respects the byte budget, serializes writers and sends EOF last", { timeout: 2000 }, async () => {
+  const orig = globalThis.WebSocket;
+  const frames: Array<string | number> = [];
+  const limit = 4 * 1024 * 1024;
+  let ws: TestSocket;
+  class TestSocket extends EventTarget {
+    static OPEN = 1;
+    readyState = 1;
+    bufferedAmount = limit - 65540;
+    constructor() {
+      super();
+      ws = this;
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", {
+        data: JSON.stringify({ event: "peer_list", peers: [] }),
+      })));
+    }
+    send(data: string | Uint8Array) {
+      if (typeof data === "string") {
+        frames.push(JSON.parse(data).action);
+      } else {
+        this.bufferedAmount += data.byteLength;
+        assert.ok(this.bufferedAmount <= limit);
+        frames.push(data[4]);
+      }
+    }
+    close() { this.readyState = 3; }
+  }
+  globalThis.WebSocket = TestSocket as unknown as typeof WebSocket;
+  const client = new ConnektClient();
+  try {
+    await client.connect();
+    assert.deepEqual(frames.splice(0), ["subscribe"]);
+    const out = client.channel("files").openStream("phone");
+    const first = out.write(new Uint8Array(65_537).fill(1));
+    const second = out.write(new Uint8Array([2]));
+    assert.equal(out.tryWrite("skip"), false);
+    out.close();
+    assert.equal(out.isClosed, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(frames, ["stream_open", 1]);
+    ws!.bufferedAmount = 0;
+    await Promise.all([first, second]);
+    assert.deepEqual(frames, ["stream_open", 1, 1, 2, "stream_close"]);
+  } finally {
+    client.close();
+    globalThis.WebSocket = orig;
+  }
+});
+
+test("Peer writes keep whole files together and abort pending writes on cancellation", { timeout: 2000 }, async () => {
+  const adapter = new AutoAckPeerAdapter();
+  const peer = new ConnektPeer({ persistIdentity: false, transportAdapter: adapter });
+  try {
+    await peer.connect("ws://a/ws");
+    const out = peer.channel("files").openStream();
+    const blob = new Blob([new Uint8Array(65_537).fill(1)]);
+    await Promise.all([out.writeFromBlob(blob), out.write(new Uint8Array([2]))]);
+    const chunks = adapter.sent.map((b) => decodeFrame(b)).filter((f) => f.frameType === FrameType.STREAM_CHUNK);
+    assert.deepEqual(chunks.map((f) => f.payload[0]), [1, 1, 2]);
+
+    adapter.canSend = () => false;
+    const pending = out.write("blocked");
+    await new Promise((resolve) => setImmediate(resolve));
+    out.abort("cancel");
+    await assert.rejects(pending, { code: "STREAM_CANCELLED" });
+    assert.ok(isFrameError(decodeFrame(adapter.sent.at(-1)!)));
+  } finally {
+    peer.disconnect();
+  }
+});
+
+test("Peer retries an initial transport failure and bounds a hung socket open", { timeout: 2000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const adapter = new AutoAckPeerAdapter();
+  const open = adapter.connect.bind(adapter);
+  let tries = 0;
+  adapter.connect = (url, callbacks) => {
+    tries++;
+    if (tries === 1) return Promise.reject(new Error("refused"));
+    if (tries === 2) return new Promise(() => {});
+    return open(url, callbacks);
+  };
+  const peer = new ConnektPeer({
+    url: "ws://a/ws", handshakeTimeoutMs: 50, persistIdentity: false, transportAdapter: adapter,
+  });
+  try {
+    await assert.rejects(peer.connect(), /refused/);
+    t.mock.timers.tick(500);
+    assert.equal(tries, 2);
+    t.mock.timers.tick(50);
+    await Promise.resolve();
+    t.mock.timers.tick(1000);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(tries, 3);
+    assert.equal(peer.isConnected, true);
+    assert.equal(adapter.hellos.length, 1);
+  } finally {
+    peer.disconnect();
+    t.mock.timers.reset();
+  }
+});
+
+test("Starting a second stream reader cannot strand the first reader or hang after EOF", { timeout: 1000 }, async () => {
+  const stream = new InboundStream(new ConnektClient(), 2, "phone", "files", {});
+  const reader = stream[Symbol.asyncIterator]();
+  const pending = reader.next();
+  await assert.rejects(stream[Symbol.asyncIterator]().next(), { code: "INVALID_REQUEST" });
+  stream._pushChunk(new Uint8Array([42]));
+  stream._pushClose(true);
+  assert.equal((await pending).value.bytes[0], 42);
+  assert.equal((await reader.next()).done, true);
+  assert.equal((await stream[Symbol.asyncIterator]().next()).done, true);
+});
+
+test("Async peer writes adapt to transports with a small fixed send window", { timeout: 1000 }, async () => {
+  const adapter = new AutoAckPeerAdapter();
+  adapter.availableSendBytes = () => 19 + 3;
+  const peer = new ConnektPeer({ persistIdentity: false, transportAdapter: adapter });
+  try {
+    await peer.connect("ws://a/ws");
+    const out = peer.channel("files").openStream();
+    assert.equal(out.tryWrite("abcdefg"), false);
+    await out.write("abcdefg");
+    const chunks = adapter.sent.map((b) => decodeFrame(b)).filter((f) => f.frameType === FrameType.STREAM_CHUNK);
+    assert.deepEqual(chunks.map((f) => new TextDecoder().decode(f.payload)), ["abc", "def", "g"]);
   } finally {
     peer.disconnect();
   }

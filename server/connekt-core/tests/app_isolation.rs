@@ -137,8 +137,8 @@ async fn mismatched_usb_cannot_replace_or_resume_lan_even_when_app_port_hashes_c
         first.get_peer("same-peer").await.unwrap().transports,
         vec![TransportKind::Lan]
     );
-    assert_eq!(first.send("*", "news", "one").await.unwrap(), 1);
-    assert_eq!(second.send("*", "news", "two").await.unwrap(), 1);
+    assert_eq!(first.broadcast("news", "one").await.unwrap(), 1);
+    assert_eq!(second.broadcast("news", "two").await.unwrap(), 1);
     assert_eq!(next_payload(&mut lan).await, "one");
     assert_eq!(next_payload(&mut usb).await, "two");
     let (mut ios, ack) = hello(&first, Some(a), TransportKind::Usbmux, true)
@@ -146,7 +146,7 @@ async fn mismatched_usb_cannot_replace_or_resume_lan_even_when_app_port_hashes_c
         .unwrap();
     assert_eq!(ack["resumed"], true);
     assert_eq!(ack["app_id"], a);
-    assert_eq!(first.send("same-peer", "news", "three").await.unwrap(), 1);
+    assert_eq!(first.send_to("same-peer", "news", "three").await.unwrap(), 1);
     // A newly attached USB link may first replay the unacknowledged "one".
     let mut data = next_payload(&mut ios).await;
     if data == "one" {

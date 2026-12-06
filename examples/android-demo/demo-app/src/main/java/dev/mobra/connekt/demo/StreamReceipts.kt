@@ -3,19 +3,54 @@ package dev.mobra.connekt.demo
 import dev.mobra.connekt.Connekt
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ErrorCode
-import dev.mobra.connekt.InboundStream
+import dev.mobra.connekt.OutboundStream
 import dev.mobra.connekt.Target
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.OutputStream
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.CRC32
+
+// Using readTo avoids wrapping and copying every chunk into and out of a Payload.
+internal class StreamStats(
+    private val save: (data: ByteArray, offset: Int, size: Int, total: Long) -> Unit = { _, _, _, _ -> },
+) : OutputStream() {
+    private val crc = CRC32()
+    var bytes = 0L
+        private set
+    var chunks = 0L
+        private set
+    val crc32: String get() = String.format(Locale.US, "%08x", crc.value)
+
+    override fun write(value: Int) = write(byteArrayOf(value.toByte()))
+
+    override fun write(data: ByteArray, offset: Int, length: Int) {
+        crc.update(data, offset, length)
+        bytes += length
+        chunks++
+        save(data, offset, length, bytes)
+    }
+}
+
+// Closeable.use would report a clean EOF even if encoding or writing failed.
+internal suspend inline fun OutboundStream.writeToEnd(write: (OutboundStream) -> Unit) {
+    try {
+        write(this)
+        close()
+    } catch (failure: Throwable) {
+        abort("Stream write failed")
+        throw failure
+    }
+}
 
 // Closing the local stream does not confirm that the receiver consumed the file.
 internal object StreamReceipts {
     private const val CHANNEL = "stream_receipt"
-    private const val ID = "receipt_id"
+    const val ID = "receipt_id"
     private const val TIMEOUT_MS = 2_000L
 
     data class Result(val status: String, val error: String? = null) {
@@ -36,9 +71,8 @@ internal object StreamReceipts {
         }
     }
 
-    fun respond(stream: InboundStream, record: StreamRecord, error: String? = null) {
-        val id = stream.meta[ID] ?: return
-        val receipt = JSONObject().apply {
+    fun receipt(id: String, record: StreamRecord, error: String? = null): JSONObject =
+        JSONObject().apply {
             put(ID, id)
             put("ok", record.ok)
             put("status", record.status)
@@ -46,7 +80,13 @@ internal object StreamReceipts {
             put("crc32", record.crc32)
             put("error", error)
         }
-        Connekt.channel(CHANNEL).post(receipt.toString(), to = stream.src)
+
+    suspend fun respond(id: String?, record: StreamRecord, error: String? = null) {
+        if (id == null) return
+        // Queue pressure can drop post(). Wait for the write with a bounded deadline.
+        withTimeoutOrNull(TIMEOUT_MS) {
+            Connekt.channel(CHANNEL).sendTo(record.src, receipt(id, record, error).toString())
+        } ?: throw ConnektException(ErrorCode.TIMEOUT, "Sending stream receipt timed out")
     }
 
     suspend fun push(
@@ -64,13 +104,7 @@ internal object StreamReceipts {
                 to = dst,
                 meta = if (transfer == null) meta else meta + (ID to id),
             )
-            try {
-                out.write(bytes)
-                out.close()
-            } catch (t: Throwable) {
-                out.abort("Stream write failed")
-                throw t
-            }
+            out.writeToEnd { it.write(bytes) }
             // A single peer cannot attest to delivery of a broadcast.
             if (transfer == null) return Result("UNCONFIRMED", "Broadcast sent without receipts")
             val receipt = withTimeoutOrNull(TIMEOUT_MS) { transfer.reply.await() }

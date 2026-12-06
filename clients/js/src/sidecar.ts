@@ -38,14 +38,17 @@ export interface SpawnDaemonOptions {
 export interface DaemonReadyInfo {
   event: "ready";
   version: string;
+  web_ui?: boolean;
   addr: string;
   http_url: string;
   api_url: string;
   control_ws_url: string;
   device_ws_url: string;
+  lan_urls?: string[];
   adb_enabled: boolean;
   usbmux_enabled?: boolean;
   lan_ws_enabled: boolean;
+  lan_control?: boolean;
   bonjour_enabled?: boolean;
   auth_token?: string;
   app_id?: string;
@@ -218,6 +221,9 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
             if (settled) return;
             settled = true;
             cleanup();
+            // readline.close() pauses stdout. Continue draining logs so a full
+            // pipe cannot stall the Hub after the ready event.
+            child.stdout.resume();
             resolve(parsed);
           }
         } catch {
@@ -248,11 +254,21 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
     throw err;
   }
 
-  const client = new ConnektClient({
-    baseUrl: ready.http_url,
-    appId: appId || ready.app_id,
-    token: explicitToken || ready.auth_token,
-  });
+  let client: ConnektClient;
+  try {
+    if (typeof ready.http_url !== "string" || !/^https?:\/\//.test(ready.http_url)) {
+      throw new ConnektError("INTERNAL_ERROR", "Hub ready event is missing a valid http_url");
+    }
+    client = new ConnektClient({
+      baseUrl: ready.http_url,
+      appId: appId || ready.app_id,
+      token: explicitToken || ready.auth_token,
+    });
+  } catch (err) {
+    child.stderr.off("data", onStderr);
+    await terminateChild(child, true);
+    throw err;
+  }
   try {
     if (appId && appId !== ready.app_id) {
       throw new ConnektError("APP_ID_MISMATCH", "The started Hub did not accept this app ID");

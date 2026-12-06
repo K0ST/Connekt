@@ -10,7 +10,12 @@ public final class OutboundStream: @unchecked Sendable {
 
     private let lock = NSLock()
     private var closed = false
-    private var remoteError: ConnektError?
+    private var failure: ConnektError?
+    private var writing = false
+    private var nextWriterId: UInt64 = 0
+    private typealias Writer = (id: UInt64, continuation: CheckedContinuation<Void, Error>)
+    private var waitingWriters: [Writer] = []
+    private var pendingClose: (code: ErrorCode?, reason: String?)?
     private let chunkSize: Int
     private let writeChunkFn: @Sendable (UInt32, Data) async throws -> Void
     private let tryWriteChunksFn: @Sendable (UInt32, [Data]) -> Bool
@@ -38,35 +43,93 @@ public final class OutboundStream: @unchecked Sendable {
         return closed
     }
 
+    internal var pendingWriterCount: Int { lock.withLock { waitingWriters.count } }
+
     internal func onRemoteTerminated(code: ErrorCode, message: String) {
-        lock.lock()
-        if remoteError == nil {
-            remoteError = ConnektError(code, message)
-        }
-        closed = true
-        lock.unlock()
+        terminate(ConnektError(code, message), notifyReceiver: false)
     }
 
-    private func checkOpen() throws {
-        lock.lock()
-        let isClosedNow = closed
-        let err = remoteError
-        lock.unlock()
-        if isClosedNow {
-            throw err ?? ConnektError(.streamCancelled, "Stream is already closed")
+    private var closedErrorLocked: ConnektError {
+        failure ?? ConnektError(.streamCancelled, "Stream is already closed")
+    }
+
+    // Reserve the entire write, including all of its chunks, without holding a
+    // thread or a lock across a transport await. Other streams remain independent.
+    private func beginWrite() async throws {
+        let id: UInt64? = try lock.withLock {
+            guard !closed else { throw closedErrorLocked }
+            if !writing {
+                writing = true
+                return nil
+            }
+            nextWriterId &+= 1
+            return nextWriterId
         }
+        guard let id else { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                } else if closed {
+                    let error = closedErrorLocked
+                    lock.unlock()
+                    continuation.resume(throwing: error)
+                } else if !writing {
+                    writing = true
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    waitingWriters.append((id, continuation))
+                    lock.unlock()
+                }
+            }
+        } onCancel: {
+            let writer = self.lock.withLock { () -> Writer? in
+                guard let index = self.waitingWriters.firstIndex(where: { $0.id == id }) else { return nil }
+                return self.waitingWriters.remove(at: index)
+            }
+            writer?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func endWrite() {
+        lock.lock()
+        if !waitingWriters.isEmpty {
+            let next = waitingWriters.removeFirst()
+            lock.unlock()
+            next.continuation.resume()
+            return
+        }
+        writing = false
+        let close = pendingClose
+        pendingClose = nil
+        lock.unlock()
+        if let close { closeFn(streamId, close.code, close.reason) }
+    }
+
+    private func checkWriter() throws {
+        try Task.checkCancellation()
+        // A clean close drains accepted writes. Only errors interrupt them.
+        if let error = lock.withLock({ failure }) { throw error }
     }
 
     /// Reliably writes `data`, automatically slicing into 64 KiB chunks.
     public func write(_ data: Data) async throws {
-        try checkOpen()
-        if data.isEmpty { return }
+        try await beginWrite()
+        defer { endWrite() }
         var offset = data.startIndex
-        while offset < data.endIndex {
-            try checkOpen()
-            let end = data.index(offset, offsetBy: chunkSize, limitedBy: data.endIndex) ?? data.endIndex
-            try await writeChunkFn(streamId, Data(data[offset..<end]))
-            offset = end
+        do {
+            while offset < data.endIndex {
+                try checkWriter()
+                let end = data.index(offset, offsetBy: chunkSize, limitedBy: data.endIndex) ?? data.endIndex
+                try await writeChunkFn(streamId, Data(data[offset..<end]))
+                offset = end
+            }
+        } catch {
+            if offset != data.startIndex || isClosed { abort(reason: "Stream write interrupted") }
+            throw error
         }
     }
 
@@ -80,6 +143,7 @@ public final class OutboundStream: @unchecked Sendable {
 
     /// Non-blocking atomic all-or-nothing write mirroring `ConnektChannel.post`.
     ///
+    /// Returns `false` while another write on this stream is in progress.
     /// Slices `data` into `chunkSize` (64 KiB) chunks and reserves outbound bulk-queue capacity for
     /// the entire batch atomically. If capacity is insufficient (including when a single payload
     /// exceeds the default bulk-queue capacity of 32 x 64 KiB = 2 MiB), zero partial chunks are
@@ -87,17 +151,26 @@ public final class OutboundStream: @unchecked Sendable {
     /// Use `try await write(_:)` or `try await writeFrom(fileURL:)` for arbitrarily large payloads.
     @discardableResult
     public func tryWrite(_ data: Data) -> Bool {
-        if isClosed { return false }
+        let acquired = lock.withLock {
+            guard !closed, !writing else { return false }
+            writing = true
+            return true
+        }
+        guard acquired else { return false }
+        defer { endWrite() }
         if data.isEmpty { return true }
+        // An impossible batch should fail before copying any of the caller's data.
+        let count = 1 + (data.count - 1) / chunkSize
+        guard count <= OutboundScheduler.defaultBulkCapacity else { return false }
         var chunks: [Data] = []
-        chunks.reserveCapacity((data.count + chunkSize - 1) / chunkSize)
+        chunks.reserveCapacity(count)
         var offset = data.startIndex
         while offset < data.endIndex {
             let end = data.index(offset, offsetBy: chunkSize, limitedBy: data.endIndex) ?? data.endIndex
             chunks.append(Data(data[offset..<end]))
             offset = end
         }
-        if isClosed { return false }
+        if lock.withLock({ failure != nil }) { return false }
         return tryWriteChunksFn(streamId, chunks)
     }
 
@@ -116,17 +189,19 @@ public final class OutboundStream: @unchecked Sendable {
     /// Streams from a local file URL in constant O(1) memory (`chunkSize` buffer).
     @discardableResult
     public func writeFrom(fileURL: URL, chunkSize: Int = defaultStreamChunkSize) async throws -> Int64 {
+        try await beginWrite()
+        defer { endWrite() }
         do {
-            try checkOpen()
-            try Task.checkCancellation()
+            try checkWriter()
             let handle = try FileHandle(forReadingFrom: fileURL)
             defer { try? handle.close() }
             let readSize = min(ProtocolConstants.maxPayloadLen, max(1024, chunkSize))
             var total: Int64 = 0
             while true {
-                try checkOpen()
-                try Task.checkCancellation()
-                let chunk = try handle.read(upToCount: readSize) ?? Data()
+                try checkWriter()
+                // A fast async writer may never suspend. Drain FileHandle's
+                // autoreleased read buffers after each chunk, even on that path.
+                let chunk = try autoreleasepool { try handle.read(upToCount: readSize) } ?? Data()
                 if chunk.isEmpty { break }
                 try await writeChunkFn(streamId, chunk)
                 total += Int64(chunk.count)
@@ -140,26 +215,40 @@ public final class OutboundStream: @unchecked Sendable {
         }
     }
 
-    /// Cleanly closes the stream, sending EOF (`STREAM_CLOSE`) to receivers.
+    /// Rejects new writes and sends EOF once all accepted writes have completed.
     public func close() {
         lock.lock()
-        let shouldClose = !closed
-        closed = true
-        lock.unlock()
-        if shouldClose {
-            closeFn(streamId, nil, nil)
+        guard !closed else {
+            lock.unlock()
+            return
         }
+        closed = true
+        let deferClose = writing
+        if deferClose { pendingClose = (nil, nil) }
+        lock.unlock()
+        if !deferClose { closeFn(streamId, nil, nil) }
     }
 
     /// Aborts the stream with an error so receivers fail rather than observing EOF.
     public func abort(reason: String = "aborted") {
+        terminate(ConnektError(.handlerError, reason), notifyReceiver: true)
+    }
+
+    private func terminate(_ error: ConnektError, notifyReceiver: Bool) {
         lock.lock()
-        let shouldClose = !closed
-        closed = true
-        lock.unlock()
-        if shouldClose {
-            closeFn(streamId, .handlerError, reason)
+        guard !closed || (pendingClose != nil && failure == nil) else {
+            lock.unlock()
+            return
         }
+        closed = true
+        failure = error
+        let waiting = waitingWriters
+        waitingWriters.removeAll()
+        let sendNow = notifyReceiver && !writing
+        pendingClose = notifyReceiver && writing ? (error.code, error.message) : nil
+        lock.unlock()
+        for writer in waiting { writer.continuation.resume(throwing: error) }
+        if sendNow { closeFn(streamId, error.code, error.message) }
     }
 }
 
@@ -455,18 +544,46 @@ public final class InboundStream: @unchecked Sendable {
         queue.finish(error: error)
     }
 
-    /// Streams all incoming chunks directly to a local file URL in constant O(1) memory.
+    /// Streams into a temporary sibling file and replaces the destination only after clean EOF.
     @discardableResult
     public func readTo(fileURL: URL) async throws -> Int64 {
-        FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: fileURL)
-        defer { try? handle.close() }
-        var total: Int64 = 0
-        for try await chunk in chunks {
-            try handle.write(contentsOf: chunk.bytes)
-            total += Int64(chunk.size)
+        do {
+            try Task.checkCancellation()
+            let fileManager = FileManager.default
+            guard fileURL.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
+            var isDirectory: ObjCBool = false
+            if fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                throw CocoaError(.fileWriteInvalidFileName)
+            }
+            let partial = fileURL.deletingLastPathComponent()
+                .appendingPathComponent(".connekt-\(UUID().uuidString).part")
+            try Data().write(to: partial, options: .withoutOverwriting)
+            defer { try? fileManager.removeItem(at: partial) }
+            let handle = try FileHandle(forWritingTo: partial)
+            var total: Int64 = 0
+            do {
+                for try await chunk in chunks {
+                    try Task.checkCancellation()
+                    try handle.write(contentsOf: chunk.bytes)
+                    total += Int64(chunk.size)
+                }
+                try handle.close()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+            // AsyncThrowingStream may end iteration normally when its task is cancelled.
+            try Task.checkCancellation()
+            if fileManager.fileExists(atPath: fileURL.path) {
+                _ = try fileManager.replaceItemAt(fileURL, withItemAt: partial)
+            } else {
+                try fileManager.moveItem(at: partial, to: fileURL)
+            }
+            return total
+        } catch {
+            cancel(reason: error is CancellationError ? "File transfer cancelled" : "File transfer failed")
+            throw error
         }
-        return total
     }
 
     /// Rejects this stream (typically after inspecting `meta`), sending `STREAM_REJECTED` upstream.

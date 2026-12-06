@@ -276,6 +276,32 @@ private fun AppsGallery(onOpenScene: (MiniAppScene) -> Unit) {
     }
 }
 
+// The Android picker can stay open while the selected peer disconnects.
+@Composable
+private fun rememberDocumentPicker(
+    mime: String,
+    onNotify: (String) -> Unit,
+    onPicked: (Uri, String) -> Unit,
+): (String) -> Unit {
+    var pendingTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val requested = pendingTarget
+        pendingTarget = null
+        if (uri != null) {
+            val target = requested?.let { deliveryTarget(it, Connekt.peers.value) }
+            if (target == null || !Connekt.isConnected) {
+                onNotify("Target disconnected. Choose an online target.")
+            } else {
+                onPicked(uri, target)
+            }
+        }
+    }
+    return { target ->
+        pendingTarget = target
+        picker.launch(arrayOf(mime))
+    }
+}
+
 @Composable
 private fun FileDropScreen(
     app: DemoApp,
@@ -290,30 +316,14 @@ private fun FileDropScreen(
     val otherPeers = peers.filter { it.peerId != Connekt.peerId }
     var selectedTarget by rememberSaveable { mutableStateOf(Target.PC) }
 
-    val effectiveTarget = if (
-        selectedTarget == Target.PC ||
-        selectedTarget == Target.ALL ||
-        otherPeers.any { it.peerId == selectedTarget }
-    ) {
-        selectedTarget
-    } else {
-        Target.PC
-    }
-    val targetLabel = when (effectiveTarget) {
-        Target.PC -> "PC"
-        Target.ALL -> "All (${otherPeers.size + 1})"
-        else -> otherPeers.firstOrNull { it.peerId == effectiveTarget }?.appName?.ifBlank { effectiveTarget } ?: effectiveTarget
-    }
-
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            app.sendFileDropUri(
-                uri = uri,
-                targets = listOf(effectiveTarget),
-                targetLabel = targetLabel,
-                onDone = onNotify,
-            )
-        }
+    val canSend = deliveryTarget(selectedTarget, otherPeers) != null
+    val filePicker = rememberDocumentPicker("*/*", onNotify) { uri, target ->
+        app.sendFileDropUri(
+            uri = uri,
+            targets = listOf(target),
+            targetLabel = app.displayNameFor(target),
+            onDone = onNotify,
+        )
     }
 
     LazyColumn(
@@ -347,21 +357,21 @@ private fun FileDropScreen(
                     Chip(
                         label = "PC",
                         icon = Icons.Monitor,
-                        selected = effectiveTarget == Target.PC,
+                        selected = selectedTarget == Target.PC,
                         onClick = { selectedTarget = Target.PC },
                     )
                     otherPeers.forEach { p ->
                         Chip(
                             label = app.displayNameFor(p.peerId, p.appName),
                             icon = platformIcon(p.platform),
-                            selected = effectiveTarget == p.peerId,
+                            selected = selectedTarget == p.peerId,
                             onClick = { selectedTarget = p.peerId },
                         )
                     }
                     Chip(
                         label = "All (${otherPeers.size + 1})",
                         icon = Icons.Radio,
-                        selected = effectiveTarget == Target.ALL,
+                        selected = selectedTarget == Target.ALL,
                         onClick = { selectedTarget = Target.ALL },
                     )
                 }
@@ -370,11 +380,11 @@ private fun FileDropScreen(
 
         item {
             PrimaryButton(
-                text = "Send a File",
+                text = if (canSend) "Send a File" else "Choose an online target",
                 icon = Icons.Send,
-                enabled = progress == null,
+                enabled = progress == null && canSend,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = { filePicker.launch(arrayOf("*/*")) },
+                onClick = { filePicker(selectedTarget) },
             )
         }
 
@@ -480,9 +490,9 @@ private fun FileDropRow(item: FileDropItem, onOpen: () -> Unit) {
         else -> c.text2
     }
     val sub = if (isOut) {
-        "To ${item.peerLabel} | ${DemoApp.formatBytes(item.bytes.toInt())}"
+        "To ${item.peerLabel} | ${DemoApp.formatBytes(item.bytes)}"
     } else {
-        "From ${item.peerLabel} | ${DemoApp.formatBytes(item.bytes.toInt())}"
+        "From ${item.peerLabel} | ${DemoApp.formatBytes(item.bytes)}"
     }
 
     Row(
@@ -540,30 +550,14 @@ private fun VideoStreamScreen(
     val ctx = LocalContext.current
     val otherPeers = peers.filter { it.peerId != Connekt.peerId }
     var selectedTarget by rememberSaveable { mutableStateOf(Target.PC) }
-    val effectiveTarget = if (
-        selectedTarget == Target.PC ||
-        selectedTarget == Target.ALL ||
-        otherPeers.any { it.peerId == selectedTarget }
-    ) {
-        selectedTarget
-    } else {
-        Target.PC
-    }
-    val targetLabel = when (effectiveTarget) {
-        Target.PC -> "PC"
-        Target.ALL -> "All (${otherPeers.size + 1})"
-        else -> otherPeers.firstOrNull { it.peerId == effectiveTarget }?.appName?.ifBlank { effectiveTarget } ?: effectiveTarget
-    }
-
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            app.startVideoBroadcast(
-                uri = uri,
-                targets = listOf(effectiveTarget),
-                targetLabel = targetLabel,
-                onError = onNotify,
-            )
-        }
+    val canSend = deliveryTarget(selectedTarget, otherPeers) != null
+    val videoPicker = rememberDocumentPicker("video/*", onNotify) { uri, target ->
+        app.startVideoBroadcast(
+            uri = uri,
+            targets = listOf(target),
+            targetLabel = app.displayNameFor(target),
+            onError = onNotify,
+        )
     }
 
     // Broadcaster-only local MediaPlayer + TextureView state (receiver never touches MediaPlayer).
@@ -589,11 +583,12 @@ private fun VideoStreamScreen(
         var surface: Surface? = null
         preparedFlag.set(false)
         isPrepared = false
-        if (isBroadcasting && uri != null && st != null) {
+        if (isBroadcasting && st != null) {
             runCatching {
                 val s = Surface(st)
                 surface = s
                 val player = MediaPlayer()
+                mp = player // Dispose even if setDataSource or prepareAsync throws.
                 player.setSurface(s)
                 player.setDataSource(ctx, uri)
                 player.setOnPreparedListener { p ->
@@ -613,13 +608,14 @@ private fun VideoStreamScreen(
                     isPaused = true
                     forceEmitFlag.set(true)
                 }
-                player.setOnErrorListener { _, _, _ ->
-                    preparedFlag.set(false)
-                    isPrepared = false
+                player.setOnErrorListener { _, what, extra ->
+                    if (app.videoStreamState.value.sessionId == state.sessionId) {
+                        onNotify("Cannot play video ($what, $extra)")
+                        app.clearVideoStream()
+                    }
                     true
                 }
                 player.prepareAsync()
-                mp = player
                 activePlayer = player
             }.onFailure { err ->
                 onNotify("Cannot play video: ${err.message}")
@@ -661,11 +657,14 @@ private fun VideoStreamScreen(
                     val ch = (srcH * scale).toInt().coerceAtLeast(16)
                     val bmp = runCatching { tv.getBitmap(cw, ch) }.getOrNull()
                     if (bmp != null) {
-                        val jpeg = withContext(Dispatchers.Default) {
-                            val out = ByteArrayOutputStream(32 * 1024)
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                        val jpeg = try {
+                            withContext(Dispatchers.Default) {
+                                val out = ByteArrayOutputStream(32 * 1024)
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                                out.toByteArray()
+                            }
+                        } finally {
                             bmp.recycle()
-                            out.toByteArray()
                         }
                         app.pushBroadcastFrame(sid, jpeg, pos, dur, srcW, srcH)
                     }
@@ -937,21 +936,21 @@ private fun VideoStreamScreen(
                         Chip(
                             label = "PC",
                             icon = Icons.Monitor,
-                            selected = effectiveTarget == Target.PC,
+                            selected = selectedTarget == Target.PC,
                             onClick = { selectedTarget = Target.PC },
                         )
                         otherPeers.forEach { p ->
                             Chip(
                                 label = app.displayNameFor(p.peerId, p.appName),
                                 icon = platformIcon(p.platform),
-                                selected = effectiveTarget == p.peerId,
+                                selected = selectedTarget == p.peerId,
                                 onClick = { selectedTarget = p.peerId },
                             )
                         }
                         Chip(
                             label = "All (${otherPeers.size + 1})",
                             icon = Icons.Radio,
-                            selected = effectiveTarget == Target.ALL,
+                            selected = selectedTarget == Target.ALL,
                             onClick = { selectedTarget = Target.ALL },
                         )
                     }
@@ -960,10 +959,11 @@ private fun VideoStreamScreen(
 
             item {
                 PrimaryButton(
-                    text = "Stream a Video",
+                    text = if (canSend) "Stream a Video" else "Choose an online target",
+                    enabled = canSend,
                     icon = Icons.Play,
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = { videoPicker.launch(arrayOf("video/*")) },
+                    onClick = { videoPicker(selectedTarget) },
                 )
             }
         }

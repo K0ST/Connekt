@@ -180,11 +180,11 @@ internal data class Frame(
             payload = if (payload.isEmpty()) ByteArray(0) else payload.copyOf(),
         )
 
-        /** Builds a zero-JSON-header `STREAM_CHUNK` frame (19-byte fixed header + raw payload). */
+        /** Takes ownership of a chunk already copied by OutboundStream. */
         fun streamChunk(streamId: Int, payload: ByteArray): Frame = Frame(
             type = FrameType.STREAM_CHUNK,
             streamId = streamId,
-            payload = if (payload.isEmpty()) ByteArray(0) else payload.copyOf(),
+            payload = payload,
         )
 
         fun decode(

@@ -135,12 +135,17 @@ internal final class ReliableSession: @unchecked Sendable {
         lock.withLock { replayIndex < replayEnd }
     }
 
-    var canSendNewBulk: Bool {
-        lock.withLock { unacked.isEmpty || unackedBytesValue < maxReplayBytes }
-    }
-
-    var canSendNewHigh: Bool {
-        lock.withLock { unacked.isEmpty || unackedBytesValue < maxReplayBytes + Self.highPriorityHeadroom }
+    func canSend(_ frame: Frame, highPriority: Bool) -> Bool {
+        guard frame.isReliableBusinessFrame else { return true }
+        return lock.withLock {
+            // One legal frame may be larger than the whole window. Only admit it
+            // when earlier frames have all been acknowledged.
+            if unacked.isEmpty { return true }
+            let bytes = max(1, frame.payload.count + frame.header.count)
+            let headroom = highPriority ? Self.highPriorityHeadroom : 0
+            let available = maxReplayBytes - unackedBytesValue
+            return bytes - headroom <= available
+        }
     }
 
     func stallDurationMs() -> Double? {

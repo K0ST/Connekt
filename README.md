@@ -28,7 +28,7 @@
 <p align="center">
   <a href="https://connekt.mobra.dev"><strong>Website &amp; Docs</strong></a> &nbsp;&middot;&nbsp;
   <a href="#why-connekt">Why Connekt</a> &nbsp;&middot;&nbsp;
-  <a href="#primitives">Primitives</a> &nbsp;&middot;&nbsp;
+  <a href="#choose-a-destination">Sending data</a> &nbsp;&middot;&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp;
   <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
   <a href="#interactive-demos">Demos</a>
@@ -48,13 +48,12 @@
 
 ## Why Connekt
 
-Connekt breaks down communication barriers across PC, Android, iOS, and Web — letting your devices exchange messages, requests, and binary streams through one unified SDK. Built for **debugging, development, and production** workflows alike.
+Connekt lets a computer, Android and iOS apps, and browser tabs exchange messages, make requests and send files. Run one Hub on your computer. Connect apps over USB or Wi-Fi and use the same channel names in Rust, Kotlin, Swift, TypeScript and Python.
 
-- **USB + LAN hot-standby failover** — Bridges Android (`ADB reverse`) and iOS (`usbmuxd`) over USB, merges optional LAN WebSockets (`UDP` / `Bonjour`), and fails over seamlessly on unplug.
-- **Three orthogonal primitives** — Uniform channel-scoped `Messages`, `Request / Response`, and `Binary Streams` across Rust, Kotlin, Swift, TypeScript, and Python.
-- **Zero-copy multicast & P2P relay** — Address a single peer, a subset `[peerA, peerB]`, or `*`; the Hub fans out with zero payload copies and relays Peer-to-Peer across Android, iOS, and Web.
-- **Zero-root, multi-app safe** — Works on unrooted devices without interfering with `adb logcat` or Android Studio; multiple apps connect side-by-side.
-- **Production `no-op` builds** — Pure SDKs with zero demo code; `connekt-sdk-no-op` (Android) and `ConnektNoOp` (iOS) compile out cleanly without `#if DEBUG` guards.
+- **USB and Wi-Fi** — Android connects through ADB and iOS through usbmuxd. With LAN enabled, mobile peers can switch to Wi-Fi when you unplug a cable. If both links drop, the Hub keeps a resumable session for 10 seconds by default.
+- **One device or many** — Send to one peer, a list, or `*`. The Hub shares the payload across outgoing queues. A successful send counts queued messages, without confirming that each device processed them.
+- **Multiple apps** — Run several apps on one device alongside Android Studio and `adb logcat`. Root access is unnecessary.
+- **Optional release stubs** — `connekt-sdk-no-op` (Android) and `ConnektNoOp` (iOS) keep the API available without opening connections.
 
 <p align="center">
   <picture>
@@ -66,15 +65,19 @@ Connekt breaks down communication barriers across PC, Android, iOS, and Web — 
 
 ---
 
-## Primitives
+## Choose a destination
 
-Every interaction is scoped to a named channel (`channel("...")`) over a compact binary wire protocol (see [Wire Protocol](docs/protocol.md) for framing details):
+Use the same named channel on both ends. When you choose a recipient, the ID always comes first.
 
-| Primitive | API | Targeting | Delivery Semantics | Typical Use Cases |
-| :--- | :--- | :--- | :--- | :--- |
-| **Messages** | `post` / `send` / `onMessage` | Peer, subset, or `*` | Fire-and-forget; zero-copy Hub fan-out | Telemetry, logs, state sync, 60fps input |
-| **Request / Response** | `request` / `onRequest` | Single peer (bidirectional) | Correlated async RPC with timeout & typed errors | Remote commands, queries, device control |
-| **Binary Streams** | `openStream` / `onStream` | Peer, subset, or `*` | Chunked transfer with metadata, backpressure & early `reject()` / `cancel()` | File transfers, live video/audio, large dumps |
+| What you want | Kotlin, Swift and JavaScript | Python and Rust |
+| --- | --- | --- |
+| Send to one device | `chat.sendTo(id, "hi")` | `chat.send_to(id, "hi")` |
+| Send to selected devices | `chat.sendTo(ids, "hi")` | `chat.send_to(ids, "hi")` |
+| Send to everyone | `chat.broadcast("hi")` | `chat.broadcast("hi")` |
+| Ask one device for a reply | `chat.requestTo(id, "ping")` | `chat.request_to(id, "ping")` (Rust also takes a timeout) |
+| Start a file transfer | `files.openStream(id, meta)` (Swift uses `to: id, meta: meta`) | `files.open_stream(id, meta)` |
+
+On a phone or browser peer, `chat.send("hi")`, `chat.post("hi")` and `chat.request("ping")` always go to the PC. See [full examples by language](docs/api.md) for async calls and return values.
 
 ---
 
@@ -95,50 +98,43 @@ Every interaction is scoped to a named channel (`channel("...")`) over a compact
 
 ## Quick Start
 
+These examples use the SDKs in this checkout. The `v0.1.0` packages predate `sendTo`, `requestTo` and `broadcast`. Use the same source checkout for the Hub and your SDK.
+
 ### 1. Start the Hub
 
-Download a prebuilt `connekt-hub` binary from [GitHub Releases](https://github.com/K0ST/Connekt/releases/latest) (macOS, Linux, Windows), or run from source:
+Run these commands in the repository root. Building the browser SDK requires Node.js 22.13+ and the Hub requires Rust and Cargo.
 
 ```bash
-make server           # Hub + Web Debugger (:9527) & H5 Companion (/m)
-make server-headless  # Headless Hub / Sidecar only (no Web UI)
+make build-js
+make server
 ```
 
 > **Security default & shutdown**: Control routes (`/`, `/api/v1/*`, `/api/v1/control`) are **loopback-only** with strict `Origin` checks by default (open `http://127.0.0.1:9527/` rather than `file://`), while device routes (`/ws`, `/sdk/connekt-peer.js`, `/m`) stay open on LAN. Pass `--lan-control` / `--auth-token` / `--allow-origin` for authenticated LAN Control access (see [`docs/control-api.md`](docs/control-api.md) and [`SECURITY.md`](SECURITY.md)). `connekt-hub` handles `SIGINT` and Unix `SIGTERM` cleanly, tearing down Bonjour children and `adb reverse` tunnels before exit.
 
-### 2. Connect a Device (Mobile & Web Peers)
+**Try it on one computer.** Keep the full Hub running and open [the browser peer](http://127.0.0.1:9527/m) in a tab. It connects automatically and echoes requests. Skip to step 3 and run the Node.js or Python example in a second terminal. With only this tab connected, you should see `ping`.
 
-> Peer SDKs target the PC Hub by default (`Target.PC` / `Target.pc`).
+### 2. Connect your own app (optional)
+
+Use one of these alternatives to the browser demo. Register the handler once and keep the app running. Call `echo.cancel()` to stop handling requests.
 
 <details open>
 <summary><strong>iOS — Swift (<code>Connekt</code> / <code>ConnektNoOp</code>)</strong> &nbsp;&middot;&nbsp; SwiftPM, 0 deps</summary>
 
-Add via Swift Package Manager (`Package.swift` or Xcode → *Add Package Dependencies*):
+Add the local checkout in Xcode or adjust this path in `Package.swift`.
 
 ```swift
-.package(url: "https://github.com/K0ST/Connekt.git", from: "0.1.0")
+.package(path: "../Connekt")
 ```
 
-Link `Connekt` in Debug builds and `ConnektNoOp` in Release builds:
+Link `Connekt` for this example. If a separate release target links only the stub, import `ConnektNoOp` there.
 
 ```swift
 import Connekt
 
-// Start over USB (pass `{ $0.enableLan = true }` for Wi-Fi failover)
+let echo = Connekt.channel("echo").onRequest { request in
+    request.payload
+}
 Connekt.start()
-
-// 1. Message
-Connekt.channel("telemetry").post("{\"fps\":60}")
-
-// 2. Request / Response
-let response = try await Connekt.channel("echo").request("ping")
-
-// 3. Binary Stream
-let stream = try await Connekt
-    .channel("files")
-    .openStream(meta: ["mime": "image/png"])
-try await stream.writeFrom(fileURL: fileURL)
-stream.close()
 ```
 
 </details>
@@ -146,31 +142,18 @@ stream.close()
 <details>
 <summary><strong>Android — Kotlin (<code>dev.mobra.connekt:connekt-sdk</code>)</strong> &nbsp;&middot;&nbsp; Maven Central, auto-init over ADB</summary>
 
-Add from Maven Central to `build.gradle.kts`:
+Use [the Demo settings](examples/android-demo/settings.gradle.kts) to include the local `clients/android` build. Adjust the path, then add these dependencies to your app.
 
 ```kotlin
-debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
-releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:0.1.0")
+debugImplementation("dev.mobra.connekt:connekt-sdk:local")
+releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:local")
 ```
 
 ```kotlin
 import dev.mobra.connekt.Connekt
 
-// 1. Message
-Connekt.channel("telemetry").post("""{"fps":60}""")
-
-// 2. Request / Response
-val response = Connekt.channel("echo").request("ping")
-
-// 3. Binary Stream
-val out = Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png"))
-try {
-    file.inputStream().use { out.writeFrom(it) }
-    out.close()
-} catch (t: Throwable) {
-    out.abort("File transfer failed")
-    throw t
-}
+// Register after auto-initialization, for example in Activity.onCreate().
+val echo = Connekt.channel("echo").onRequest { request -> request.payload }
 ```
 
 </details>
@@ -179,61 +162,46 @@ try {
 <summary><strong>Browser / H5 — TypeScript (<code>@connekt/client/peer</code>)</strong> &nbsp;&middot;&nbsp; npm or zero-install <code>/sdk/connekt-peer.js</code></summary>
 
 ```bash
-npm install @connekt/client
+npm install /path/to/Connekt/clients/js
 ```
 
 ```ts
-import { Connekt, Target } from "@connekt/client/peer";
+import { Connekt } from "@connekt/client/peer";
 
-await Connekt.connect(); // auto-resolves ?hub=... or same-origin /ws
-
-// 1. Message
-Connekt.channel("telemetry").post("ready");
-
-// 2. Request / Response
-const response = await Connekt.channel("echo").request("ping");
-
-// 3. Binary Stream
-const stream = Connekt
-  .channel("files")
-  .openStream(Target.PC, { mime: file.type });
-await stream.writeFromBlob(file);
-stream.close();
+// On a phone, replace 127.0.0.1 with the PC's LAN address.
+const echo = Connekt.channel("echo").onRequest(request => request.payload);
+await Connekt.connect({ url: "ws://127.0.0.1:9527/ws" });
 ```
 
 </details>
 
-### 3. Control from PC (Host SDKs)
+### 3. Send a request from the PC
 
-> Control SDKs take an explicit target first — a single peer, a subset `[peerA, peerB]`, or `"*"`.
+Use `requestTo(peerId, "ping")` to ask one device for a reply. Python and Rust spell it `request_to`. On Android, iOS and the browser peer, `request("ping")` is a shortcut for asking the PC.
+
+In your own project, replace `/path/to/Connekt` with the path to your checkout. These examples call the first connected peer on the Hub from step 1. With multiple devices, select the intended `peer_id` from the list.
 
 <details open>
 <summary><strong>TypeScript — <code>@connekt/client</code></strong> &nbsp;&middot;&nbsp; npm, Node 22.6+ / Browser, 0 deps</summary>
 
 ```bash
-npm install @connekt/client
+npm install /path/to/Connekt/clients/js
 ```
 
+Save as `ping.mjs` and run `node ping.mjs`.
+
 ```ts
-import { spawnDaemon } from "@connekt/client/sidecar";
+import { ConnektClient } from "@connekt/client";
 
-const daemon = await spawnDaemon({ binaryPath: "./connekt-hub" });
-const { client } = daemon;
-
-// 1. Multicast Message
-await client.channel("notice").send([peerA, peerB], "sync");
-
-// 2. Request / Response
-const response = await client.channel("echo").request(peerA, "ping");
-
-// 3. Binary Stream
-const stream = client
-  .channel("files")
-  .openStream(peerA, { mime: "image/png" });
-await stream.write(pngBytes);
-stream.close();
-
-await daemon.stop();
+const client = await ConnektClient.connect();
+try {
+  const peer = (await client.refreshPeers()).find(p => p.transports.length > 0);
+  if (!peer) throw new Error("Open http://127.0.0.1:9527/m first");
+  const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");
+  console.log(reply.text); // ping
+} finally {
+  client.close();
+}
 ```
 
 </details>
@@ -242,63 +210,50 @@ await daemon.stop();
 <summary><strong>Python 3.9+ — <code>connekt</code></strong> &nbsp;&middot;&nbsp; PyPI, stdlib only, 0 deps</summary>
 
 ```bash
-pip install connekt
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install /path/to/Connekt/clients/python
 ```
 
 ```python
-from connekt import spawn_daemon
+from connekt import ConnektClient
 
-with spawn_daemon(binary_path="./connekt-hub") as daemon:
-    client = daemon.client
-
-    # 1. Multicast Message
-    client.channel("notice").send([peer_a, peer_b], "sync")
-
-    # 2. Request / Response
-    response = client.channel("echo").request(peer_a, "ping")
-
-    # 3. Binary Stream
-    with client.channel("files").open_stream(
-        peer_a, {"mime": "image/png"}
-    ) as stream:
-        stream.write(png_bytes)
+with ConnektClient() as client:
+    peer = next((p for p in client.refresh_peers() if p.transports), None)
+    if peer is None:
+        raise SystemExit("Open http://127.0.0.1:9527/m first")
+    reply = client.channel("echo").request_to(peer.peer_id, "ping")
+    print(reply.text)  # ping
 ```
-
-For an already-running Hub, connect directly with `ConnektClient("http://127.0.0.1:9527")`.
 
 </details>
 
 <details>
 <summary><strong>Rust — <code>connekt-core</code></strong> &nbsp;&middot;&nbsp; crates.io, embed Hub in-process</summary>
 
+This program runs its own USB Hub. Stop the standalone Hub first, then send an `echo` request from a mobile app to the PC.
+
 ```bash
-cargo add connekt-core
+cargo add --path /path/to/Connekt/server/connekt-core
+cargo add tokio --features full
 ```
 
 ```rust
+use connekt_core::{AdbConfig, ConnektHub, UsbmuxConfig};
 use std::time::Duration;
-use connekt_core::{AdbConfig, ConnektHub, StreamMeta, UsbmuxConfig};
 
-let hub = ConnektHub::builder()
-    .with_adb(AdbConfig::default())
-    .with_usbmux(UsbmuxConfig::default())
-    .start()
-    .await?;
-
-// 1. Multicast Message
-hub.channel("notice").send([peer_a, peer_b], "sync").await?;
-
-// 2. Request / Response
-let response = hub
-    .channel("echo")
-    .request(peer_a, "ping", Duration::from_secs(5))
-    .await?;
-
-// 3. Binary Stream
-let meta = StreamMeta::from([("mime".into(), "image/png".into())]);
-let stream = hub.channel("files").open_stream(peer_a, meta).await?;
-stream.write(png_bytes).await?;
-stream.close().await?;
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let hub = ConnektHub::builder()
+        .with_adb(AdbConfig::default())
+        .with_usbmux(UsbmuxConfig::default())
+        .start()
+        .await?;
+    hub.channel("echo").on_request(|req| async move { Ok(req.payload) }).await;
+    tokio::signal::ctrl_c().await?;
+    hub.shutdown_and_wait(Duration::from_secs(2)).await;
+    Ok(())
+}
 ```
 
 </details>
@@ -359,6 +314,7 @@ https://github.com/user-attachments/assets/e61a7d17-290c-45a5-91a8-f825af0a686d
 Isolated reference apps live under [`examples/`](examples/) and share five live scenes (**Live Topology**, **File Drop**, **Live Video**, **Ember Arena**, **Neon Pong**):
 
 - **[`examples/web-demo`](examples/web-demo/)** — PC Web Debugger (`/`) and zero-install H5 Companion (`/m`).
+  File Drop in each browser tab shares 128 MiB across incoming files and keeps up to 20 recent entries with up to 128 MiB of downloads. Save important downloads before older entries expire. For larger files, stream to disk with a native SDK.
 - **[`examples/android-demo`](examples/android-demo/)** — Jetpack Compose app with side-by-side `appA` / `appB` flavors on one unrooted phone.
 - **[`examples/ios-demo`](examples/ios-demo/)** — SwiftUI app (`ConnektDemo.xcodeproj`) over `usbmuxd` USB and LAN/Bonjour.
 
@@ -372,13 +328,18 @@ make demo-ios       # Open iOS demo in Xcode (or `make ios-sim` for Simulator)
 
 ## Development & Verification
 
+The full check needs Rust, Node.js 22.13+ for the source build, Python 3.9+, JDK 17 and the Android SDK. On macOS it also runs Swift tests. For a single SDK, use the individual commands below. Run `npm ci --prefix docs` once before building the docs.
+
 ```bash
 make check          # Build & test Rust, TS, Python, Android (+No-Op), and iOS SwiftPM
+make check-release  # Test the candidate packages and run the three-phone checks on macOS
 make release-local  # Package & consumer-verify every SDK locally
 make docs-build     # Build VitePress documentation site
 ```
 
-Run individual categorized test suites per component:
+Before tagging a release, follow the [release checklist](docs/guide/release-checks.md). It covers two Android phones, an iPhone and a Web peer. Use `make check-release INSTALL=1` to update both Android demos on each test phone. Add `UNPLUG=1` to test a physical iPhone cable change during a file transfer.
+
+Run individual test suites per component:
 
 ```bash
 # Rust Hub & Core (protocol_interop, session_reliability, request_lifecycle, limits_and_backpressure, stream_integration, security_policy, process_lifecycle)
@@ -400,6 +361,16 @@ cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-feature
 # iOS / macOS SwiftPM (Connekt & ConnektNoOp)
 swift test --package-path . && swift test --package-path clients/ios
 ```
+
+### Test on an Android phone
+
+After `make check`, stop any standalone Hub using the default USB port. The test starts its own Hub. Use the serial shown in `adb devices` to choose the phone.
+
+```bash
+python3 tools/check/e2e-device.py --serial SERIAL --install --launch --primary-app a
+```
+
+This installs both debug demos and brings A to the foreground. For later runs, omit `--install`. Use `--primary-app b` to switch the foreground app. If Android pauses a background demo, open it again to resume communication.
 
 ### Repository Structure
 

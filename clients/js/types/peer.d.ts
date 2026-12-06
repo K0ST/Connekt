@@ -125,9 +125,16 @@ export declare function resolveHubUrl(explicitUrl?: string, useCache?: boolean, 
 export declare class ConnektPeerChannel {
   readonly name: string;
   constructor(name: string, peerProvider: () => ConnektPeer);
-  post(data: PayloadInput, to?: TargetInput): boolean;
-  send(data: PayloadInput, to?: TargetInput): Promise<void>;
-  request(data?: PayloadInput, to?: string, timeoutMs?: number): Promise<Payload>;
+  postTo(to: TargetInput, data: PayloadInput): boolean;
+  sendTo(to: TargetInput, data: PayloadInput): Promise<void>;
+  broadcast(data: PayloadInput): Promise<void>;
+  requestTo(to: string, data?: PayloadInput, timeoutMs?: number): Promise<Payload>;
+  /** Tries to send to the PC immediately. */
+  post(data: PayloadInput): boolean;
+  /** Sends to the PC. */
+  send(data: PayloadInput): Promise<void>;
+  /** Requests a reply from the PC. */
+  request(data?: PayloadInput, timeoutMs?: number): Promise<Payload>;
   openStream(to?: TargetInput, meta?: StreamMeta): OutboundStream;
   onMessage(listener: MessageListener): Subscription;
   onRequest(handler: RequestHandler): Subscription;

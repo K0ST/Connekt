@@ -2,7 +2,7 @@
 
 - Root `ConnektClient`: `connect`, `close`, `health`, `peers`, `refresh_peers`, `on_peers_changed`,
   `subscribe_filter`, `channel(name)`, and `on_any_message`
-- Channel `ConnektChannel`: `send`, `request`, `on_message`, `on_request`
+- Channel `ConnektChannel`: `send_to`, `broadcast`, `request_to`, `open_stream`, `on_message`, `on_request`, `on_stream`
 - Unified `Payload` (`.bytes`, `.text`, `.json()`), `Target.ALL`, and `Subscription.cancel()`
 """
 
@@ -203,6 +203,17 @@ def _to_raw_bytes(value: PayloadInput) -> bytes:
     return value.encode("utf-8")
 
 
+def _wire_target(dst: TargetInput) -> Union[str, List[str]]:
+    if isinstance(dst, str):
+        if dst.strip():
+            return dst
+    elif isinstance(dst, Sequence):
+        peers = list(dst)
+        if peers and all(isinstance(peer, str) and peer.strip() for peer in peers):
+            return peers
+    raise ConnektError("INVALID_REQUEST", "Select at least one destination")
+
+
 class OutboundStream:
     """Sender handle for a 0-RTT unidirectional outbound stream over binary Control WS frames."""
 
@@ -212,6 +223,9 @@ class OutboundStream:
         self.channel = channel
         self._closed = False
         self._remote_error: Optional[ConnektError] = None
+        # Serialize whole writes and EOF. A remote close must still be able to
+        # interrupt a blocked write, so it only takes the short-lived state lock.
+        self._write_lock = threading.Lock()
         self._lock = threading.Lock()
 
     def __enter__(self) -> "OutboundStream":
@@ -234,7 +248,10 @@ class OutboundStream:
             self._remote_error = ConnektError(code, message)
 
     def write(self, data: PayloadInput) -> None:
-        raw = _to_raw_bytes(data)
+        with self._write_lock:
+            self._write(_to_raw_bytes(data))
+
+    def _write(self, raw: bytes) -> None:
         with self._lock:
             if self._closed:
                 raise self._remote_error or ConnektError("STREAM_CANCELLED", "Stream is already closed")
@@ -242,30 +259,34 @@ class OutboundStream:
             with self._lock:
                 if self._closed:
                     raise self._remote_error or ConnektError("STREAM_CANCELLED", "Stream closed mid-write")
-            self._client._send_stream_chunk(
-                self.stream_id, raw[offset : offset + DEFAULT_STREAM_CHUNK_SIZE]
-            )
+            try:
+                self._client._send_stream_chunk(
+                    self.stream_id, raw[offset : offset + DEFAULT_STREAM_CHUNK_SIZE]
+                )
+            except (ConnektError, OSError) as exc:
+                reason = "Write interrupted. The stream may contain partial data"
+                self.abort(reason)
+                raise ConnektError("STREAM_CANCELLED", f"{reason}. {exc}") from exc
 
     def try_write(self, data: PayloadInput) -> bool:
-        """False means no chunks were sent. A failed send aborts the stream and raises
-        ConnektError with code STREAM_CANCELLED. Retry on a new stream.
-        """
-        if self.is_closed:
+        """Return False without sending if closed or another writer is active."""
+        if not self._write_lock.acquire(blocking=False):
             return False
         try:
-            self.write(data)
+            if self.is_closed:
+                return False
+            self._write(_to_raw_bytes(data))
             return True
-        except (ConnektError, OSError) as exc:
-            reason = "Write interrupted. The stream may contain partial data"
-            self.abort(reason)
-            raise ConnektError("STREAM_CANCELLED", f"{reason}. {exc}") from exc
+        finally:
+            self._write_lock.release()
 
     def close(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-        self._client._close_outbound_stream(self.stream_id, True)
+        with self._write_lock:
+            with self._lock:
+                if self._closed:
+                    return
+                self._closed = True
+            self._client._close_outbound_stream(self.stream_id, True)
 
     def abort(self, reason: str = "aborted") -> None:
         with self._lock:
@@ -299,6 +320,7 @@ class InboundStream:
         self._buffered_bytes = 0
         self._closed = False
         self._cancelled = False
+        self._reading = False
         self._error: Optional[ConnektError] = None
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
@@ -365,7 +387,7 @@ class InboundStream:
             self._chunks.clear()
             self._buffered_bytes = 0
             self._cond.notify_all()
-        self._client._terminate_inbound_stream(self.stream_id, "STREAM_REJECTED", reason)
+        self._client._terminate_inbound_stream(self, "STREAM_REJECTED", reason)
 
     def cancel(self, reason: str = "cancelled") -> None:
         with self._cond:
@@ -376,9 +398,13 @@ class InboundStream:
             self._chunks.clear()
             self._buffered_bytes = 0
             self._cond.notify_all()
-        self._client._terminate_inbound_stream(self.stream_id, "STREAM_CANCELLED", reason)
+        self._client._terminate_inbound_stream(self, "STREAM_CANCELLED", reason)
 
     def __iter__(self) -> Iterator[Payload]:
+        with self._cond:
+            if self._reading:
+                raise ConnektError("INVALID_REQUEST", "A stream can only have one active reader")
+            self._reading = True
         try:
             while True:
                 with self._cond:
@@ -396,33 +422,39 @@ class InboundStream:
                         return
                 yield item
         finally:
-            if not self.is_finished:
-                self.cancel("iterator exited before EOF")
-            else:
+            try:
+                if not self.is_finished:
+                    self.cancel("iterator exited before EOF")
+            finally:
                 with self._cond:
+                    self._reading = False
                     self._chunks.clear()
                     self._buffered_bytes = 0
                     self._cond.notify_all()
 
 
 class ConnektChannel:
-    """Channel-scoped handle exposing send, request, open_stream, on_message, on_request, on_stream."""
+    """Sends messages, requests, and streams on one PC control channel."""
 
     def __init__(self, client: "ConnektClient", name: str) -> None:
         self._client = client
         self.name = name
 
-    def send(self, to: TargetInput, data: PayloadInput) -> int:
-        """Sends unidirectional DATA to `to` (a single `peer_id`, a sequence of peers, or `Target.ALL`)."""
+    def send_to(self, to: TargetInput, data: PayloadInput) -> int:
+        """Send to one peer, a sequence of peers, or a dynamic target. Return the delivery count."""
         return self._client._send(to, self.name, data)
 
-    def request(
+    def broadcast(self, data: PayloadInput) -> int:
+        """Send to every connected peer and return the delivery count."""
+        return self.send_to(Target.ALL, data)
+
+    def request_to(
         self,
         to: str,
         data: PayloadInput = "",
         timeout_ms: Optional[int] = None,
     ) -> Payload:
-        """Sends a REQ command to `to` and returns a unified `Payload` response."""
+        """Request one reply from a single peer."""
         return self._client._request(to, self.name, data, timeout_ms=timeout_ms)
 
     def open_stream(
@@ -578,10 +610,28 @@ class ConnektClient:
         if self._token is not None:
             ws_url = f"{ws_url}?token={urllib.parse.quote(self._token, safe='')}"
             ws_headers = {"Authorization": f"Bearer {self._token}"}
+
+        def _track_upgrade(sock: socket.socket) -> None:
+            # There is no WebSocket to close yet. Interrupt TLS or HTTP reads directly.
+            def _interrupt(_err: ConnektError) -> None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            with self._lock:
+                if self._connect_gen != gen:
+                    raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
+                self._pending_connect_cancels[gen] = _interrupt
+
         try:
-            ws = SimpleWebSocket.connect(self._scoped_url(ws_url), timeout=max(0.001, timeout), headers=ws_headers)
+            ws = SimpleWebSocket.connect(
+                self._scoped_url(ws_url), timeout=max(0.001, deadline - time.monotonic()),
+                headers=ws_headers, on_socket=_track_upgrade,
+            )
         except Exception as exc:
             with self._lock:
+                self._pending_connect_cancels.pop(gen, None)
                 cancelled = self._connect_gen != gen
             if cancelled:
                 raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
@@ -594,11 +644,12 @@ class ConnektClient:
                     raise ConnektError("FORBIDDEN", "Hub denied control access (HTTP 403)") from exc
             elif isinstance(exc, (socket.timeout, TimeoutError)):
                 raise ConnektError("TIMEOUT", "Timed out connecting to Hub") from exc
-            elif isinstance(exc, OSError):
+            elif isinstance(exc, (OSError, EOFError)):
                 raise ConnektError("PEER_OFFLINE", "Cannot reach Hub. Check its address and whether it is running.") from exc
             raise
 
         with self._lock:
+            self._pending_connect_cancels.pop(gen, None)
             cancelled = self._connect_gen != gen
             if not cancelled:
                 self._in_flight_ws[gen] = ws
@@ -618,6 +669,32 @@ class ConnektClient:
                     ready_error = err
                     ready_event.set()
 
+        def _register_handlers() -> None:
+            # Send only after checking the Hub's first snapshot. Keep the socket
+            # private until the registrations match even if handlers change mid-send.
+            registered: set[str] = set()
+            advertised: Optional[str] = None
+            while True:
+                with self._lock:
+                    if self._connect_gen != gen or self._reader_thread is not threading.current_thread():
+                        raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
+                    desired = set(self._stream_handlers)
+                    subscription = self._subscription_json()
+                    if desired == registered and subscription == advertised:
+                        self._in_flight_ws.pop(gen, None)
+                        self._ws = ws
+                        return
+                if time.monotonic() >= deadline:
+                    raise ConnektError("TIMEOUT", "Timed out registering control handlers")
+                if subscription != advertised:
+                    ws.send_text(subscription)
+                    advertised = subscription
+                for ch in registered - desired:
+                    ws.send_text(json.dumps({"action": "unregister_stream", "ch": ch}))
+                for ch in desired - registered:
+                    ws.send_text(json.dumps({"action": "register_stream", "ch": ch}))
+                registered = desired
+
         def _read_loop() -> None:
             nonlocal ready_ok, ready_error
             loop_error: Optional[Exception] = None
@@ -628,7 +705,7 @@ class ConnektClient:
                         break
                     opcode, raw = item
                     if opcode == OPCODE_BINARY:
-                        if len(raw) >= 4:
+                        if ready_ok and len(raw) >= 4:
                             sid = struct.unpack(">I", raw[:4])[0]
                             with self._lock:
                                 if self._connect_gen != gen or self._ws is not ws:
@@ -637,7 +714,7 @@ class ConnektClient:
                             if inbound is not None:
                                 if not inbound._try_push_chunk(raw[4:]):
                                     self._terminate_inbound_stream(
-                                        sid,
+                                        inbound,
                                         "STREAM_CANCELLED",
                                         f"Inbound stream {sid} receive buffer overflow",
                                     )
@@ -650,7 +727,14 @@ class ConnektClient:
                             _cancel_pending(ConnektError("APP_ID_MISMATCH", "The app ID does not match this Hub"))
                             ws.close()
                             break
-                        parsed = [PeerInfo.from_dict(p) for p in msg.get("peers", [])]
+                        peers = msg.get("peers")
+                        if not isinstance(peers, list):
+                            raise ValueError("peer_list requires a peers array")
+                        parsed = [PeerInfo.from_dict(p) for p in peers]
+                        if any(not isinstance(p.peer_id, str) or not p.peer_id.strip() for p in parsed):
+                            raise ValueError("peer_list contains an invalid peer ID")
+                        if not ready_ok:
+                            _register_handlers()
                         with self._lock:
                             if self._connect_gen != gen or self._ws is not ws:
                                 break
@@ -670,7 +754,9 @@ class ConnektClient:
             finally:
                 with ready_lock:
                     if not ready_ok and ready_error is None:
-                        if loop_error is not None:
+                        if isinstance(loop_error, ConnektError):
+                            ready_error = loop_error
+                        elif loop_error is not None:
                             ready_error = ConnektError(
                                 "INTERNAL_ERROR",
                                 f"Control WebSocket error before initial peer_list: {loop_error}",
@@ -682,6 +768,7 @@ class ConnektClient:
                             )
                         ready_event.set()
                 with self._lock:
+                    self._in_flight_ws.pop(gen, None)
                     if self._ws is ws:
                         self._ws = None
                         out_streams = list(self._outbound_streams.values())
@@ -697,49 +784,24 @@ class ConnektClient:
                     s._on_remote_close("PEER_OFFLINE", "Control WebSocket closed")
                 for s in in_streams:
                     s._push_close(False, "PEER_OFFLINE", "Control WebSocket closed")
+                ws.close()
 
         thread = threading.Thread(target=_read_loop, name="connekt-control-ws", daemon=True)
-        # Send outside the state lock so close() and subscriptions can still run.
-        # Only publish the socket when the last snapshot matches the current handlers.
-        registered: set[str] = set()
-        advertised: Optional[str] = None
         try:
-            while True:
-                with self._lock:
-                    if self._connect_gen != gen:
-                        raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
-                    desired = set(self._stream_handlers)
-                    subscription = self._subscription_json()
-                    if desired == registered and subscription == advertised:
-                        self._in_flight_ws.pop(gen, None)
-                        self._ws = ws
-                        self._reader_thread = thread
-                        self._pending_connect_cancels[gen] = _cancel_pending
-                        thread.start()
-                        break
-                if time.monotonic() >= deadline:
-                    raise ConnektError("TIMEOUT", "Timed out registering control handlers")
-                if subscription != advertised:
-                    ws.send_text(subscription)
-                    advertised = subscription
-                for ch in registered - desired:
-                    ws.send_text(json.dumps({"action": "unregister_stream", "ch": ch}))
-                for ch in desired - registered:
-                    ws.send_text(json.dumps({"action": "register_stream", "ch": ch}))
-                registered = desired
-        except Exception as exc:
+            with self._lock:
+                if self._connect_gen != gen:
+                    raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
+                self._reader_thread = thread
+                self._pending_connect_cancels[gen] = _cancel_pending
+                thread.start()
+        except Exception:
             with self._lock:
                 self._in_flight_ws.pop(gen, None)
-                cancelled = self._connect_gen != gen
+                self._pending_connect_cancels.pop(gen, None)
+                if self._reader_thread is thread:
+                    self._reader_thread = None
             ws.close()
-            if cancelled:
-                raise ConnektError("CLOSED", "ConnektClient closed during connect handshake") from exc
-            if isinstance(exc, ConnektError):
-                raise
-            raise ConnektError(
-                "INTERNAL_ERROR",
-                f"Control WebSocket failed before initial peer_list: {exc}",
-            ) from exc
+            raise
 
         try:
             remaining = max(0.0, deadline - time.monotonic())
@@ -840,11 +902,16 @@ class ConnektClient:
 
     def refresh_peers(self) -> List[PeerInfo]:
         """Fetches the latest online peer snapshot via HTTP REST and updates `peers`."""
+        with self._lock:
+            previous = self._peers
+            generation = self._connect_gen
         resp = self._http_json("GET", "/api/v1/peers")
         peers = [PeerInfo.from_dict(p) for p in resp.get("peers", [])]
         with self._lock:
-            self._peers = peers
-        return peers
+            # A live event or reconnect during the HTTP request supersedes this snapshot.
+            if self._peers is previous and self._connect_gen == generation:
+                self._peers = peers
+            return list(self._peers)
 
     def on_peers_changed(self, listener: Callable[[List[PeerInfo]], None]) -> Subscription:
         with self._lock:
@@ -895,7 +962,7 @@ class ConnektClient:
 
     def _send(self, dst: TargetInput, ch: str, value: PayloadInput) -> int:
         enc, raw = _encode_outbound(value)
-        wire_dst: Union[str, List[str]] = dst if isinstance(dst, str) else list(dst)
+        wire_dst = _wire_target(dst)
         resp = self._http_json(
             "POST",
             "/api/v1/send",
@@ -912,7 +979,7 @@ class ConnektClient:
         value: PayloadInput,
         timeout_ms: Optional[int] = None,
     ) -> Payload:
-        if not isinstance(dst, str) or not dst.strip() or dst == Target.ALL:
+        if not isinstance(dst, str) or not dst.strip() or dst.strip() == Target.ALL:
             raise ConnektError("INVALID_REQUEST", "Choose one connected peer for a request")
         enc, raw = _encode_outbound(value)
         effective_timeout = timeout_ms if timeout_ms is not None else self.default_timeout_ms
@@ -941,6 +1008,8 @@ class ConnektClient:
                 items = self._msg_listeners.get(ch)
                 if items and listener in items:
                     items.remove(listener)
+                    if not items:
+                        del self._msg_listeners[ch]
 
         return Subscription(_cancel)
 
@@ -970,7 +1039,7 @@ class ConnektClient:
         return Subscription(_cancel)
 
     def _open_stream(self, dst: TargetInput, ch: str, meta: Dict[str, str]) -> OutboundStream:
-        wire_dst: Union[str, List[str]] = dst if isinstance(dst, str) else list(dst)
+        wire_dst = _wire_target(dst)
         with self._lock:
             ws = self._ws
             if ws is None:
@@ -979,12 +1048,20 @@ class ConnektClient:
             self._stream_seq = ((sid + 2) & 0x7FFFFFFF) | 1
             stream = OutboundStream(self, sid, ch)
             self._outbound_streams[sid] = stream
-        ws.send_text(
-            json.dumps(
-                {"action": "stream_open", "strict_stream_ids": True, "stream_id": sid,
-                 "dst": wire_dst, "ch": ch, "meta": meta}
+        try:
+            ws.send_text(
+                json.dumps(
+                    {"action": "stream_open", "strict_stream_ids": True, "stream_id": sid,
+                     "dst": wire_dst, "ch": ch, "meta": meta}
+                )
             )
-        )
+        except Exception as exc:
+            with self._lock:
+                if self._outbound_streams.get(sid) is stream:
+                    del self._outbound_streams[sid]
+            if isinstance(exc, OSError):
+                raise ConnektError("PEER_OFFLINE", f"Control WebSocket write failed: {exc}") from exc
+            raise
         return stream
 
     def _send_stream_chunk(self, stream_id: int, data: bytes) -> None:
@@ -1047,9 +1124,13 @@ class ConnektClient:
 
         return Subscription(_cancel)
 
-    def _terminate_inbound_stream(self, stream_id: int, err_code: str, err_msg: str) -> None:
+    def _terminate_inbound_stream(self, stream: InboundStream, err_code: str, err_msg: str) -> None:
+        stream_id = stream.stream_id
         with self._lock:
-            self._inbound_streams.pop(stream_id, None)
+            # A late callback from a previous connection can reuse this ID.
+            if self._inbound_streams.get(stream_id) is not stream:
+                return
+            del self._inbound_streams[stream_id]
             ws = self._ws
         if ws is not None:
             try:

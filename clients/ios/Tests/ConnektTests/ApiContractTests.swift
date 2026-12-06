@@ -137,9 +137,12 @@ final class ApiContractTests: XCTestCase {
         XCTAssertFalse(ch.post("hello"))
         XCTAssertFalse(ch.post(Data("hello".utf8)))
         XCTAssertFalse(ch.post(Payload.of("hello")))
-        XCTAssertFalse(ch.post("hello", to: ["p1", "p2"]))
-        XCTAssertFalse(ch.post(Data("hello".utf8), to: ["p1"]))
-        XCTAssertFalse(ch.post(Payload.of("hello"), to: ["p1"]))
+        XCTAssertFalse(ch.postTo("p1", "hello"))
+        XCTAssertFalse(ch.postTo("p1", Data("hello".utf8)))
+        XCTAssertFalse(ch.postTo(Target.all, Payload.of("hello")))
+        XCTAssertFalse(ch.postTo(["p1", "p2"], "hello"))
+        XCTAssertFalse(ch.postTo(["p1"], Data("hello".utf8)))
+        XCTAssertFalse(ch.postTo(["p1"], Payload.of("hello")))
 
         Connekt.start { cfg in
             XCTAssertTrue(cfg.enableUsb)
@@ -193,5 +196,31 @@ final class ApiContractTests: XCTestCase {
         sub4.cancel()
         sub5.cancel()
         sub6.cancel()
+    }
+
+    func testAllStateAndPeerObserversFinishWhenClientIsReleased() async {
+        var client: ConnektClient? = ConnektClient()
+        let finished = expectation(description: "Observers finish when the client is released")
+        finished.expectedFulfillmentCount = 4
+        var consumers: [Task<Void, Never>] = []
+        for _ in 0..<2 {
+            let states = client!.stateStream
+            let peers = client!.peersStream
+            consumers.append(Task {
+                var snapshots: [ConnectionState] = []
+                for await state in states { snapshots.append(state) }
+                XCTAssertEqual(snapshots, [.disconnected])
+                finished.fulfill()
+            })
+            consumers.append(Task {
+                var snapshots: [[PeerInfo]] = []
+                for await list in peers { snapshots.append(list) }
+                XCTAssertEqual(snapshots, [[]])
+                finished.fulfill()
+            })
+        }
+        client = nil
+        await fulfillment(of: [finished], timeout: 0.5)
+        for consumer in consumers { consumer.cancel() }
     }
 }

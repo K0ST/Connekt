@@ -302,7 +302,7 @@ async fn usb_unplug_mid_file_stream_drops_inflight_bytes_replays_over_wifi_zero_
                 .expect("write download chunk");
             if idx % 8 == 0 {
                 hub_down
-                    .send("phone1/app", "ping_msg", format!("m-{idx}"))
+                    .send_to("phone1/app", "ping_msg", format!("m-{idx}"))
                     .await
                     .expect("send small data");
             }
@@ -525,7 +525,7 @@ async fn usb_half_open_blackhole_triggers_ack_stall_failover_under_1s() {
     let rpc_hub = hub.clone();
     let rpc_task = tokio::spawn(async move {
         rpc_hub
-            .request("phone2/app", "cmd", Bytes::from_static(b"ping"), Duration::from_secs(3))
+            .request_to("phone2/app", "cmd", Bytes::from_static(b"ping"), Duration::from_secs(3))
             .await
     });
     for chunk in expected.chunks(64 * 1024) {
@@ -616,7 +616,7 @@ async fn on_usb_disconnect_grace_window_resumes_stream_and_rpc_after_offline_gap
     let rpc_hub = hub.clone();
     let rpc_task = tokio::spawn(async move {
         rpc_hub
-            .request("phone3/app", "rpc", Bytes::from_static(b"during-gap"), Duration::from_secs(3))
+            .request_to("phone3/app", "rpc", Bytes::from_static(b"during-gap"), Duration::from_secs(3))
             .await
     });
     for chunk in expected.chunks(64 * 1024).skip(3) {
@@ -822,7 +822,7 @@ async fn new_session_id_and_grace_expiry_cleanly_abort_stale_sessions() {
     let hub_rpc_a = hub.clone();
     let rpc_a = tokio::spawn(async move {
         hub_rpc_a
-            .request("phone5/a", "cmd", Bytes::from_static(b"hi"), Duration::from_secs(3))
+            .request_to("phone5/a", "cmd", Bytes::from_static(b"hi"), Duration::from_secs(3))
             .await
     });
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -864,7 +864,7 @@ async fn new_session_id_and_grace_expiry_cleanly_abort_stale_sessions() {
     let hub_rpc_b = hub.clone();
     let rpc_b = tokio::spawn(async move {
         hub_rpc_b
-            .request("phone5/b", "cmd", Bytes::from_static(b"stale"), Duration::from_secs(3))
+            .request_to("phone5/b", "cmd", Bytes::from_static(b"stale"), Duration::from_secs(3))
             .await
     });
     tokio::time::sleep(Duration::from_millis(30)).await;

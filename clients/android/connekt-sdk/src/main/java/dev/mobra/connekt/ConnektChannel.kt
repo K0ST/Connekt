@@ -4,106 +4,100 @@ import dev.mobra.connekt.protocol.IncomingMessage
 import dev.mobra.connekt.protocol.IncomingRequest
 
 /**
- * Channel-scoped messaging handle providing the 5 core communication verbs:
- * `post`, `send`, `request` (+ `requestAsync`), `onMessage`, and `onRequest`.
- *
- * Outbound calls default to [Target.PC]. Pass another `peerId` for peer-to-peer routing
- * or [Target.ALL] to broadcast unidirectional data.
+ * Send to the computer with [send], [post], or [request]. Use [sendTo], [postTo],
+ * or [requestTo] to specify a destination. Use [broadcast] for a message to everyone.
  */
 class ConnektChannel internal constructor(
     val name: String,
     private val clientProvider: () -> ConnektClient?,
 ) {
-    /**
-     * Non-blocking fire-and-forget send.
-     * Drops the message and returns `false` immediately when offline or if the queue is full.
-     */
-    @JvmOverloads
-    fun post(data: ByteArray, to: String = Target.PC): Boolean =
+    /** Queue a message for the computer. Returns false when offline or the queue is full. */
+    fun post(data: ByteArray): Boolean = postTo(Target.PC, data)
+    fun post(data: String): Boolean = postTo(Target.PC, data)
+    fun post(data: Payload): Boolean = postTo(Target.PC, data)
+
+    /** Queue a message for one peer or a dynamic target such as [Target.ALL]. */
+    fun postTo(to: String, data: ByteArray): Boolean =
         clientProvider()?.postInternal(to, name, data) ?: false
+    fun postTo(to: String, data: String): Boolean = postTo(to, data.toByteArray(Charsets.UTF_8))
+    fun postTo(to: String, data: Payload): Boolean = postTo(to, data.bytes)
 
-    /** Non-blocking UTF-8 text overload of [post]. */
-    @JvmOverloads
-    fun post(text: String, to: String = Target.PC): Boolean =
-        post(text.toByteArray(Charsets.UTF_8), to)
-
-    /** Non-blocking [Payload] overload of [post]. */
-    @JvmOverloads
-    fun post(payload: Payload, to: String = Target.PC): Boolean =
-        post(payload.bytes, to)
-
-    /** Non-blocking multicast [post] to a subset of peers (single wire frame fanned out by PC Hub). */
-    fun post(data: ByteArray, to: Collection<String>): Boolean =
+    /** Queue one message for the selected peers. The Hub distributes it to the list. */
+    fun postTo(to: Collection<String>, data: ByteArray): Boolean =
         clientProvider()?.postManyInternal(to, name, data) ?: false
+    fun postTo(to: Collection<String>, data: String): Boolean = postTo(to, data.toByteArray(Charsets.UTF_8))
+    fun postTo(to: Collection<String>, data: Payload): Boolean = postTo(to, data.bytes)
 
-    /** Non-blocking multicast UTF-8 text overload of [post]. */
-    fun post(text: String, to: Collection<String>): Boolean =
-        post(text.toByteArray(Charsets.UTF_8), to)
+    /** Send to the computer, waiting for the write or a [ConnektException]. */
+    suspend fun send(data: ByteArray) = sendTo(Target.PC, data)
+    suspend fun send(data: String) = sendTo(Target.PC, data)
+    suspend fun send(data: Payload) = sendTo(Target.PC, data)
 
-    /** Non-blocking multicast [Payload] overload of [post]. */
-    fun post(payload: Payload, to: Collection<String>): Boolean =
-        post(payload.bytes, to)
-
-    /** Suspending reliable send. Throws [ConnektException] if offline or write fails. */
-    suspend fun send(data: ByteArray, to: String = Target.PC) {
-        val client = clientProvider()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Connekt SDK is not initialized")
-        client.sendInternal(to, name, data)
+    /** Send to one peer. The target may also be [Target.PC] or [Target.ALL]. */
+    suspend fun sendTo(to: String, data: ByteArray) {
+        requireClient().sendInternal(to, name, data)
     }
+    suspend fun sendTo(to: String, data: String) = sendTo(to, data.toByteArray(Charsets.UTF_8))
+    suspend fun sendTo(to: String, data: Payload) = sendTo(to, data.bytes)
 
-    /** Suspending UTF-8 text overload of [send]. */
-    suspend fun send(text: String, to: String = Target.PC) =
-        send(text.toByteArray(Charsets.UTF_8), to)
-
-    /** Suspending [Payload] overload of [send]. */
-    suspend fun send(payload: Payload, to: String = Target.PC) =
-        send(payload.bytes, to)
-
-    /** Suspending multicast reliable send to a subset of peers (single wire frame fanned out by PC Hub). */
-    suspend fun send(data: ByteArray, to: Collection<String>) {
-        val client = clientProvider()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Connekt SDK is not initialized")
-        client.sendManyInternal(to, name, data)
+    /** Send a single message to the selected peers. */
+    suspend fun sendTo(to: Collection<String>, data: ByteArray) {
+        requireClient().sendManyInternal(to, name, data)
     }
+    suspend fun sendTo(to: Collection<String>, data: String) = sendTo(to, data.toByteArray(Charsets.UTF_8))
+    suspend fun sendTo(to: Collection<String>, data: Payload) = sendTo(to, data.bytes)
 
-    /** Suspending multicast UTF-8 text overload of [send]. */
-    suspend fun send(text: String, to: Collection<String>) =
-        send(text.toByteArray(Charsets.UTF_8), to)
+    /** Send to all other online peers. */
+    suspend fun broadcast(data: ByteArray) = sendTo(Target.ALL, data)
+    suspend fun broadcast(data: String) = sendTo(Target.ALL, data)
+    suspend fun broadcast(data: Payload) = sendTo(Target.ALL, data)
 
-    /** Suspending multicast [Payload] overload of [send]. */
-    suspend fun send(payload: Payload, to: Collection<String>) =
-        send(payload.bytes, to)
+    /** Ask the computer and await a reply. Omitting data sends an empty request. */
+    suspend fun request(data: ByteArray = ByteArray(0), timeoutMs: Long = defaultTimeoutMs()): Payload =
+        requestTo(Target.PC, data, timeoutMs)
+    suspend fun request(data: String, timeoutMs: Long = defaultTimeoutMs()): Payload =
+        requestTo(Target.PC, data, timeoutMs)
+    suspend fun request(data: Payload, timeoutMs: Long = defaultTimeoutMs()): Payload =
+        requestTo(Target.PC, data, timeoutMs)
 
-    /** Suspending request-response returning a unified [Payload] (`.text` / `.bytes`). */
-    suspend fun request(
-        data: ByteArray = ByteArray(0),
-        to: String = Target.PC,
-        timeoutMs: Long = defaultTimeoutMs(),
-    ): Payload {
-        val client = clientProvider()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Connekt SDK is not initialized")
-        return client.requestInternal(to, name, data, timeoutMs)
-    }
+    /** Ask one peer and await a reply. A broadcast cannot be used for a request. */
+    suspend fun requestTo(to: String, data: ByteArray = ByteArray(0), timeoutMs: Long = defaultTimeoutMs()): Payload =
+        requireClient().requestInternal(to, name, data, timeoutMs)
+    suspend fun requestTo(to: String, data: String, timeoutMs: Long = defaultTimeoutMs()): Payload =
+        requestTo(to, data.toByteArray(Charsets.UTF_8), timeoutMs)
+    suspend fun requestTo(to: String, data: Payload, timeoutMs: Long = defaultTimeoutMs()): Payload =
+        requestTo(to, data.bytes, timeoutMs)
 
-    /** Suspending UTF-8 text overload of [request]. */
-    suspend fun request(
-        text: String,
-        to: String = Target.PC,
-        timeoutMs: Long = defaultTimeoutMs(),
-    ): Payload = request(text.toByteArray(Charsets.UTF_8), to, timeoutMs)
-
-    /** Suspending [Payload] overload of [request]. */
-    suspend fun request(
-        payload: Payload,
-        to: String = Target.PC,
-        timeoutMs: Long = defaultTimeoutMs(),
-    ): Payload = request(payload.bytes, to, timeoutMs)
-
-    /** Callback-based request for Java or non-coroutine callers. */
+    /** Callback version of [request] for callers outside a coroutine. */
     @JvmOverloads
     fun requestAsync(
-        data: ByteArray,
-        to: String = Target.PC,
+        data: ByteArray = ByteArray(0),
+        timeoutMs: Long = defaultTimeoutMs(),
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) = requestToAsync(Target.PC, data, timeoutMs, onSuccess, onError)
+
+    @JvmOverloads
+    fun requestAsync(
+        data: String,
+        timeoutMs: Long = defaultTimeoutMs(),
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) = requestToAsync(Target.PC, data, timeoutMs, onSuccess, onError)
+
+    @JvmOverloads
+    fun requestAsync(
+        data: Payload,
+        timeoutMs: Long = defaultTimeoutMs(),
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) = requestToAsync(Target.PC, data, timeoutMs, onSuccess, onError)
+
+    /** Callback version of [requestTo] for callers outside a coroutine. */
+    @JvmOverloads
+    fun requestToAsync(
+        to: String,
+        data: ByteArray = ByteArray(0),
         timeoutMs: Long = defaultTimeoutMs(),
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
@@ -116,15 +110,23 @@ class ConnektChannel internal constructor(
         client.requestAsyncInternal(to, name, data, timeoutMs, onSuccess, onError)
     }
 
-    /** Callback-based UTF-8 text overload of [requestAsync]. */
     @JvmOverloads
-    fun requestAsync(
-        text: String,
-        to: String = Target.PC,
+    fun requestToAsync(
+        to: String,
+        data: String,
         timeoutMs: Long = defaultTimeoutMs(),
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
-    ) = requestAsync(text.toByteArray(Charsets.UTF_8), to, timeoutMs, onSuccess, onError)
+    ) = requestToAsync(to, data.toByteArray(Charsets.UTF_8), timeoutMs, onSuccess, onError)
+
+    @JvmOverloads
+    fun requestToAsync(
+        to: String,
+        data: Payload,
+        timeoutMs: Long = defaultTimeoutMs(),
+        onSuccess: (Payload) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) = requestToAsync(to, data.bytes, timeoutMs, onSuccess, onError)
 
     /** Subscribes to unidirectional `DATA` messages on this channel. Call `cancel()` to unregister. */
     fun onMessage(listener: (IncomingMessage) -> Unit): Subscription {
@@ -140,15 +142,13 @@ class ConnektChannel internal constructor(
 
     /**
      * Opens a 0-RTT unidirectional outbound stream to a single target (`Target.PC`, `peerId`, or `Target.ALL`).
-     * Use `stream.use { ... }` to automatically send EOF when finished.
+     * Call [OutboundStream.close] on success and [OutboundStream.abort] on failure.
      */
     suspend fun openStream(
         to: String = Target.PC,
         meta: Map<String, String> = emptyMap(),
     ): OutboundStream {
-        val client = clientProvider()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Connekt SDK is not initialized")
-        return client.openStreamInternal(to, name, meta)
+        return requireClient().openStreamInternal(to, name, meta)
     }
 
     /**
@@ -159,9 +159,7 @@ class ConnektChannel internal constructor(
         to: Collection<String>,
         meta: Map<String, String> = emptyMap(),
     ): OutboundStream {
-        val client = clientProvider()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Connekt SDK is not initialized")
-        return client.openStreamManyInternal(to, name, meta)
+        return requireClient().openStreamManyInternal(to, name, meta)
     }
 
     /**
@@ -173,6 +171,9 @@ class ConnektChannel internal constructor(
         val client = clientProvider() ?: return Subscription {}
         return client.onStreamInternal(name, handler)
     }
+
+    private fun requireClient(): ConnektClient = clientProvider()
+        ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Connekt SDK is not initialized")
 
     private fun defaultTimeoutMs(): Long = clientProvider()?.defaultRequestTimeoutMs ?: 5_000L
 }

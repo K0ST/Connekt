@@ -1,9 +1,8 @@
 import Foundation
 
-/// Channel-scoped messaging handle mirroring Android `ConnektChannel`.
-///
-/// Outbound calls default to `Target.pc`. Pass another `peerId`, an array of `peerId`s,
-/// or `Target.all` for peer-to-peer / multicast / broadcast routing.
+/// Send to the computer with `send`, `post`, or `request`. For a specific destination,
+/// use `sendTo`, `postTo`, or `requestTo` with the destination first. Use `broadcast`
+/// to send a message to everyone.
 public final class ConnektChannel: @unchecked Sendable {
     public let name: String
     private let clientProvider: @Sendable () -> ConnektClient
@@ -13,88 +12,109 @@ public final class ConnektChannel: @unchecked Sendable {
         self.clientProvider = clientProvider
     }
 
-    // MARK: - Non-blocking fire-and-forget post
+    // MARK: - Non-blocking posts
 
-    @discardableResult
-    public func post(_ data: Data, to: String = Target.pc) -> Bool {
-        clientProvider().postInternal(channel: name, data: data, to: to)
-    }
+    /// Queue a message for the computer. Returns false if the message cannot be queued.
+    @discardableResult public func post(_ data: Data) -> Bool { postTo(Target.pc, data) }
+    @discardableResult public func post(_ text: String) -> Bool { postTo(Target.pc, text) }
+    @discardableResult public func post(_ payload: Payload) -> Bool { postTo(Target.pc, payload) }
 
+    /// Queue a message for a peer or a dynamic destination such as `Target.all`.
     @discardableResult
-    public func post(_ text: String, to: String = Target.pc) -> Bool {
-        post(Data(text.utf8), to: to)
-    }
-
-    @discardableResult
-    public func post(_ payload: Payload, to: String = Target.pc) -> Bool {
-        post(payload.bytes, to: to)
+    public func postTo(_ peerId: String, _ data: Data) -> Bool {
+        clientProvider().postInternal(channel: name, data: data, to: peerId)
     }
 
     @discardableResult
-    public func post(_ data: Data, to targets: [String]) -> Bool {
-        clientProvider().postManyInternal(channel: name, data: data, to: targets)
+    public func postTo(_ peerId: String, _ text: String) -> Bool {
+        postTo(peerId, Data(text.utf8))
     }
 
     @discardableResult
-    public func post(_ text: String, to targets: [String]) -> Bool {
-        post(Data(text.utf8), to: targets)
+    public func postTo(_ peerId: String, _ payload: Payload) -> Bool {
+        postTo(peerId, payload.bytes)
+    }
+
+    /// Queue one message for the Hub to distribute to the selected peers.
+    @discardableResult
+    public func postTo(_ peerIds: [String], _ data: Data) -> Bool {
+        clientProvider().postManyInternal(channel: name, data: data, to: peerIds)
     }
 
     @discardableResult
-    public func post(_ payload: Payload, to targets: [String]) -> Bool {
-        post(payload.bytes, to: targets)
+    public func postTo(_ peerIds: [String], _ text: String) -> Bool {
+        postTo(peerIds, Data(text.utf8))
     }
 
-    // MARK: - Reliable async send
-
-    public func send(_ data: Data, to: String = Target.pc) async throws {
-        try await clientProvider().sendInternal(channel: name, data: data, to: to)
+    @discardableResult
+    public func postTo(_ peerIds: [String], _ payload: Payload) -> Bool {
+        postTo(peerIds, payload.bytes)
     }
 
-    public func send(_ text: String, to: String = Target.pc) async throws {
-        try await send(Data(text.utf8), to: to)
+    // MARK: - Reliable async sends
+
+    /// Send to the computer.
+    public func send(_ data: Data) async throws { try await sendTo(Target.pc, data) }
+    public func send(_ text: String) async throws { try await sendTo(Target.pc, text) }
+    public func send(_ payload: Payload) async throws { try await sendTo(Target.pc, payload) }
+
+    /// Send to one peer, `Target.pc`, or `Target.all`.
+    public func sendTo(_ peerId: String, _ data: Data) async throws {
+        try await clientProvider().sendInternal(channel: name, data: data, to: peerId)
     }
 
-    public func send(_ payload: Payload, to: String = Target.pc) async throws {
-        try await send(payload.bytes, to: to)
+    public func sendTo(_ peerId: String, _ text: String) async throws {
+        try await sendTo(peerId, Data(text.utf8))
     }
 
-    public func send(_ data: Data, to targets: [String]) async throws {
-        try await clientProvider().sendManyInternal(channel: name, data: data, to: targets)
+    public func sendTo(_ peerId: String, _ payload: Payload) async throws {
+        try await sendTo(peerId, payload.bytes)
     }
 
-    public func send(_ text: String, to targets: [String]) async throws {
-        try await send(Data(text.utf8), to: targets)
+    /// Send one message for the Hub to distribute to the selected peers.
+    public func sendTo(_ peerIds: [String], _ data: Data) async throws {
+        try await clientProvider().sendManyInternal(channel: name, data: data, to: peerIds)
     }
 
-    public func send(_ payload: Payload, to targets: [String]) async throws {
-        try await send(payload.bytes, to: targets)
+    public func sendTo(_ peerIds: [String], _ text: String) async throws {
+        try await sendTo(peerIds, Data(text.utf8))
     }
 
-    // MARK: - Bidirectional RPC request
-
-    public func request(
-        _ data: Data = Data(),
-        to: String = Target.pc,
-        timeoutMs: Int? = nil
-    ) async throws -> Payload {
-        try await clientProvider().requestInternal(channel: name, data: data, to: to, timeoutMs: timeoutMs)
+    public func sendTo(_ peerIds: [String], _ payload: Payload) async throws {
+        try await sendTo(peerIds, payload.bytes)
     }
 
-    public func request(
-        _ text: String,
-        to: String = Target.pc,
-        timeoutMs: Int? = nil
-    ) async throws -> Payload {
-        try await request(Data(text.utf8), to: to, timeoutMs: timeoutMs)
+    /// Send to all other online peers.
+    public func broadcast(_ data: Data) async throws { try await sendTo(Target.all, data) }
+    public func broadcast(_ text: String) async throws { try await sendTo(Target.all, text) }
+    public func broadcast(_ payload: Payload) async throws { try await sendTo(Target.all, payload) }
+
+    // MARK: - Requests
+
+    /// Ask the computer. Omit the payload to send an empty request.
+    public func request(_ data: Data = Data(), timeoutMs: Int? = nil) async throws -> Payload {
+        try await requestTo(Target.pc, data, timeoutMs: timeoutMs)
     }
 
-    public func request(
-        _ payload: Payload,
-        to: String = Target.pc,
-        timeoutMs: Int? = nil
-    ) async throws -> Payload {
-        try await request(payload.bytes, to: to, timeoutMs: timeoutMs)
+    public func request(_ text: String, timeoutMs: Int? = nil) async throws -> Payload {
+        try await requestTo(Target.pc, text, timeoutMs: timeoutMs)
+    }
+
+    public func request(_ payload: Payload, timeoutMs: Int? = nil) async throws -> Payload {
+        try await requestTo(Target.pc, payload, timeoutMs: timeoutMs)
+    }
+
+    /// Ask one peer. Omit the timeout to use `ConnektConfig.defaultRequestTimeoutMs`.
+    public func requestTo(_ peerId: String, _ data: Data = Data(), timeoutMs: Int? = nil) async throws -> Payload {
+        try await clientProvider().requestInternal(channel: name, data: data, to: peerId, timeoutMs: timeoutMs)
+    }
+
+    public func requestTo(_ peerId: String, _ text: String, timeoutMs: Int? = nil) async throws -> Payload {
+        try await requestTo(peerId, Data(text.utf8), timeoutMs: timeoutMs)
+    }
+
+    public func requestTo(_ peerId: String, _ payload: Payload, timeoutMs: Int? = nil) async throws -> Payload {
+        try await requestTo(peerId, payload.bytes, timeoutMs: timeoutMs)
     }
 
     // MARK: - 0-RTT Unidirectional streams

@@ -17,21 +17,6 @@ struct BenchTabView: View {
     @State private var dirIndex: Int = 0 // 0 = Upload, 1 = Round-trip
     @State private var rateSlider: Double = 20
 
-    private var effectiveBenchTarget: String {
-        if benchTarget == Target.pc || store.otherPeers.contains(where: { $0.peerId == benchTarget }) {
-            return benchTarget
-        }
-        return Target.pc
-    }
-
-    private var effectiveEventTarget: String {
-        let cur = store.streamTarget
-        if cur == Target.pc || cur == Target.all || store.otherPeers.contains(where: { $0.peerId == cur }) {
-            return cur
-        }
-        return Target.pc
-    }
-
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
@@ -104,14 +89,14 @@ struct BenchTabView: View {
                 Spacer().frame(height: 6)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        Chip(label: "PC Hub", systemImage: "desktopcomputer", selected: effectiveBenchTarget == Target.pc) {
+                        Chip(label: "PC Hub", systemImage: "desktopcomputer", selected: benchTarget == Target.pc) {
                             benchTarget = Target.pc
                         }
                         ForEach(store.otherPeers, id: \.peerId) { p in
                             Chip(
                                 label: store.displayName(for: p.peerId, fallback: p.appName),
                                 platformIcon: p.platform,
-                                selected: effectiveBenchTarget == p.peerId
+                                selected: benchTarget == p.peerId
                             ) {
                                 benchTarget = p.peerId
                             }
@@ -148,7 +133,7 @@ struct BenchTabView: View {
                     }
                 } else if continuousMode == 1 {
                     PrimaryButton(title: "Start Continuous (\(sizeLabels[sizeIndex]))", systemImage: "bolt.fill", enabled: !store.benchRunning) {
-                        store.startContinuousBenchmark(target: effectiveBenchTarget, sizeKb: sizesKb[sizeIndex], mode: mode)
+                        store.startContinuousBenchmark(target: benchTarget, sizeKb: sizesKb[sizeIndex], mode: mode)
                     }
                 } else {
                     PrimaryButton(
@@ -156,7 +141,7 @@ struct BenchTabView: View {
                         systemImage: "bolt.fill",
                         enabled: !store.benchRunning
                     ) {
-                        Task { await store.runSingleBenchmark(target: effectiveBenchTarget, sizeKb: sizesKb[sizeIndex], mode: mode) }
+                        Task { await store.runSingleBenchmark(target: benchTarget, sizeKb: sizesKb[sizeIndex], mode: mode) }
                     }
                 }
             }
@@ -233,17 +218,17 @@ struct BenchTabView: View {
             Spacer().frame(height: 6)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    Chip(label: "PC Hub", systemImage: "desktopcomputer", selected: effectiveEventTarget == Target.pc) {
+                    Chip(label: "PC Hub", systemImage: "desktopcomputer", selected: store.streamTarget == Target.pc) {
                         store.streamTarget = Target.pc
                     }
-                    Chip(label: "All *", systemImage: "antenna.radiowaves.left.and.right", selected: effectiveEventTarget == Target.all) {
+                    Chip(label: "All *", systemImage: "antenna.radiowaves.left.and.right", selected: store.streamTarget == Target.all) {
                         store.streamTarget = Target.all
                     }
                     ForEach(store.otherPeers, id: \.peerId) { p in
                         Chip(
                             label: store.displayName(for: p.peerId, fallback: p.appName),
                             platformIcon: p.platform,
-                            selected: effectiveEventTarget == p.peerId
+                            selected: store.streamTarget == p.peerId
                         ) {
                             store.streamTarget = p.peerId
                         }
@@ -271,7 +256,7 @@ struct BenchTabView: View {
                 }
             } else {
                 PrimaryButton(title: "Start Live Events (\(Int(rateSlider)) Hz)", systemImage: "antenna.radiowaves.left.and.right") {
-                    store.startLiveEvents(rateHz: Int(rateSlider), target: effectiveEventTarget)
+                    store.startLiveEvents(rateHz: Int(rateSlider), target: store.streamTarget)
                 }
             }
         }
@@ -361,49 +346,50 @@ private let apiSections: [ApiSnippetSection] = [
         entries: [
             // Swift
             [
-                ApiEntryItem(signature: "Connekt.start { ... }", summary: "Initialize once at launch with USB (usbmuxd) & LAN Bonjour config."),
-                ApiEntryItem(signature: "Connekt.stateStream / Connekt.peersStream", summary: "AsyncStreams of live link status and every connected peer."),
-                ApiEntryItem(signature: "Connekt.transports.connectLan(wsUrl)", summary: "Attach optional LAN WebSocket for seamless USB-unplug failover."),
+                ApiEntryItem(signature: "Connekt.start()", summary: "Start USB-only usbmux peer by default (zero Local Network prompt)."),
+                ApiEntryItem(signature: "Connekt.stateStream / Connekt.peersStream", summary: "Watch connection status and device changes."),
+                ApiEntryItem(signature: "Connekt.transports.connectLan(wsUrl)", summary: "Attach optional LAN WebSocket link for seamless USB-unplug failover."),
             ],
             // Kotlin
             [
-                ApiEntryItem(signature: "Connekt.init(context) { ... }", summary: "Initialize once in Application.onCreate() with USB & LAN config."),
+                ApiEntryItem(signature: "Connekt.init(context) { ... }", summary: "Initialize SDK once in Application.onCreate() with ADB & LAN config."),
                 ApiEntryItem(signature: "Connekt.state / Connekt.peers", summary: "StateFlows of live link status and every connected peer."),
-                ApiEntryItem(signature: "Connekt.transports.connectLan(wsUrl)", summary: "Attach optional LAN WebSocket for seamless USB-unplug failover."),
+                ApiEntryItem(signature: "Connekt.transports.connectLan(wsUrl)", summary: "Attach optional LAN WebSocket link for USB failover."),
             ],
             // TS
             [
-                ApiEntryItem(signature: "const client = await connectSidecar()", summary: "Spawn managed connekt-hub on an ephemeral port and connect."),
-                ApiEntryItem(signature: "await client.peers()", summary: "Snapshot all online peers with name, model, and active links."),
-                ApiEntryItem(signature: "client.onPeersChanged(cb)", summary: "Subscribe to peer online, offline, and transport switch events."),
+                ApiEntryItem(signature: "await ConnektClient.connect({ baseUrl, token })", summary: "Connect to a running connekt-hub with optional Bearer/?token= auth."),
+                ApiEntryItem(signature: "await client.connect(timeoutMs?)", summary: "Wait for initial peer_list with an optional per-call timeout override."),
+                ApiEntryItem(signature: "await spawnDaemon({ binaryPath, token })", summary: "Spawn managed connekt-hub via @connekt/client/sidecar on an ephemeral port."),
+                ApiEntryItem(signature: "Connekt.connect({ url, onProtocolError })", summary: "Browser H5 Peer (@connekt/client/peer) with malformed-frame diagnostics."),
+                ApiEntryItem(signature: "client.peers / await client.refreshPeers()", summary: "Read live PeerInfo[] cache (p.app_name) or fetch snapshot via REST."),
             ],
             // Python
             [
-                ApiEntryItem(signature: "client = connect_sidecar()", summary: "Spawn managed connekt-hub and return a ready ConnektClient."),
-                ApiEntryItem(signature: "client.peers()", summary: "List online PeerInfo objects across USB and LAN."),
-                ApiEntryItem(signature: "client.on_peers_changed(cb)", summary: "Register callback for live peer join, leave, and link failover."),
+                ApiEntryItem(signature: "with ConnektClient(base_url, token=...) as client:", summary: "Connect to connekt-hub with optional Bearer/?token= auth and close cleanly."),
+                ApiEntryItem(signature: "client.connect(timeout=5.0)", summary: "Wait for initial peer_list; raises cleanly on close, error, or timeout."),
+                ApiEntryItem(signature: "with spawn_daemon(binary_path=..., token=...) as d:", summary: "Spawn managed connekt-hub on an ephemeral port and expose d.client."),
+                ApiEntryItem(signature: "client.peers / client.refresh_peers()", summary: "Live PeerInfo list property or REST refresh; on_peers_changed(cb) for updates."),
             ],
             // Rust
             [
-                ApiEntryItem(signature: "Hub::builder().enable_adb(19527).build()", summary: "Start embedded Hub with USB ADB/usbmux and LAN WebSocket."),
-                ApiEntryItem(signature: "hub.peers().await", summary: "Snapshot every connected peer and its active transports."),
-                ApiEntryItem(signature: "hub.subscribe_events()", summary: "Broadcast stream of PeerOnline / PeerUpdated / PeerOffline."),
+                ApiEntryItem(signature: "ConnektHub::builder().with_adb(...).with_usbmux(...).start().await?", summary: "Start an embedded Hub for Android and iOS over USB."),
+                ApiEntryItem(signature: "hub.list_peers().await", summary: "Includes reconnecting devices. Check transports before choosing a device."),
+                ApiEntryItem(signature: "hub.subscribe_events() / hub.shutdown_and_wait(...)", summary: "Observe PeerOnline/Updated/Offline events and drain cleanly on shutdown."),
             ],
         ],
         snippets: [
             """
-            // App init
             import Connekt
 
-            Connekt.start { cfg in
-                cfg.enableUsb = true
-                cfg.enableLan = true
-                cfg.appName = "Luna"
-            }
-
+            Connekt.start()
             let peers = Connekt.peers
             """,
             """
+            import dev.mobra.connekt.Connekt
+            import dev.mobra.connekt.Payload
+            import dev.mobra.connekt.Target
+
             // Application.onCreate()
             Connekt.init(this) {
                 enableAdb = true
@@ -414,26 +400,32 @@ private let apiSections: [ApiSnippetSection] = [
             val peers = Connekt.peers.value
             """,
             """
-            import { connectSidecar } from "@connekt/client";
+            import { ConnektClient, Target } from "@connekt/client";
 
-            const client = await connectSidecar();
-            const peers = await client.peers();
-            console.log(peers.map((p) => p.appName));
+            const client = await ConnektClient.connect();
+            try {
+              console.log(client.peers.map(p => p.app_name));
+              // Run the following examples here.
+            } finally {
+              client.close();
+            }
             """,
             """
-            from connekt import connect_sidecar
+            from connekt import ConnektClient, Target
 
-            with connect_sidecar() as client:
-                peers = client.peers()
-                print([p.app_name for p in peers])
+            with ConnektClient() as client:
+                print([p.app_name for p in client.peers])
+                # Run the following examples inside this block.
             """,
             """
-            // Embedded Rust Hub
-            let hub = Hub::builder()
-                .enable_adb(19527)
-                .build()
+            use connekt_core::{AdbConfig, ConnektHub, UsbmuxConfig};
+
+            let hub = ConnektHub::builder()
+                .with_adb(AdbConfig::default())
+                .with_usbmux(UsbmuxConfig::default())
+                .start()
                 .await?;
-            println!("online: {}", hub.peers().await.len());
+            println!("Known devices: {}", hub.list_peers().await.len());
             """,
         ]
     ),
@@ -444,33 +436,40 @@ private let apiSections: [ApiSnippetSection] = [
         entries: [
             // Swift
             [
-                ApiEntryItem(signature: "channel(ch).send(payload, to: Target.pc)", summary: "Async send of UTF-8 text or Data to any target."),
-                ApiEntryItem(signature: "channel(ch).post(payload, to: Target.all)", summary: "Non-blocking fire-and-forget post for high-rate events."),
-                ApiEntryItem(signature: "channel(ch).onMessage { msg in ... }", summary: "Subscribe to a channel; call sub.cancel() to unsubscribe."),
+                ApiEntryItem(signature: "try await channel(ch).send(data)", summary: "Send to the PC."),
+                ApiEntryItem(signature: "try await channel(ch).sendTo(to, data)", summary: "Send to one device or a list of device IDs."),
+                ApiEntryItem(signature: "try await channel(ch).broadcast(data)", summary: "Send to everyone."),
+                ApiEntryItem(signature: "channel(ch).post(data) / postTo(to, data)", summary: "Return immediately. False means the message was not queued."),
+                ApiEntryItem(signature: "channel(ch).onMessage { msg in ... }", summary: "Subscribe to incoming channel messages; returns cancellable Subscription."),
             ],
             // Kotlin
             [
-                ApiEntryItem(signature: "channel(ch).send(payload, to = Target.PC)", summary: "Suspend send of UTF-8 text or ByteArray to any target."),
-                ApiEntryItem(signature: "channel(ch).post(payload, to = Target.ALL)", summary: "Non-blocking fire-and-forget post for high-rate events."),
-                ApiEntryItem(signature: "channel(ch).onMessage { msg -> ... }", summary: "Subscribe to a channel; call sub.cancel() to unsubscribe."),
+                ApiEntryItem(signature: "channel(ch).send(data)", summary: "Send to the PC."),
+                ApiEntryItem(signature: "channel(ch).sendTo(to, data)", summary: "Send to one device or a list of device IDs."),
+                ApiEntryItem(signature: "channel(ch).broadcast(data)", summary: "Send to everyone."),
+                ApiEntryItem(signature: "channel(ch).post(data) / postTo(to, data)", summary: "Return immediately. False means the message was not queued."),
+                ApiEntryItem(signature: "channel(ch).onMessage { msg -> ... }", summary: "Subscribe to a named channel; call sub.cancel() to unsubscribe."),
             ],
             // TS
             [
-                ApiEntryItem(signature: "client.channel(ch).send(payload, { to })", summary: "Send text or Uint8Array to one peer, list, or Target.ALL."),
-                ApiEntryItem(signature: "client.channel(ch).onMessage(cb)", summary: "Subscribe to incoming channel messages."),
-                ApiEntryItem(signature: "sub.cancel()", summary: "Unsubscribe immediately and release handler resources."),
+                ApiEntryItem(signature: "await client.channel(ch).sendTo(to, data)", summary: "Send to one device or a list of device IDs."),
+                ApiEntryItem(signature: "await client.channel(ch).broadcast(data)", summary: "Send to all devices. Returns the number queued."),
+                ApiEntryItem(signature: "client.channel(ch).onMessage(cb)", summary: "Subscribe to incoming messages (isolated per listener); returns Subscription."),
+                ApiEntryItem(signature: "sub.cancel()", summary: "Unsubscribe immediately and release the listener."),
             ],
             // Python
             [
-                ApiEntryItem(signature: "client.channel(ch).send(payload, to=...)", summary: "Send str or bytes to one peer, list, or Target.ALL."),
-                ApiEntryItem(signature: "client.channel(ch).on_message(cb)", summary: "Subscribe to a channel; returns cancellable Subscription."),
-                ApiEntryItem(signature: "sub.cancel()", summary: "Stop receiving messages on this subscription."),
+                ApiEntryItem(signature: "client.channel(ch).send_to(to, data)", summary: "Send to one device or a list of device IDs."),
+                ApiEntryItem(signature: "client.channel(ch).broadcast(data)", summary: "Send to all devices. Returns the number queued."),
+                ApiEntryItem(signature: "client.channel(ch).on_message(cb)", summary: "Subscribe to incoming messages; returns cancellable Subscription."),
+                ApiEntryItem(signature: "sub.cancel()", summary: "Cancel subscription cleanly."),
             ],
             // Rust
             [
-                ApiEntryItem(signature: "hub.channel(ch).send(dst, bytes).await", summary: "Send raw bytes or UTF-8 payload to a peer or broadcast."),
-                ApiEntryItem(signature: "hub.channel(ch).on_message(handler)", summary: "Register async listener for incoming channel messages."),
-                ApiEntryItem(signature: "sub.cancel()", summary: "Drop or cancel subscription handle."),
+                ApiEntryItem(signature: "hub.channel(ch).send_to(to, data).await?", summary: "Send to one device or a list of device IDs."),
+                ApiEntryItem(signature: "hub.channel(ch).broadcast(data).await?", summary: "Send to all devices. Returns the number queued."),
+                ApiEntryItem(signature: "hub.channel(ch).on_message(handler).await", summary: "Add a message listener. Listeners run in order on each channel."),
+                ApiEntryItem(signature: "hub.clear_message_handlers(ch).await", summary: "Remove all message listeners for this channel."),
             ],
         ],
         snippets: [
@@ -480,8 +479,8 @@ private let apiSections: [ApiSnippetSection] = [
                 print(msg.src, msg.text)
             }
 
-            try await Connekt.channel("chat").send("hello", to: Target.all)
-            sub.cancel()
+            try await Connekt.channel("chat").broadcast("hello")
+            // Call sub.cancel() when you stop listening.
             """,
             """
             // Subscribe & broadcast
@@ -489,31 +488,26 @@ private let apiSections: [ApiSnippetSection] = [
                 println("${msg.src}: ${msg.text}")
             }
 
-            Connekt.channel("chat").send("hello", to = Target.ALL)
-            sub.cancel()
+            Connekt.channel("chat").broadcast("hello")
+            // Call sub.cancel() when you stop listening.
             """,
             """
-            // Subscribe & broadcast
-            const sub = client.channel("chat").onMessage((msg) => {
-              console.log(msg.src, msg.text);
-            });
-
-            await client.channel("chat").send("hello", { to: Target.ALL });
-            sub.cancel();
+            const chat = client.channel("chat");
+            const sub = chat.onMessage(msg => console.log(msg.src, msg.text));
+            await chat.broadcast("hello");
+            // Call sub.cancel() when you stop listening.
             """,
             """
-            # Subscribe & broadcast
-            sub = client.channel("chat").on_message(
-                lambda m: print(m.src, m.text)
-            )
-            client.channel("chat").send("hello", to=Target.ALL)
-            sub.cancel()
+            chat = client.channel("chat")
+            sub = chat.on_message(lambda m: print(m.src, m.text))
+            chat.broadcast("hello")
+            # Call sub.cancel() when you stop listening.
             """,
             """
-            // Broadcast message to all peers
-            hub.channel("chat")
-                .send(Target::All, b"hello")
-                .await?;
+            hub.channel("chat").on_message(|msg| {
+                println!("{}: {:?}", msg.src, msg.payload);
+            }).await;
+            hub.channel("chat").broadcast("hello").await?;
             """,
         ]
     ),
@@ -524,69 +518,76 @@ private let apiSections: [ApiSnippetSection] = [
         entries: [
             // Swift
             [
-                ApiEntryItem(signature: "channel(ch).request(data, to:, timeoutMs:)", summary: "Bidirectional async RPC returning Payload with automatic timeout."),
-                ApiEntryItem(signature: "channel(ch).onRequest { req in Payload }", summary: "Serve RPC calls; thrown errors return structured ERR."),
+                ApiEntryItem(signature: "try await channel(ch).request(data)", summary: "Ask the PC for a reply."),
+                ApiEntryItem(signature: "try await channel(ch).requestTo(to, data, timeoutMs: 5_000)", summary: "Ask one device for a reply."),
+                ApiEntryItem(signature: "channel(ch).onRequest { req in ... }", summary: "Register RPC handler callable from PC Hub or any other peer."),
             ],
             // Kotlin
             [
-                ApiEntryItem(signature: "channel(ch).request(data, to, timeoutMs)", summary: "Bidirectional RPC returning Payload with automatic timeout."),
-                ApiEntryItem(signature: "channel(ch).onRequest { req -> Payload }", summary: "Serve RPC calls; thrown errors return structured ERR."),
+                ApiEntryItem(signature: "channel(ch).request(data)", summary: "Ask the PC for a reply."),
+                ApiEntryItem(signature: "channel(ch).requestTo(to, data, timeoutMs = 5_000)", summary: "Ask one device for a reply."),
+                ApiEntryItem(signature: "channel(ch).onRequest { req -> Payload }", summary: "Register RPC handler; thrown exceptions return structured ERR."),
             ],
             // TS
             [
-                ApiEntryItem(signature: "client.channel(ch).request(data, { to, timeoutMs })", summary: "Await Payload reply (.text, .bytes, .json())."),
-                ApiEntryItem(signature: "client.channel(ch).onRequest(async (req) => ...)", summary: "Serve PC-side RPC handlers callable from mobile."),
+                ApiEntryItem(signature: "await client.channel(ch).requestTo(to, data, timeoutMs?)", summary: "Await Payload reply with .text, .bytes, and .json() helpers."),
+                ApiEntryItem(signature: "client.channel(ch).onRequest(async (req) => ...)", summary: "Serve PC-side RPC handlers callable from any connected peer."),
             ],
             // Python
             [
-                ApiEntryItem(signature: "client.channel(ch).request(data, to, timeout=...)", summary: "Synchronous RPC returning Payload (.text / .bytes / .json())."),
-                ApiEntryItem(signature: "client.channel(ch).on_request(handler)", summary: "Register PC-side RPC handler callable from mobile."),
+                ApiEntryItem(signature: "client.channel(ch).request_to(to, data, timeout_ms=3000)", summary: "Synchronous RPC returning Payload (.text / .bytes / .json())."),
+                ApiEntryItem(signature: "client.channel(ch).on_request(handler)", summary: "Register PC-side RPC handler callable from any connected peer."),
             ],
             // Rust
             [
-                ApiEntryItem(signature: "hub.channel(ch).request(peer, bytes, timeout).await", summary: "Issue multiplexed RPC with automatic req_id correlation."),
-                ApiEntryItem(signature: "hub.channel(ch).on_request(handler)", summary: "Handle incoming peer RPC calls directly in Rust."),
+                ApiEntryItem(signature: "hub.channel(ch).request_to(peer_id, bytes, Duration::from_secs(3)).await?", summary: "Multiplexed RPC returning Bytes with automatic req_id correlation."),
+                ApiEntryItem(signature: "hub.channel(ch).on_request(handler).await", summary: "Handle incoming peer RPC calls directly in Rust."),
             ],
         ],
         snippets: [
             """
-            // Register handler & invoke RPC
+            // Enable demo replies on the PC before calling echo.
             Connekt.channel("echo").onRequest { req in
                 Payload.of("echo:\\(req.text)")
             }
 
             let reply = try await Connekt.channel("echo")
-                .request("ping", to: Target.pc, timeoutMs: 3000)
+                .requestTo(Target.pc, "ping", timeoutMs: 3000)
+            print(reply.text)
             """,
             """
-            // Register handler & invoke RPC
+            // Enable demo replies on the PC before calling echo.
             Connekt.channel("echo").onRequest { req ->
                 Payload.of("echo:${req.text}")
             }
 
             val reply = Connekt.channel("echo")
-                .request("ping", to = Target.PC, timeoutMs = 3000)
+                .requestTo(Target.PC, "ping", timeoutMs = 3000)
+            println(reply.text)
             """,
             """
-            // Call mobile RPC handler from PC
-            const reply = await client.channel("echo").request("ping", {
-              to: peerId,
-              timeoutMs: 3000,
-            });
+            const peer = client.peers.find(p => p.transports.length);
+            if (!peer) throw new Error("Connect a device first");
+            const reply = await client.channel("echo").requestTo(peer.peer_id, "ping", 3000);
             console.log(reply.text);
             """,
             """
-            # Call mobile RPC handler from Python
-            reply = client.channel("echo").request(
-                "ping", to=peer_id, timeout=3.0
-            )
+            peer = next((p for p in client.peers if p.transports), None)
+            if peer is None:
+                raise RuntimeError("Connect a device first")
+            reply = client.channel("echo").request_to(peer.peer_id, "ping", timeout_ms=3000)
             print(reply.text)
             """,
             """
-            // Call peer RPC from Rust Hub
+            use std::time::Duration;
+
+            let peer = hub.list_peers().await.into_iter()
+                .find(|p| !p.transports.is_empty())
+                .ok_or("Connect a device first")?;
             let reply = hub.channel("echo")
-                .request(peer_id, b"ping", Duration::from_secs(3))
+                .request_to(&peer.peer_id, "ping", Duration::from_secs(3))
                 .await?;
+            println!("{reply:?}");
             """,
         ]
     ),
@@ -597,75 +598,85 @@ private let apiSections: [ApiSnippetSection] = [
         entries: [
             // Swift
             [
-                ApiEntryItem(signature: "channel(ch).openStream(to:, meta:)", summary: "Open zero-JSON binary stream to one peer, list, or Target.all."),
-                ApiEntryItem(signature: "channel(ch).onStream { stream in ... }", summary: "Read stream.meta once on OPEN, then iterate stream.chunks."),
-                ApiEntryItem(signature: "stream.reject(reason)", summary: "Abort unwanted stream early by metadata."),
+                ApiEntryItem(signature: "try await channel(ch).openStream(to: Target.pc, meta: ...)", summary: "Open outbound stream with atomic tryWrite and writeFrom(fileURL:)."),
+                ApiEntryItem(signature: "channel(ch).onStream { stream in for try await chunk in stream.chunks { ... } }", summary: "Consume bounded AsyncThrowingStream of Payload chunks."),
+                ApiEntryItem(signature: "stream.reject(reason:) / stream.cancel(reason:)", summary: "Reject unwanted streams or abort active reads with .streamCancelled."),
             ],
             // Kotlin
             [
                 ApiEntryItem(signature: "channel(ch).openStream(to, meta)", summary: "Open zero-JSON binary stream to one peer, list, or Target.ALL."),
-                ApiEntryItem(signature: "channel(ch).onStream { stream -> ... }", summary: "Read stream.meta once on OPEN, then collect stream.chunks."),
-                ApiEntryItem(signature: "stream.reject(reason)", summary: "Abort unwanted stream early by metadata."),
+                ApiEntryItem(signature: "channel(ch).onStream { stream -> stream.chunks.collect { ... } }", summary: "Inspect stream.meta once on OPEN, then collect stream.chunks."),
+                ApiEntryItem(signature: "stream.reject(reason) / stream.cancel(reason)", summary: "Early-reject by metadata or abort active transfer cleanly."),
             ],
             // TS
             [
-                ApiEntryItem(signature: "client.channel(ch).openStream({ to, meta })", summary: "Write raw binary chunks with flow control and EOF close."),
-                ApiEntryItem(signature: "client.channel(ch).onStream(async (s) => ...)", summary: "Async-iterate incoming chunks in O(1) memory."),
-                ApiEntryItem(signature: "stream.reject(reason)", summary: "Close stream early with STREAM_REJECTED."),
+                ApiEntryItem(signature: "const out = client.channel(ch).openStream(to, meta?)", summary: "Open a writer. If tryWrite returns false, it queued no bytes."),
+                ApiEntryItem(signature: "client.channel(ch).onStream(async (stream) => ...)", summary: "Async-iterate chunks with 16 MiB / 4096-chunk bounded receive buffer."),
+                ApiEntryItem(signature: "stream.reject(reason) / stream.cancel(reason)", summary: "Abort incoming stream early based on metadata or consumer stop."),
             ],
             // Python
             [
-                ApiEntryItem(signature: "with client.channel(ch).open_stream(to, meta) as s:", summary: "Context-managed writer that auto-closes with EOF."),
-                ApiEntryItem(signature: "client.channel(ch).on_stream(handler)", summary: "Iterate chunk bytes lazily as they arrive."),
-                ApiEntryItem(signature: "stream.reject(reason)", summary: "Reject unwanted stream immediately by metadata."),
+                ApiEntryItem(signature: "with client.channel(ch).open_stream(to, meta) as s:", summary: "Context-managed writer that sends EOF cleanly on exit."),
+                ApiEntryItem(signature: "client.channel(ch).on_stream(handler)", summary: "Iterate raw chunk Payloads lazily (isolated 16 MiB / 256-chunk buffer per stream)."),
+                ApiEntryItem(signature: "stream.reject(reason) / stream.cancel(reason)", summary: "Reject or cancel incoming stream without blocking other streams or RPCs."),
             ],
             // Rust
             [
-                ApiEntryItem(signature: "hub.channel(ch).open_stream(dst, meta).await", summary: "Open outbound binary stream with 64 KiB chunking."),
-                ApiEntryItem(signature: "hub.channel(ch).on_stream(handler)", summary: "Receive zero-JSON binary chunks with backpressure."),
-                ApiEntryItem(signature: "stream.reject(code, msg).await", summary: "Abort incoming stream early with typed protocol error."),
+                ApiEntryItem(signature: "hub.channel(ch).open_stream(dst, meta).await?", summary: "Open cancel-safe outbound binary stream with 64 KiB auto-chunking."),
+                ApiEntryItem(signature: "hub.channel(ch).on_stream(handler).await", summary: "Receive zero-JSON binary chunks with bounded backpressure."),
+                ApiEntryItem(signature: "stream.reject(reason).await", summary: "Decline an incoming stream and send the reason to the sender."),
             ],
         ],
         snippets: [
             """
-            // Stream binary file or live frames
-            let meta = ["filename": "video.mp4", "mime": "video/mp4"]
+            let meta = ["filename": "hello.txt", "size": "5"]
             let out = try await Connekt.channel("file_drop")
                 .openStream(to: Target.all, meta: meta)
-            try await out.write(chunkBytes)
-            out.close()
+            do {
+                try await out.write("hello")
+                out.close()
+            } catch {
+                out.abort()
+                throw error
+            }
             """,
             """
-            // Stream binary file or live frames
-            val meta = mapOf("filename" to "video.mp4", "mime" to "video/mp4")
-            Connekt.channel("file_drop")
+            val meta = mapOf("filename" to "hello.txt", "size" to "5")
+            val out = Connekt.channel("file_drop")
                 .openStream(to = Target.ALL, meta = meta)
-                .use { out ->
-                    out.write(chunkBytes)
-                }
+            try {
+                out.write("hello")
+                out.close()
+            } catch (error: Throwable) {
+                out.abort()
+                throw error
+            }
             """,
             """
-            // Stream binary chunks to all peers
-            const s = await client.channel("file_drop").openStream({
-              to: Target.ALL,
-              meta: { filename: "video.mp4" },
+            const out = client.channel("file_drop").openStream(Target.ALL, {
+              filename: "hello.txt", size: "5"
             });
-            await s.write(chunkBytes);
-            await s.close();
+            try {
+              await out.write("hello");
+              out.close();
+            } catch (error) {
+              out.abort("Upload failed");
+              throw error;
+            }
             """,
             """
-            # Stream binary chunks from Python
-            meta = {"filename": "video.mp4"}
-            with client.channel("file_drop").open_stream(Target.ALL, meta=meta) as s:
-                s.write(chunk_bytes)
+            meta = {"filename": "hello.txt", "size": "5"}
+            with client.channel("file_drop").open_stream(Target.ALL, meta) as out:
+                out.write(b"hello")
             """,
             """
-            // Stream binary chunks from Rust Hub
-            let mut s = hub.channel("file_drop")
-                .open_stream(Target::All, meta)
-                .await?;
-            s.write(&chunk_bytes).await?;
-            s.close().await?;
+            let meta = connekt_core::StreamMeta::from([
+                ("filename".into(), "hello.txt".into()),
+                ("size".into(), "5".into()),
+            ]);
+            let out = hub.channel("file_drop").open_stream("*", meta).await?;
+            out.write("hello").await?;
+            out.close().await?;
             """,
         ]
     ),
@@ -676,60 +687,78 @@ private let apiSections: [ApiSnippetSection] = [
         entries: [
             // Swift
             [
-                ApiEntryItem(signature: "Target.pc / Target.all", summary: "Address PC Hub directly or broadcast to every connected peer."),
-                ApiEntryItem(signature: "to: [peerA, peerB]", summary: "Multicast fan-out to an exact subset of peers in one call."),
+                ApiEntryItem(signature: "Target.pc / Target.all", summary: "Use send(data) for the PC and broadcast(data) for everyone."),
+                ApiEntryItem(signature: "sendTo([peerA, peerB], data)", summary: "Send one message to the selected devices."),
             ],
             // Kotlin
             [
-                ApiEntryItem(signature: "Target.PC / Target.ALL", summary: "Address PC Hub directly or broadcast to every connected peer."),
-                ApiEntryItem(signature: "to = listOf(peerA, peerB)", summary: "Multicast fan-out to an exact subset of peers in one call."),
+                ApiEntryItem(signature: "Target.PC / Target.ALL", summary: "Use send(data) for the PC and broadcast(data) for everyone."),
+                ApiEntryItem(signature: "sendTo(listOf(peerA, peerB), data)", summary: "Send one message to the selected devices."),
             ],
             // TS
             [
-                ApiEntryItem(signature: "to: peerId / Target.ALL", summary: "Unicast to one peer instance or broadcast to all."),
-                ApiEntryItem(signature: "to: [peerA, peerB]", summary: "Selective multicast fan-out to chosen devices."),
+                ApiEntryItem(signature: "peerId / Target.ALL", summary: "Use sendTo(id, data) for one device or broadcast(data) for everyone."),
+                ApiEntryItem(signature: "[peerA, peerB]", summary: "Selective multicast fan-out to a chosen subset of peers."),
             ],
             // Python
             [
-                ApiEntryItem(signature: "to=peer_id / Target.ALL", summary: "Direct unicast or hub-wide broadcast."),
-                ApiEntryItem(signature: "to=[peer_a, peer_b]", summary: "Selective multicast fan-out without duplicate work."),
+                ApiEntryItem(signature: "peer_id / Target.ALL", summary: "Use send_to(id, data) for one device or broadcast(data) for everyone."),
+                ApiEntryItem(signature: "[peer_a, peer_b]", summary: "Selective multicast fan-out to a subset of peers."),
             ],
             // Rust
             [
-                ApiEntryItem(signature: "Target::Peer(id) / Target::All", summary: "Direct unicast over preferred active transport or broadcast."),
-                ApiEntryItem(signature: "Target::Peers(vec![a, b])", summary: "Hub-side multicast fan-out."),
+                ApiEntryItem(signature: "peer_id / \"*\"", summary: "Send to one device or broadcast to all."),
+                ApiEntryItem(signature: "vec![peer_a, peer_b]", summary: "Send to a list of device IDs."),
             ],
         ],
         snippets: [
             """
-            // Unicast, Multicast, or Broadcast
-            try await Connekt.channel("chat").send("one", to: peerA)
-            try await Connekt.channel("chat").send("two", to: [peerA, peerB])
-            try await Connekt.channel("chat").send("all", to: Target.all)
+            let chat = Connekt.channel("chat")
+            let ids = Connekt.peers.filter {
+                $0.peerId != Connekt.peerId && !$0.transports.isEmpty
+            }.map { $0.peerId }
+            if ids.count >= 2 {
+                try await chat.sendTo(ids[0], "one")
+                try await chat.sendTo([ids[0], ids[1]], "two")
+            }
+            try await chat.broadcast("all")
             """,
             """
-            // Unicast, Multicast, or Broadcast
-            Connekt.channel("chat").send("one", to = peerA)
-            Connekt.channel("chat").send("two", to = listOf(peerA, peerB))
-            Connekt.channel("chat").send("all", to = Target.ALL)
+            val chat = Connekt.channel("chat")
+            val ids = Connekt.peers.value.filter {
+                it.peerId != Connekt.peerId && it.transports.isNotEmpty()
+            }.map { it.peerId }
+            if (ids.size >= 2) {
+                chat.sendTo(ids[0], "one")
+                chat.sendTo(listOf(ids[0], ids[1]), "two")
+            }
+            chat.broadcast("all")
             """,
             """
-            // Unicast, Multicast, or Broadcast
-            await client.channel("chat").send("one", { to: peerA });
-            await client.channel("chat").send("two", { to: [peerA, peerB] });
-            await client.channel("chat").send("all", { to: Target.ALL });
+            const ids = client.peers.filter(p => p.transports.length).map(p => p.peer_id);
+            if (ids.length < 2) throw new Error("Connect two devices first");
+            await client.channel("chat").sendTo(ids[0], "one");
+            await client.channel("chat").sendTo(ids.slice(0, 2), "two");
+            await client.channel("chat").broadcast("all");
             """,
             """
-            # Unicast, Multicast, or Broadcast
-            client.channel("chat").send("one", to=peer_a)
-            client.channel("chat").send("two", to=[peer_a, peer_b])
-            client.channel("chat").send("all", to=Target.ALL)
+            ids = [p.peer_id for p in client.peers if p.transports]
+            if len(ids) < 2:
+                raise RuntimeError("Connect two devices first")
+            client.channel("chat").send_to(ids[0], "one")
+            client.channel("chat").send_to(ids[:2], "two")
+            client.channel("chat").broadcast("all")
             """,
             """
-            // Selective multicast fan-out
-            hub.channel("chat")
-                .send(Target::Peers(vec![peer_a, peer_b]), b"two")
-                .await?;
+            let ids: Vec<String> = hub.list_peers().await.into_iter()
+                .filter(|p| !p.transports.is_empty())
+                .map(|p| p.peer_id).take(2).collect();
+            if ids.len() == 2 {
+                let chat = hub.channel("chat");
+                chat.send_to(&ids[0], "one").await?;
+                chat.send_to(ids, "two").await?;
+                chat.broadcast("all").await?;
+            }
             """,
         ]
     ),

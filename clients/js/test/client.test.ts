@@ -60,11 +60,12 @@ function decodeFrame(buf: Uint8Array): {
   };
 }
 
-test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs full bidirectional flow", async () => {
+test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs full bidirectional flow", { timeout: 15000 }, async () => {
   const managed = await spawnDaemon({
     binaryPath: DAEMON_BIN,
     listen: "127.0.0.1:0",
     noAdb: true,
+    noUsbmux: true,
     noUdpDiscovery: true,
   });
 
@@ -72,6 +73,9 @@ test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs fu
     const { client, ready } = managed;
     const health = await client.health();
     assert.equal(health.status, "ok");
+    assert.equal(ready.web_ui, health.web_ui);
+    assert.equal(ready.lan_control, false);
+    assert.deepEqual(ready.lan_urls, []);
     assert.equal(health.online_peers, 0);
 
     // Connect a simulated Android device to the daemon's `/ws` LAN endpoint.
@@ -133,12 +137,16 @@ test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs fu
 
     // 1. PC -> Device RPC via channel handle returns unified Payload.
     const echoCh = client.channel("echo");
-    const reply = await echoCh.request(peerId, "hello-from-ts");
+    const reply = await echoCh.requestTo(peerId, "hello-from-ts");
     assert.equal(reply.text, "device-echo:hello-from-ts");
+    assert.equal((await echoCh.requestTo(peerId)).text, "device-echo:");
 
-    // 1b. PC -> Target.ALL broadcast via channel handle.
-    const delivered = await client.channel("notice").send(Target.ALL, Payload.of("hello-all"));
-    assert.equal(delivered, 1);
+    // 1b. One recipient, explicit broadcast, and a runtime destination.
+    const notice = client.channel("notice");
+    assert.equal(await notice.sendTo(peerId, "hello-one"), 1);
+    assert.equal(await notice.broadcast(Payload.of("hello-all")), 1);
+    const destination = Target.ALL;
+    assert.equal(await notice.sendTo(destination, "hello-dynamic"), 1);
 
     // 1c. PC -> Multi-target array send (dedups & skips offline targets cleanly).
     const devGotNotice = new Promise<string>((resolve) => {
@@ -156,7 +164,7 @@ test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs fu
     });
     const deliveredSubset = await client
       .channel("notice")
-      .send([peerId, peerId, "offline/peer"], "hello-subset");
+      .sendTo([peerId, peerId, "offline/peer"], "hello-subset");
     assert.equal(deliveredSubset, 1);
     assert.equal(await devGotNotice, "hello-subset");
 
@@ -180,6 +188,8 @@ test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs fu
     // 3. Device -> PC RPC handled by TS client `onRequest`.
     const mockCh = client.channel("mock");
     const reqSub = mockCh.onRequest((req) => `mocked:${req.text}`);
+    // The device uses a different socket. Wait until the Hub processed our registration.
+    assert.equal((await echoCh.requestTo(peerId, "rpc-ready")).text, "device-echo:rpc-ready");
     const devGotResp = new Promise<string>((resolve) => {
       const handler = (ev: MessageEvent) => {
         const frame = decodeFrame(new Uint8Array(ev.data as ArrayBuffer));
@@ -250,7 +260,7 @@ test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs fu
         resolve();
       });
     });
-    await new Promise((r) => setTimeout(r, 30));
+    assert.equal((await echoCh.requestTo(peerId, "stream-ready")).text, "device-echo:stream-ready");
 
     // 5a. Send bad meta -> expect STREAM_REJECTED back at device.
     const devGotReject = new Promise<Record<string, unknown>>((resolve) => {

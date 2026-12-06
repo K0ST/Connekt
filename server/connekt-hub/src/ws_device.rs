@@ -25,8 +25,8 @@ impl FrameReader for AxumWsFrameReader {
         loop {
             match self.stream.next().await {
                 Some(Ok(Message::Binary(bytes))) => {
-                    return Ok(Some(Frame::decode_with_limit(
-                        bytes.as_ref(),
+                    return Ok(Some(Frame::decode_bytes_with_limit(
+                        bytes,
                         self.max_payload_len,
                     )?));
                 }

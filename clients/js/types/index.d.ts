@@ -94,6 +94,8 @@ export declare class InboundStream implements AsyncIterable<Payload> {
     src: string,
     channel: string,
     meta: StreamMeta,
+    maxBufferedBytes?: number,
+    maxBufferedChunks?: number,
   );
   get isFinished(): boolean;
   reject(reason?: string): void;
@@ -104,8 +106,9 @@ export declare class InboundStream implements AsyncIterable<Payload> {
 export declare class ConnektChannel {
   readonly name: string;
   constructor(client: ConnektClient, name: string);
-  send(to: TargetInput, data: PayloadInput): Promise<number>;
-  request(to: string, data?: PayloadInput, timeoutMs?: number): Promise<Payload>;
+  sendTo(to: TargetInput, data: PayloadInput): Promise<number>;
+  broadcast(data: PayloadInput): Promise<number>;
+  requestTo(to: string, data?: PayloadInput, timeoutMs?: number): Promise<Payload>;
   openStream(to: TargetInput, meta?: StreamMeta): OutboundStream;
   onMessage(listener: (msg: IncomingMessage) => void): Subscription;
   onRequest(handler: (req: IncomingRequest) => PayloadInput | Promise<PayloadInput>): Subscription;

@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
  * - Lifecycle: [init] (optional; auto-initialized via [dev.mobra.connekt.internal.ConnektInitProvider])
  * - Status: [peerId], [isConnected], [state], [peers]
  * - Transports: [transports] (`connectLan`, `disconnectLan`, `register`, `remove`)
- * - Messaging: [channel] (`post`, `send`, `request`, `onMessage`, `onRequest`) & [onAnyMessage]
+ * - Messaging: [channel] for computer, peer, and broadcast messages, plus [onAnyMessage]
  */
 object Connekt {
     private val emptyPeers = MutableStateFlow<List<PeerInfo>>(emptyList())

@@ -72,6 +72,7 @@ jobs:
       - name: Build browser SDK and verify the embedded copy
         run: |
           node tools/release/build-js.mjs
+          node tools/check/sync-demo-api.mjs
           git diff --exit-code -- server/connekt-hub/assets/connekt-peer.js
 
       - name: Run Rust server workspace tests (full + headless)
@@ -85,6 +86,13 @@ jobs:
       - name: Run JS/TS Client SDK tests
         working-directory: clients/js
         run: npm test
+
+      - name: Check device and browser test scripts without hardware
+        run: |
+          python3 -B tools/check/test_e2e_device.py -v
+          node --check tools/check/e2e-browser.mjs
+          node --check tools/check/device-matrix.mjs
+          node --test tools/check/test_device_lab.mjs
 
       - name: Run Python Client SDK tests
         working-directory: clients/python
@@ -118,10 +126,14 @@ jobs:
             :connekt-sdk-no-op:compileReleaseKotlin \
             --no-daemon
 
-      - name: Assemble standalone Android Demo APKs
+      - name: Test, lint and build standalone Android Demo APKs
         run: |
           chmod +x examples/android-demo/gradlew
           ./examples/android-demo/gradlew -p examples/android-demo \
+            :demo-app:testAppADebugUnitTest \
+            :demo-app:testAppBDebugUnitTest \
+            :demo-app:lintAppADebug \
+            :demo-app:lintAppBDebug \
             :demo-app:assembleAppADebug \
             :demo-app:assembleAppBDebug \
             :demo-app:assembleAppARelease \

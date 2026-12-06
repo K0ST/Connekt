@@ -23,9 +23,12 @@ import dev.mobra.connekt.protocol.RouteHeader
 import dev.mobra.connekt.protocol.TransportKind
 import dev.mobra.connekt.transport.FrameConnection
 import dev.mobra.connekt.transport.FrameTransportClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -56,6 +59,133 @@ import java.util.concurrent.atomic.AtomicInteger
  *   atomic (all-or-nothing) so retrying after `false` produces exact byte length and SHA-256 hash.
  */
 class StreamIntegrityTest {
+
+    @Test
+    fun writeFromRespectsSmallBuffersAndStopsWhenTheReadCancelsItsCaller() = runBlocking {
+        val chunks = mutableListOf<String>()
+        val stream = OutboundStream(
+            streamId = 1, channel = "file",
+            writeChunkFn = { _, bytes -> chunks.add(String(bytes)) },
+            tryWriteChunksFn = { _, _ -> false },
+            closeFn = { _, _, _ -> },
+        )
+        stream.writeFrom("abc".byteInputStream(), chunkSize = 2)
+        assertEquals(listOf("ab", "c"), chunks)
+        val writer = launch {
+            val input = object : java.io.ByteArrayInputStream("cancel".toByteArray()) {
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                    this@launch.cancel()
+                    return super.read(bytes, offset, length)
+                }
+            }
+            stream.writeFrom(input)
+        }
+        writer.join()
+        assertTrue(writer.isCancelled)
+        assertEquals(listOf("ab", "c"), chunks)
+    }
+
+    @Test
+    fun secondReaderCannotStealChunksFromTheFirst() = runBlocking {
+        val stream = InboundStream(
+            2, "pc", "file", emptyMap(), Channel(2),
+            terminateUpstreamFn = { _, _, _ -> fail("Second reader cancelled the first") },
+        )
+        val resume = CompletableDeferred<Unit>()
+        val received = StringBuilder()
+        stream.tryEnqueueChunk("A".toByteArray())
+        val reader = launch(start = CoroutineStart.UNDISPATCHED) {
+            stream.chunks.collect {
+                received.append(it.text)
+                resume.await()
+            }
+        }
+        stream.tryEnqueueChunk("B".toByteArray())
+        stream.completeEof()
+        val failure = runCatching { stream.readTo(ByteArrayOutputStream()) }.exceptionOrNull()
+        resume.complete(Unit)
+        reader.join()
+        assertEquals("AB", received.toString())
+        assertEquals(ErrorCode.INVALID_REQUEST, (failure as? ConnektException)?.code)
+    }
+
+    @Test
+    fun cancellingOpenPreservesCancellationAndClosesAnAlreadyWrittenOpen() = runBlocking {
+        val (session, conn) = startSession()
+        val gate = CountDownLatch(1)
+        try {
+            conn.gatedType = FrameType.STREAM_OPEN
+            conn.writeGate = gate
+            val error = CompletableDeferred<Throwable?>()
+            val opening = launch(start = CoroutineStart.UNDISPATCHED) {
+                error.complete(runCatching { session.openStream("pc", "file") }.exceptionOrNull())
+            }
+            assertTrue(conn.writeBlockedSignal.await(2, TimeUnit.SECONDS))
+            opening.cancelAndJoin()
+            gate.countDown()
+            assertTrue("Caller lost coroutine cancellation: ${error.await()}", error.await() is CancellationException)
+            val open = conn.takeToHub()
+            assertEquals(FrameType.STREAM_OPEN, open.type)
+            val close = conn.takeToHub()
+            assertEquals(FrameType.STREAM_CLOSE, close.type)
+            assertEquals(open.streamId, close.streamId)
+            assertTrue(close.isError)
+            assertEquals(0, session.activeStreamCount)
+        } finally {
+            gate.countDown()
+            session.stop()
+        }
+    }
+
+    @Test
+    fun completeWritesStayContiguousAndCloseFollowsAllAcceptedWrites() = runBlocking {
+        val events = mutableListOf<String>()
+        val resume = CompletableDeferred<Unit>()
+        val stream = OutboundStream(
+            streamId = 1, channel = "file", chunkSize = 2,
+            writeChunkFn = { _, bytes ->
+                events.add(String(bytes))
+                if (events.size == 1) resume.await()
+            },
+            tryWriteChunksFn = { _, chunks -> events.addAll(chunks.map { String(it) }); true },
+            closeFn = { _, code, _ -> events.add(code?.wireName ?: "EOF") },
+        )
+        val a = async(start = CoroutineStart.UNDISPATCHED) { stream.write("A1A2") }
+        val b = async(start = CoroutineStart.UNDISPATCHED) { stream.writeFrom("B".byteInputStream()) }
+        val c = async(start = CoroutineStart.UNDISPATCHED) { stream.write("C1C2") }
+        try {
+            assertFalse(stream.tryWrite("XX"))
+            stream.close()
+            assertTrue(stream.isClosed)
+            assertFalse(stream.tryWrite("D"))
+            assertEquals(listOf("A1"), events)
+        } finally {
+            resume.complete(Unit)
+        }
+        withTimeout(2_000) {
+            a.await()
+            assertEquals(1L, b.await())
+            c.await()
+        }
+        stream.close()
+        assertEquals(listOf("A1", "A2", "B", "C1", "C2", "EOF"), events)
+    }
+
+    @Test
+    fun cancellingAWriteWhileClosingNeverSignalsSuccessfulEof() = runBlocking {
+        val closes = mutableListOf<ErrorCode?>()
+        val gate = CompletableDeferred<Unit>()
+        val stream = OutboundStream(
+            streamId = 1, channel = "file", chunkSize = 2,
+            writeChunkFn = { _, _ -> gate.await() },
+            tryWriteChunksFn = { _, _ -> false },
+            closeFn = { _, code, _ -> closes.add(code) },
+        )
+        val writer = launch(start = CoroutineStart.UNDISPATCHED) { stream.write("abcd") }
+        stream.close()
+        writer.cancelAndJoin()
+        assertEquals(listOf(ErrorCode.HANDLER_ERROR), closes)
+    }
 
     @Test
     fun queuedWriteReportsTheRemoteRejectionInsteadOfOffline() = runBlocking {
@@ -97,6 +227,7 @@ class StreamIntegrityTest {
 
         @Volatile
         var writeGate: CountDownLatch? = null
+        var gatedType = FrameType.STREAM_CHUNK
         val blockedChunkWrites = AtomicInteger(0)
         val writeBlockedSignal = CountDownLatch(1)
 
@@ -122,7 +253,7 @@ class StreamIntegrityTest {
         override fun writeFrame(frame: Frame) {
             if (closed.get()) throw IOException("Connection closed")
             val gate = writeGate
-            if (gate != null && frame.type == FrameType.STREAM_CHUNK) {
+            if (gate != null && frame.type == gatedType) {
                 blockedChunkWrites.incrementAndGet()
                 writeBlockedSignal.countDown()
                 gate.await(5, TimeUnit.SECONDS)

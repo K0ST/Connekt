@@ -77,6 +77,7 @@ export default defineConfig({
           { text: 'Getting Started', link: '/guide/getting-started' },
           { text: 'Architecture & Failover', link: '/guide/architecture' },
           { text: 'Production No-Op Builds', link: '/guide/no-op' },
+          { text: 'Release checks', link: '/guide/release-checks' },
         ],
       },
       {

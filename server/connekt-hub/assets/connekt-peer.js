@@ -7,7 +7,7 @@ const Target = {
     ALL: "*"
 };
 function validateTarget(to, single = false) {
-    if (typeof to === "string" && to.trim() && (!single || to !== Target.ALL)) return;
+    if (typeof to === "string" && to.trim() && (!single || to.trim() !== Target.ALL)) return;
     if (!single && Array.isArray(to) && to.length > 0 && to.every((id)=>typeof id === "string" && id.trim().length > 0)) return;
     throw new ConnektError("INVALID_REQUEST", single ? "Select one connected peer for this request" : "Select at least one destination");
 }
@@ -84,19 +84,268 @@ function toRawBytes(input) {
     if (typeof input === "string") return textEncoder.encode(input);
     return input;
 }
-function sendStreamBatch(bytes, stream, send) {
-    try {
-        for(let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE){
-            if (stream.isClosed) throw new Error("Stream closed mid-write");
-            send(bytes.subarray(offset, offset + DEFAULT_STREAM_CHUNK_SIZE));
-        }
-        return true;
-    } catch (err) {
+class StreamWriter {
+    streamId;
+    channel;
+    closed = false;
+    closing = false;
+    remoteError = null;
+    pending = null;
+    constructor(streamId, channel){
+        this.streamId = streamId;
+        this.channel = channel;
+    }
+    get isClosed() {
+        return this.closed || this.closing;
+    }
+    _onRemoteClose(code, message) {
+        this.closed = true;
+        this.remoteError = new ConnektError(code, message);
+    }
+    closedError() {
+        return this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream is already closed");
+    }
+    failWrite(err) {
+        if (this.closed) throw this.closedError();
         const reason = "Write interrupted. The stream may contain partial data";
         try {
-            stream.abort(reason);
+            this.abort(reason);
         } catch  {}
         throw new ConnektError("STREAM_CANCELLED", `${reason}. ${err instanceof Error ? err.message : err}`);
+    }
+    enqueue(operation) {
+        if (this.isClosed) return Promise.reject(this.closedError());
+        const write = (this.pending ?? Promise.resolve()).then(async ()=>{
+            if (this.closed) throw this.closedError();
+            try {
+                return await operation();
+            } catch (err) {
+                this.failWrite(err);
+            }
+        });
+        this.pending = write;
+        return write.finally(()=>{
+            if (this.pending !== write) return;
+            this.pending = null;
+            if (this.closing && !this.closed) this.close();
+        });
+    }
+    write(data) {
+        return this.enqueue(()=>this.writeBytes(toRawBytes(data)));
+    }
+    nextChunkSize(limit) {
+        return this.canSend(limit, 1) ? limit : 0;
+    }
+    async writeBytes(bytes) {
+        let offset = 0;
+        while(offset < bytes.byteLength){
+            if (this.closed) throw this.closedError();
+            const size = this.nextChunkSize(Math.min(DEFAULT_STREAM_CHUNK_SIZE, bytes.byteLength - offset));
+            if (size > 0) {
+                this.sendChunk(bytes.subarray(offset, offset + size));
+                offset += size;
+            } else {
+                await new Promise((resolve)=>setTimeout(resolve, 4));
+            }
+        }
+    }
+    tryWrite(data) {
+        if (this.isClosed || this.pending) return false;
+        const bytes = toRawBytes(data);
+        const count = Math.ceil(bytes.byteLength / DEFAULT_STREAM_CHUNK_SIZE);
+        if (!this.canSend(bytes.byteLength, count)) return false;
+        try {
+            for(let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE){
+                if (this.closed) throw this.closedError();
+                this.sendChunk(bytes.subarray(offset, offset + DEFAULT_STREAM_CHUNK_SIZE));
+            }
+            return true;
+        } catch (err) {
+            this.failWrite(err);
+        }
+    }
+    close() {
+        if (this.closed) return;
+        if (this.pending) {
+            this.closing = true;
+            return;
+        }
+        this.closed = true;
+        this.finish(true);
+    }
+    abort(reason = "aborted") {
+        if (this.closed) return;
+        this.closed = true;
+        this.finish(false, reason);
+    }
+}
+const DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS = 4096;
+class StreamReader {
+    streamId;
+    src;
+    channel;
+    meta;
+    terminate;
+    maxBufferedBytes;
+    maxBufferedChunks;
+    queue = [];
+    queueHead = 0;
+    queuedBytes = 0;
+    queuedChunks = 0;
+    waiter = null;
+    finished = false;
+    reading = false;
+    constructor(terminate, streamId, src, channel, meta, maxBufferedBytes = DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES, maxBufferedChunks = DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS){
+        this.terminate = terminate;
+        this.streamId = streamId;
+        this.src = src;
+        this.channel = channel;
+        this.meta = meta;
+        this.maxBufferedBytes = Math.max(1, maxBufferedBytes);
+        this.maxBufferedChunks = Math.max(1, maxBufferedChunks);
+    }
+    get isFinished() {
+        return this.finished;
+    }
+    _pushChunk(bytes) {
+        if (this.finished) return;
+        const item = {
+            kind: "chunk",
+            payload: new Payload(bytes, "base64")
+        };
+        if (this.waiter) {
+            const resolve = this.waiter;
+            this.waiter = null;
+            resolve(item);
+            return;
+        }
+        const nextBytes = this.queuedBytes + bytes.byteLength;
+        const nextChunks = this.queuedChunks + 1;
+        if (nextChunks > this.maxBufferedChunks || nextBytes > this.maxBufferedBytes) {
+            const reason = `Inbound stream ${this.streamId} receive buffer overflow ` + `(${nextBytes} bytes / ${nextChunks} chunks exceeds limit ` + `${this.maxBufferedBytes} bytes / ${this.maxBufferedChunks} chunks)`;
+            this.finished = true;
+            this.clearQueue();
+            this.enqueueControl({
+                kind: "error",
+                err: new ConnektError("STREAM_CANCELLED", reason)
+            });
+            this.terminate("STREAM_CANCELLED", reason);
+            return;
+        }
+        this.queue.push(item);
+        this.queuedBytes = nextBytes;
+        this.queuedChunks = nextChunks;
+    }
+    _pushClose(ok, errCode, errMsg) {
+        if (this.finished) return;
+        this.finished = true;
+        if (ok) {
+            this.enqueueControl({
+                kind: "eof"
+            });
+        } else {
+            this.enqueueControl({
+                kind: "error",
+                err: new ConnektError(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error")
+            });
+        }
+    }
+    clearQueue() {
+        this.queue = [];
+        this.queueHead = 0;
+        this.queuedBytes = 0;
+        this.queuedChunks = 0;
+    }
+    enqueueControl(item) {
+        if (this.waiter) {
+            const resolve = this.waiter;
+            this.waiter = null;
+            resolve(item);
+        } else {
+            this.queue.push(item);
+        }
+    }
+    nextItem() {
+        if (this.queueHead < this.queue.length) {
+            const item = this.queue[this.queueHead];
+            this.queue[this.queueHead] = undefined;
+            this.queueHead += 1;
+            if (item.kind === "chunk") {
+                this.queuedBytes -= item.payload.bytes.byteLength;
+                this.queuedChunks -= 1;
+            }
+            if (this.queueHead >= this.queue.length) {
+                this.queue = [];
+                this.queueHead = 0;
+            } else if (this.queueHead >= 64 && this.queueHead * 2 >= this.queue.length) {
+                this.queue = this.queue.slice(this.queueHead);
+                this.queueHead = 0;
+            }
+            return Promise.resolve(item);
+        }
+        if (this.finished) return Promise.resolve({
+            kind: "eof"
+        });
+        return new Promise((resolve)=>{
+            this.waiter = resolve;
+        });
+    }
+    reject(reason = "rejected") {
+        if (this.finished) return;
+        this.finished = true;
+        this.clearQueue();
+        this.enqueueControl({
+            kind: "eof"
+        });
+        this.terminate("STREAM_REJECTED", reason);
+    }
+    cancel(reason = "cancelled") {
+        if (this.finished) return;
+        this.finished = true;
+        this.clearQueue();
+        this.enqueueControl({
+            kind: "eof"
+        });
+        this.terminate("STREAM_CANCELLED", reason);
+    }
+    async *[Symbol.asyncIterator]() {
+        if (this.reading) throw new ConnektError("INVALID_REQUEST", "A stream can only have one active reader");
+        this.reading = true;
+        try {
+            while(true){
+                const item = await this.nextItem();
+                if (item.kind === "chunk") {
+                    yield item.payload;
+                } else if (item.kind === "eof") {
+                    return;
+                } else {
+                    throw item.err;
+                }
+            }
+        } finally{
+            this.reading = false;
+            if (!this.finished) {
+                this.cancel("iterator exited before EOF");
+            } else {
+                this.clearQueue();
+            }
+        }
+    }
+}
+function invokeListener(context, listener, arg) {
+    const report = (err)=>{
+        if (typeof console !== "undefined" && typeof console.warn === "function") {
+            console.warn(`${context} listener threw:`, err);
+        }
+    };
+    try {
+        const result = listener(arg);
+        if (result && typeof result.then === "function") {
+            void Promise.resolve(result).catch(report);
+        }
+    } catch (err) {
+        report(err);
     }
 }
 class ConnektError extends Error {
@@ -262,8 +511,6 @@ function hasFrameSeq(frame) {
 
 // --- peer.ts ---
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
-const DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES = 16 * 1024 * 1024;
-const DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS = 4096;
 const SDK_VERSION = "0.1.0";
 const INBOUND_IDLE_TIMEOUT_MS = 30_000;
 export class BrowserWsAdapter {
@@ -417,7 +664,12 @@ export function resolveHubUrl(explicitUrl, useCache = true, appId = "") {
         const wsProto = loc.protocol === "https:" ? "wss:" : "ws:";
         return `${wsProto}//${loc.host}/ws`;
     }
-    return useCache ? getSafeStorage()?.getItem(storageKey(STORAGE_LAST_HUB_KEY, appId))?.trim() || null : null;
+    if (!useCache) return null;
+    try {
+        return getSafeStorage()?.getItem(storageKey(STORAGE_LAST_HUB_KEY, appId))?.trim() || null;
+    } catch  {
+        return null;
+    }
 }
 function buildTargetFields(to) {
     validateTarget(to);
@@ -431,197 +683,41 @@ function buildTargetFields(to) {
         dsts: Array.from(to)
     };
 }
-class PeerOutboundStream {
-    streamId;
-    channel;
+class PeerOutboundStream extends StreamWriter {
     peer;
-    closed = false;
-    remoteError = null;
     constructor(peer, streamId, channel){
+        super(streamId, channel);
         this.peer = peer;
-        this.streamId = streamId;
-        this.channel = channel;
     }
-    get isClosed() {
-        return this.closed;
+    canSend(bytes, chunks) {
+        return this.peer._canSendBatch(bytes + chunks * FIXED_HEADER_LEN, chunks);
     }
-    _onRemoteClose(code, message) {
-        this.closed = true;
-        this.remoteError = new ConnektError(code, message);
+    nextChunkSize(limit) {
+        return this.peer._streamChunkSize(limit);
     }
-    async write(data) {
-        if (this.closed) {
-            throw this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream is already closed");
-        }
-        const bytes = toRawBytes(data);
-        for(let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE){
-            if (this.closed) {
-                throw this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream closed mid-write");
+    sendChunk(chunk) {
+        this.peer._sendStreamChunk(this.streamId, chunk);
+    }
+    finish(ok, reason) {
+        this.peer._closeOutboundStream(this.streamId, this.channel, ok, ok ? undefined : "HANDLER_ERROR", reason);
+    }
+    writeFromBlob(blob, chunkSize = DEFAULT_STREAM_CHUNK_SIZE) {
+        return this.enqueue(async ()=>{
+            const step = Number.isFinite(chunkSize) ? Math.max(1024, Math.floor(chunkSize)) : DEFAULT_STREAM_CHUNK_SIZE;
+            let total = 0;
+            while(total < blob.size){
+                const slice = blob.slice(total, total + step);
+                const bytes = new Uint8Array(await slice.arrayBuffer());
+                await this.writeBytes(bytes);
+                total += bytes.byteLength;
             }
-            await this.peer._waitWritable();
-            if (this.closed) {
-                throw this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream closed mid-write");
-            }
-            const slice = bytes.subarray(offset, Math.min(offset + DEFAULT_STREAM_CHUNK_SIZE, bytes.byteLength));
-            this.peer._sendStreamChunk(this.streamId, slice);
-        }
-    }
-    tryWrite(data) {
-        if (this.closed) return false;
-        const bytes = toRawBytes(data);
-        const chunkCount = Math.ceil(bytes.byteLength / DEFAULT_STREAM_CHUNK_SIZE);
-        const totalWireBytes = bytes.byteLength + chunkCount * FIXED_HEADER_LEN;
-        if (!this.peer._canSendBatch(totalWireBytes, chunkCount)) return false;
-        return sendStreamBatch(bytes, this, (chunk)=>this.peer._sendStreamChunk(this.streamId, chunk));
-    }
-    async writeFromBlob(blob, chunkSize = DEFAULT_STREAM_CHUNK_SIZE) {
-        const step = Math.max(1024, chunkSize);
-        let total = 0;
-        for(let offset = 0; offset < blob.size; offset += step){
-            if (this.closed) {
-                throw this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream closed mid-write");
-            }
-            const sliceBlob = blob.slice(offset, Math.min(offset + step, blob.size));
-            const buf = new Uint8Array(await sliceBlob.arrayBuffer());
-            await this.write(buf);
-            total += buf.byteLength;
-        }
-        return total;
-    }
-    close() {
-        if (this.closed) return;
-        this.closed = true;
-        this.peer._closeOutboundStream(this.streamId, this.channel, true);
-    }
-    abort(reason = "aborted") {
-        if (this.closed) return;
-        this.closed = true;
-        this.peer._closeOutboundStream(this.streamId, this.channel, false, "HANDLER_ERROR", reason);
+            return total;
+        });
     }
 }
-class PeerInboundStream {
-    streamId;
-    src;
-    channel;
-    meta;
-    peer;
-    maxBufferedBytes;
-    maxBufferedChunks;
-    queue = [];
-    queueHead = 0;
-    queuedBytes = 0;
-    queuedChunks = 0;
-    waiter = null;
-    finished = false;
-    constructor(peer, streamId, src, channel, meta, maxBufferedBytes = DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES, maxBufferedChunks = DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS){
-        this.peer = peer;
-        this.streamId = streamId;
-        this.src = src;
-        this.channel = channel;
-        this.meta = meta;
-        this.maxBufferedBytes = Math.max(1, maxBufferedBytes);
-        this.maxBufferedChunks = Math.max(1, maxBufferedChunks);
-    }
-    get isFinished() {
-        return this.finished;
-    }
-    _pushChunk(bytes) {
-        if (this.finished) return;
-        const item = {
-            kind: "chunk",
-            payload: new Payload(bytes, "base64")
-        };
-        if (this.waiter) {
-            const resolve = this.waiter;
-            this.waiter = null;
-            resolve(item);
-            return;
-        }
-        const nextBytes = this.queuedBytes + bytes.byteLength;
-        const nextChunks = this.queuedChunks + 1;
-        if (nextChunks > this.maxBufferedChunks || nextBytes > this.maxBufferedBytes) {
-            const reason = `Inbound stream ${this.streamId} receive buffer overflow ` + `(${nextBytes} bytes / ${nextChunks} chunks exceeds limit ` + `${this.maxBufferedBytes} bytes / ${this.maxBufferedChunks} chunks)`;
-            this.finished = true;
-            this.clearQueue();
-            this.enqueueControl({
-                kind: "error",
-                err: new ConnektError("STREAM_CANCELLED", reason)
-            });
-            this.peer._terminateInboundStream(this.streamId, this.channel, "STREAM_CANCELLED", reason);
-            return;
-        }
-        this.queue.push(item);
-        this.queuedBytes = nextBytes;
-        this.queuedChunks = nextChunks;
-    }
-    _pushClose(ok, errCode, errMsg) {
-        if (this.finished) return;
-        this.finished = true;
-        if (ok) {
-            this.enqueueControl({
-                kind: "eof"
-            });
-        } else {
-            this.enqueueControl({
-                kind: "error",
-                err: new ConnektError(errCode ?? "INTERNAL_ERROR", errMsg ?? "Stream closed with error")
-            });
-        }
-    }
-    clearQueue() {
-        this.queue = [];
-        this.queueHead = 0;
-        this.queuedBytes = 0;
-        this.queuedChunks = 0;
-    }
-    enqueueControl(item) {
-        if (this.waiter) {
-            const resolve = this.waiter;
-            this.waiter = null;
-            resolve(item);
-        } else {
-            this.queue.push(item);
-        }
-    }
-    nextItem() {
-        if (this.queueHead < this.queue.length) {
-            const item = this.queue[this.queueHead];
-            this.queue[this.queueHead] = undefined;
-            this.queueHead += 1;
-            if (item.kind === "chunk") {
-                this.queuedBytes -= item.payload.bytes.byteLength;
-                this.queuedChunks -= 1;
-            }
-            if (this.queueHead >= this.queue.length) {
-                this.queue = [];
-                this.queueHead = 0;
-            } else if (this.queueHead >= 64 && this.queueHead * 2 >= this.queue.length) {
-                this.queue = this.queue.slice(this.queueHead);
-                this.queueHead = 0;
-            }
-            return Promise.resolve(item);
-        }
-        return new Promise((resolve)=>{
-            this.waiter = resolve;
-        });
-    }
-    reject(reason = "rejected") {
-        if (this.finished) return;
-        this.finished = true;
-        this.clearQueue();
-        this.enqueueControl({
-            kind: "eof"
-        });
-        this.peer._terminateInboundStream(this.streamId, this.channel, "STREAM_REJECTED", reason);
-    }
-    cancel(reason = "cancelled") {
-        if (this.finished) return;
-        this.finished = true;
-        this.clearQueue();
-        this.enqueueControl({
-            kind: "eof"
-        });
-        this.peer._terminateInboundStream(this.streamId, this.channel, "STREAM_CANCELLED", reason);
+class PeerInboundStream extends StreamReader {
+    constructor(peer, streamId, src, channel, meta){
+        super((code, reason)=>peer._terminateInboundStream(streamId, channel, code, reason), streamId, src, channel, meta);
     }
     async readToBlob(mimeType) {
         const parts = [];
@@ -635,26 +731,6 @@ class PeerInboundStream {
             type: resolvedType
         });
     }
-    async *[Symbol.asyncIterator]() {
-        try {
-            while(true){
-                const item = await this.nextItem();
-                if (item.kind === "chunk") {
-                    yield item.payload;
-                } else if (item.kind === "eof") {
-                    return;
-                } else {
-                    throw item.err;
-                }
-            }
-        } finally{
-            if (!this.finished) {
-                this.cancel("iterator exited before EOF");
-            } else {
-                this.clearQueue();
-            }
-        }
-    }
 }
 export class ConnektPeerChannel {
     name;
@@ -663,14 +739,35 @@ export class ConnektPeerChannel {
         this.name = name;
         this.peerProvider = peerProvider;
     }
-    post(data, to = Target.PC) {
+    postTo(to, data) {
         return this.peerProvider()._post(this.name, data, to);
     }
-    send(data, to = Target.PC) {
+    sendTo(to, data) {
         return this.peerProvider()._send(this.name, data, to);
     }
-    request(data = Payload.EMPTY, to = Target.PC, timeoutMs) {
+    broadcast(data) {
+        return this.sendTo(Target.ALL, data);
+    }
+    requestTo(to, data = Payload.EMPTY, timeoutMs) {
         return this.peerProvider()._request(this.name, data, to, timeoutMs);
+    }
+    post(data) {
+        if (arguments.length !== 1) {
+            throw new ConnektError("INVALID_REQUEST", "post(data) targets the PC. Use postTo(to, data) to choose a destination.");
+        }
+        return this.postTo(Target.PC, data);
+    }
+    async send(data) {
+        if (arguments.length !== 1) {
+            throw new ConnektError("INVALID_REQUEST", "send(data) targets the PC. Use sendTo(to, data) to choose a destination.");
+        }
+        return this.sendTo(Target.PC, data);
+    }
+    async request(data = Payload.EMPTY, timeoutMs) {
+        if (arguments.length > 2 || timeoutMs !== undefined && !Number.isFinite(timeoutMs)) {
+            throw new ConnektError("INVALID_REQUEST", "request(data, timeoutMs) targets the PC. Use requestTo(to, data, timeoutMs) to choose a destination.");
+        }
+        return this.requestTo(Target.PC, data, timeoutMs);
     }
     openStream(to = Target.PC, meta = {}) {
         return this.peerProvider()._openStream(this.name, to, meta);
@@ -704,6 +801,7 @@ export class ConnektPeer {
     connectionGeneration = 0;
     verifiedGeneration = -1;
     activeConnectAttempts = 0;
+    pendingSend = null;
     reqSeq = 1;
     streamSeq = 1;
     pendingHandshake = null;
@@ -846,20 +944,32 @@ export class ConnektPeer {
             throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
         }
         const gen = this.connectionGeneration;
-        await this._waitWritable();
-        if (gen !== this.connectionGeneration || !this.isConnected || !this.adapter?.isOpen) {
+        const target = buildTargetFields(to);
+        const send = async ()=>{
+            while(gen === this.connectionGeneration && this.isConnected && this.adapter?.isOpen){
+                if (this.adapter.canSend()) {
+                    this.sendWireFrame(makeFrame({
+                        frameType: FrameType.DATA,
+                        headerObj: {
+                            src: this.peerId,
+                            ...target,
+                            ch: channel
+                        },
+                        payload: toRawBytes(data)
+                    }));
+                    return;
+                }
+                await new Promise((resolve)=>setTimeout(resolve, 4));
+            }
             throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
+        };
+        const current = (this.pendingSend ?? Promise.resolve()).then(send, send);
+        this.pendingSend = current;
+        try {
+            await current;
+        } finally{
+            if (this.pendingSend === current) this.pendingSend = null;
         }
-        const frame = makeFrame({
-            frameType: FrameType.DATA,
-            headerObj: {
-                src: this.peerId,
-                ...buildTargetFields(to),
-                ch: channel
-            },
-            payload: toRawBytes(data)
-        });
-        this.sendWireFrame(frame);
     }
     async _request(channel, data, to, timeoutMs) {
         validateTarget(to, true);
@@ -928,6 +1038,14 @@ export class ConnektPeer {
     _canSend() {
         return this.adapter?.canSend() ?? false;
     }
+    _streamChunkSize(limit) {
+        if (!this.isConnected || !this.adapter?.isOpen) {
+            throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
+        }
+        if (!this.adapter.canSend()) return 0;
+        const available = this.adapter.availableSendBytes?.();
+        return available === undefined ? limit : Math.min(limit, Math.floor(available) - FIXED_HEADER_LEN);
+    }
     _canSendBatch(totalWireBytes, chunkCount) {
         if (!this.isConnected || !this.adapter?.isOpen || !this.adapter.canSend()) {
             return false;
@@ -939,12 +1057,6 @@ export class ConnektPeer {
             return totalWireBytes <= this.adapter.availableSendBytes();
         }
         return chunkCount <= 1;
-    }
-    async _waitWritable() {
-        const gen = this.connectionGeneration;
-        while(gen === this.connectionGeneration && this.adapter?.isOpen && !this.adapter.canSend()){
-            await new Promise((r)=>setTimeout(r, 4));
-        }
     }
     _sendStreamChunk(streamId, payload) {
         if (!this.isConnected || !this.adapter?.isOpen) {
@@ -1007,7 +1119,9 @@ export class ConnektPeer {
         }
         set.add(listener);
         return {
-            cancel: ()=>set.delete(listener)
+            cancel: ()=>{
+                if (set.delete(listener) && set.size === 0) this.messageListeners.delete(channel);
+            }
         };
     }
     _onRequest(channel, handler) {
@@ -1041,18 +1155,7 @@ export class ConnektPeer {
         this.setState({
             status: "connecting"
         });
-        await adapter.connect(url, {
-            onFrame: (bytes)=>{
-                if (gen !== this.connectionGeneration) return;
-                this.handleRawFrame(bytes);
-            },
-            onClose: ()=>{
-                if (gen !== this.connectionGeneration) return;
-                this.handleTransportClosed();
-            }
-        });
         if (gen !== this.connectionGeneration) {
-            if (adapter !== this.adapter) adapter.disconnect();
             throw new ConnektError("PEER_OFFLINE", "Connection attempt superseded");
         }
         const env = detectClientEnvironment(this.options);
@@ -1075,28 +1178,42 @@ export class ConnektPeer {
             ]
         };
         const handshakeTimeout = this.options.handshakeTimeoutMs ?? 5_000;
-        const ack = await new Promise((resolve, reject)=>{
-            const timer = setTimeout(()=>{
-                this.pendingHandshake = null;
-                adapter.disconnect();
-                reject(new ConnektError("TIMEOUT", `HELLO_ACK timed out after ${handshakeTimeout}ms`));
-            }, handshakeTimeout);
-            this.pendingHandshake = {
-                resolve,
-                reject,
-                timer
-            };
-            try {
-                this.sendWireFrame(makeFrame({
-                    frameType: FrameType.HELLO,
-                    headerObj: hello
-                }));
-            } catch (err) {
-                clearTimeout(timer);
-                this.pendingHandshake = null;
-                reject(err);
-            }
-        });
+        let ack;
+        try {
+            ack = await new Promise((resolve, reject)=>{
+                const timer = setTimeout(()=>{
+                    this.rejectHandshake(new ConnektError("TIMEOUT", `Hub handshake timed out after ${handshakeTimeout}ms`));
+                }, handshakeTimeout);
+                this.pendingHandshake = {
+                    resolve,
+                    reject,
+                    timer
+                };
+                let helloSent = false;
+                void adapter.connect(url, {
+                    onFrame: (bytes)=>{
+                        if (helloSent && gen === this.connectionGeneration) this.handleRawFrame(bytes);
+                    },
+                    onClose: ()=>{
+                        if (gen === this.connectionGeneration) this.handleTransportClosed();
+                    }
+                }).then(()=>{
+                    if (gen !== this.connectionGeneration || !this.pendingHandshake) return;
+                    helloSent = true;
+                    this.sendWireFrame(makeFrame({
+                        frameType: FrameType.HELLO,
+                        headerObj: hello
+                    }));
+                }).catch((err)=>{
+                    if (gen === this.connectionGeneration) {
+                        this.rejectHandshake(err instanceof Error ? err : new Error(String(err)));
+                    }
+                });
+            });
+        } catch (err) {
+            if (gen === this.connectionGeneration) this.handleTransportClosed(true);
+            throw err;
+        }
         if (gen !== this.connectionGeneration) {
             throw new ConnektError("PEER_OFFLINE", "Connection attempt superseded");
         }
@@ -1116,7 +1233,7 @@ export class ConnektPeer {
         });
     }
     handleTransportClosed(disconnect = false) {
-        this.connectionGeneration += 1;
+        const gen = ++this.connectionGeneration;
         const adapter = this.adapter;
         this.adapter = null;
         this.clearHeartbeatTimer();
@@ -1127,7 +1244,7 @@ export class ConnektPeer {
             this.setState({
                 status: "connecting"
             });
-            this.scheduleReconnect();
+            if (this.connectionGeneration === gen) this.scheduleReconnect();
         } else {
             this.peersCache = [];
             this.setState({
@@ -1144,13 +1261,7 @@ export class ConnektPeer {
         this.reconnectTimer = setTimeout(()=>{
             this.reconnectTimer = null;
             if (!this.shouldRun || !this.activeUrl) return;
-            const attempt = this.openOnce(this.activeUrl);
-            const gen = this.connectionGeneration;
-            void attempt.catch(()=>{
-                if (gen === this.connectionGeneration && this.shouldRun && this.options.autoReconnect !== false) {
-                    this.scheduleReconnect();
-                }
-            });
+            void this.openOnce(this.activeUrl).catch(()=>{});
         }, delay);
     }
     startHeartbeat(intervalMs) {
@@ -1184,9 +1295,7 @@ export class ConnektPeer {
         const hook = this.options.onProtocolError;
         if (typeof hook === "function") {
             const protocolErr = err instanceof ConnektError ? err : new ConnektError("INVALID_REQUEST", `${context}: ${detail}`);
-            try {
-                hook(protocolErr);
-            } catch  {}
+            invokeListener("[connekt/peer] onProtocolError", hook, protocolErr);
         }
     }
     handleRawFrame(bytes) {
@@ -1210,6 +1319,9 @@ export class ConnektPeer {
                         const ack = parseFrameHeader(frame);
                         if ((ack.app_id ?? "") !== (this.options.appId?.trim() ?? "")) {
                             throw new ConnektError("APP_ID_MISMATCH", "The app ID does not match this Hub");
+                        }
+                        if (ack.accepted_peer_id !== this.peerId) {
+                            throw new ConnektError("INVALID_REQUEST", "Hub did not acknowledge this peer ID");
                         }
                         this.verifiedGeneration = this.connectionGeneration;
                         pending.resolve(ack);
@@ -1259,16 +1371,18 @@ export class ConnektPeer {
                         dst: route.dst ?? "",
                         channel: route.ch ?? "",
                         payload,
-                        text: payload.text,
+                        get text () {
+                            return payload.text;
+                        },
                         bytes: payload.bytes
                     };
                     for (const l of Array.from(this.anyMessageListeners)){
-                        this.invokeListener("onAnyMessage", l, msg);
+                        invokeListener("[connekt/peer] onAnyMessage", l, msg);
                     }
                     const set = this.messageListeners.get(msg.channel);
                     if (set) {
                         for (const l of Array.from(set)){
-                            this.invokeListener(`onMessage(${msg.channel})`, l, msg);
+                            invokeListener(`[connekt/peer] onMessage(${msg.channel})`, l, msg);
                         }
                     }
                     break;
@@ -1288,7 +1402,9 @@ export class ConnektPeer {
                         src: route.src ?? "",
                         channel: route.ch ?? "",
                         payload,
-                        text: payload.text,
+                        get text () {
+                            return payload.text;
+                        },
                         bytes: payload.bytes
                     };
                     void this.dispatchIncomingRequest(req);
@@ -1503,6 +1619,7 @@ export class ConnektPeer {
         }
     }
     failInFlight(reason) {
+        this.pendingSend = null;
         for (const [id, pending] of this.pendingReqs){
             clearTimeout(pending.timer);
             pending.reject(new ConnektError("PEER_OFFLINE", reason));
@@ -1517,19 +1634,10 @@ export class ConnektPeer {
             this.inboundStreams.delete(sid);
         }
     }
-    invokeListener(context, listener, arg) {
-        try {
-            listener(arg);
-        } catch (err) {
-            if (typeof console !== "undefined" && typeof console.warn === "function") {
-                console.warn(`[connekt/peer] ${context} listener threw:`, err);
-            }
-        }
-    }
     setState(next) {
         this.currentState = next;
         for (const listener of Array.from(this.stateListeners)){
-            this.invokeListener("onStateChanged", listener, next);
+            invokeListener("[connekt/peer] onStateChanged", listener, next);
         }
     }
     emitPeers() {
@@ -1537,16 +1645,21 @@ export class ConnektPeer {
             ...this.peersCache
         ];
         for (const listener of Array.from(this.peersListeners)){
-            this.invokeListener("onPeersChanged", listener, snapshot);
+            invokeListener("[connekt/peer] onPeersChanged", listener, snapshot);
         }
     }
     loadOrCreateDeviceId() {
         const storage = getSafeStorage();
-        const existing = storage?.getItem(storageKey(STORAGE_DEVICE_ID_KEY, this.options.appId))?.trim();
-        if (existing) return existing;
-        const created = `web:${generateRandomId()}`;
-        storage?.setItem(storageKey(STORAGE_DEVICE_ID_KEY, this.options.appId), created);
-        return created;
+        const key = storageKey(STORAGE_DEVICE_ID_KEY, this.options.appId);
+        try {
+            const existing = storage?.getItem(key)?.trim();
+            if (existing) return existing;
+            const created = `web:${generateRandomId()}`;
+            storage?.setItem(key, created);
+            return created;
+        } catch  {
+            return this.peerId;
+        }
     }
 }
 let defaultPeer = null;

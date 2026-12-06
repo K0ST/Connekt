@@ -64,8 +64,11 @@ android {
 }
 
 dependencies {
-    debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
-    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:0.1.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+
+    debugImplementation("dev.mobra.connekt:connekt-sdk:local")
+    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:local")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.zxing:core:3.5.3")

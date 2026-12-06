@@ -321,7 +321,7 @@ test("Peer protocol handling: logs diagnostic warnings on malformed frames and r
     assert.equal(warnings.length, warnCountBeforeAck);
 
     // 4. Issue RPC and deliver unsequenced v1 RESP -> resolves cleanly.
-    const req1 = peer.channel("echo").request(Payload.of("ping-v1"), "phone", 1_000);
+    const req1 = peer.channel("echo").requestTo("phone", Payload.of("ping-v1"), 1_000);
     const sentReq1 = decodeFrame(adapter.sent[adapter.sent.length - 1]);
     adapter.inject(
       encodeFrame(
@@ -336,7 +336,7 @@ test("Peer protocol handling: logs diagnostic warnings on malformed frames and r
     assert.equal((await req1).text, "pong-v1");
 
     // 5. Issue RPC and defensively decode a sequenced RESP (FLAG_HAS_SEQ) -> resolves cleanly!
-    const req2 = peer.channel("echo").request(Payload.of("ping-v2"), "phone", 1_000);
+    const req2 = peer.channel("echo").requestTo("phone", Payload.of("ping-v2"), 1_000);
     const sentReq2 = decodeFrame(adapter.sent[adapter.sent.length - 1]);
     adapter.inject(
       encodeFrame(
@@ -417,7 +417,7 @@ test("8A: ConnektPeerOptions.onProtocolError receives malformed frame errors and
     assert.equal(captured[1].code, "INVALID_REQUEST");
 
     // 3. Subsequent valid RPC still succeeds cleanly after throwing callback
-    const req = peer.channel("echo").request(Payload.of("still-ok"), "phone", 1_000);
+    const req = peer.channel("echo").requestTo("phone", Payload.of("still-ok"), 1_000);
     const sentReq = decodeFrame(adapter.sent[adapter.sent.length - 1]);
     adapter.inject(
       encodeFrame(
@@ -436,27 +436,48 @@ test("8A: ConnektPeerOptions.onProtocolError receives malformed frame errors and
   }
 });
 
-test("Peer ignores data before verification and after a mismatched Hub reply", async () => {
-  const adapter = new MockPeerAdapter();
-  const peer = new ConnektPeer({
-    appId: "alpha", autoReconnect: false, persistIdentity: false, transportAdapter: adapter,
-  });
-  const seen: string[] = [];
-  peer.channel("notice").onMessage((m) => seen.push(m.text));
-  const connecting = peer.connect("ws://mock/ws");
-  await Promise.resolve();
-  const data = encodeFrame(makeFrame({
-    frameType: FrameType.DATA,
-    headerObj: { src: "pc", dst: peer.peerId, ch: "notice" },
-    payload: new TextEncoder().encode("wrong group"),
-  }));
-  adapter.inject(data);
-  adapter.inject(encodeFrame(makeFrame({
-    frameType: FrameType.HELLO_ACK,
-    headerObj: { hub_id: "wrong", app_id: "beta", accepted_peer_id: peer.peerId },
-  })));
-  adapter.inject(data);
-  await assert.rejects(connecting, { code: "APP_ID_MISMATCH" });
-  assert.equal(adapter.isOpen, false);
-  assert.deepEqual(seen, []);
+test("Peer only delivers messages, requests and streams after a matching handshake", async (t) => {
+  for (const [appId, id, code] of [
+    ["beta", "self", "APP_ID_MISMATCH"],
+    ["alpha", "other", "INVALID_REQUEST"],
+    ["alpha", undefined, "INVALID_REQUEST"],
+    ["alpha", "self", undefined],
+  ] as const) {
+    const adapter = new MockPeerAdapter();
+    const peer = new ConnektPeer({
+      appId: "alpha", autoReconnect: false, persistIdentity: false, transportAdapter: adapter,
+    });
+    t.after(() => peer.disconnect());
+    const seen: string[] = [];
+    const channel = peer.channel("notice");
+    channel.onMessage(() => seen.push("message"));
+    channel.onRequest(() => { seen.push("request"); return "ok"; });
+    channel.onStream((stream) => { seen.push("stream"); stream.cancel(); });
+    const injectTraffic = () => {
+      const headerObj = { src: "pc", dst: peer.peerId, ch: "notice" };
+      adapter.inject(encodeFrame(makeFrame({ frameType: FrameType.DATA, headerObj })));
+      adapter.inject(encodeFrame(makeFrame({ frameType: FrameType.REQ, reqId: 1, headerObj })));
+      adapter.inject(encodeFrame(makeFrame({ frameType: FrameType.STREAM_OPEN, streamId: 2, headerObj })));
+    };
+    const connecting = peer.connect("ws://mock/ws");
+    await Promise.resolve();
+    assert.equal(decodeFrame(adapter.sent[0]).frameType, FrameType.HELLO);
+    injectTraffic();
+    assert.deepEqual(seen, []);
+    adapter.inject(encodeFrame(makeFrame({
+      frameType: FrameType.HELLO_ACK,
+      headerObj: { app_id: appId, accepted_peer_id: id === "self" ? peer.peerId : id, heartbeat_interval_ms: 60_000 },
+    })));
+    // The next frames can arrive before the connect() promise resumes.
+    injectTraffic();
+    if (code) {
+      await assert.rejects(connecting, { code });
+      assert.equal(adapter.isOpen, false);
+      assert.deepEqual(seen, []);
+      assert.equal(adapter.sent.length, 1, "only HELLO may be sent to an unverified Hub");
+    } else {
+      await connecting;
+      assert.deepEqual(seen, ["message", "request", "stream"]);
+    }
+  }
 });

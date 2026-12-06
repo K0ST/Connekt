@@ -2,6 +2,7 @@ use crate::error::{ConnektError, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use std::io::IoSlice;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Frame magic bytes: ASCII `"CK"`.
@@ -201,6 +202,23 @@ impl Frame {
 
     /// Encodes the frame into wire bytes with an explicit maximum payload limit.
     pub fn encode_with_limit(&self, max_payload_len: usize) -> Result<Bytes> {
+        let mut prefix = [0; FIXED_HEADER_LEN + SEQ_FIELD_LEN];
+        let prefix = self.write_prefix(&mut prefix, max_payload_len)?;
+        let mut buf =
+            BytesMut::with_capacity(prefix.len() + self.header.len() + self.payload.len());
+        buf.put_slice(prefix);
+        buf.put_slice(&self.header);
+        buf.put_slice(&self.payload);
+        Ok(buf.freeze())
+    }
+
+    // WebSockets need a contiguous message. TCP can send this prefix and the
+    // two existing buffers directly, using exactly the same wire format.
+    fn write_prefix<'a>(
+        &self,
+        prefix: &'a mut [u8; FIXED_HEADER_LEN + SEQ_FIELD_LEN],
+        max_payload_len: usize,
+    ) -> Result<&'a [u8]> {
         if self.header.len() > u16::MAX as usize {
             return Err(ConnektError::Protocol(format!(
                 "header length {} exceeds u16::MAX",
@@ -215,15 +233,13 @@ impl Frame {
             )));
         }
 
-        let has_seq = (self.flags & FLAG_HAS_SEQ) != 0 || self.seq > 0;
+        let has_seq = self.has_seq();
         let wire_flags = if has_seq {
             self.flags | FLAG_HAS_SEQ
         } else {
             self.flags
         };
-        let seq_extra = if has_seq { SEQ_FIELD_LEN } else { 0 };
-        let total_len = FIXED_HEADER_LEN + seq_extra + self.header.len() + self.payload.len();
-        let mut buf = BytesMut::with_capacity(total_len);
+        let mut buf = &mut prefix[..];
         buf.put_slice(&MAGIC);
         buf.put_u8(self.version);
         buf.put_u8(self.frame_type as u8);
@@ -235,9 +251,8 @@ impl Frame {
         if has_seq {
             buf.put_u64(self.seq);
         }
-        buf.put_slice(&self.header);
-        buf.put_slice(&self.payload);
-        Ok(buf.freeze())
+        let len = FIXED_HEADER_LEN + if has_seq { SEQ_FIELD_LEN } else { 0 };
+        Ok(&prefix[..len])
     }
 
     /// Decodes a complete frame from a contiguous byte slice (e.g. a WebSocket binary message).
@@ -247,6 +262,21 @@ impl Frame {
 
     /// Decodes a complete frame from a contiguous byte slice with an explicit payload limit.
     pub fn decode_with_limit(data: &[u8], max_payload_len: usize) -> Result<Self> {
+        Self::decode_parts(data, max_payload_len, |range| {
+            Bytes::copy_from_slice(&data[range])
+        })
+    }
+
+    /// Decode an owned WebSocket message without copying the header or payload.
+    pub fn decode_bytes_with_limit(data: Bytes, max_payload_len: usize) -> Result<Self> {
+        Self::decode_parts(&data, max_payload_len, |range| data.slice(range))
+    }
+
+    fn decode_parts(
+        data: &[u8],
+        max_payload_len: usize,
+        slice: impl Fn(std::ops::Range<usize>) -> Bytes,
+    ) -> Result<Self> {
         if data.len() < FIXED_HEADER_LEN {
             return Err(ConnektError::Protocol(format!(
                 "frame too short: {} < {}",
@@ -276,8 +306,8 @@ impl Frame {
         };
         let header_start = FIXED_HEADER_LEN + seq_extra;
         let header_end = header_start + fixed.header_len;
-        let header = Bytes::copy_from_slice(&data[header_start..header_end]);
-        let payload = Bytes::copy_from_slice(&data[header_end..expected_len]);
+        let header = slice(header_start..header_end);
+        let payload = slice(header_end..expected_len);
 
         Ok(Self {
             version: fixed.version,
@@ -395,8 +425,25 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
 
 /// Writes a single frame to an async byte stream and flushes.
 pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &Frame) -> Result<()> {
-    let encoded = frame.encode()?;
-    writer.write_all(&encoded).await?;
+    if writer.is_write_vectored() {
+        let mut prefix = [0; FIXED_HEADER_LEN + SEQ_FIELD_LEN];
+        let prefix = frame.write_prefix(&mut prefix, DEFAULT_MAX_PAYLOAD_LEN)?;
+        let mut buffers = [
+            IoSlice::new(prefix),
+            IoSlice::new(&frame.header),
+            IoSlice::new(&frame.payload),
+        ];
+        let mut remaining = &mut buffers[..];
+        while !remaining.is_empty() {
+            let written = writer.write_vectored(remaining).await?;
+            if written == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
+            }
+            IoSlice::advance_slices(&mut remaining, written);
+        }
+    } else {
+        writer.write_all(&frame.encode()?).await?;
+    }
     writer.flush().await?;
     Ok(())
 }
@@ -475,6 +522,24 @@ mod tests {
         assert!(r3.is_none());
     }
 
+    #[tokio::test]
+    async fn vectored_writes_resume_after_partial_prefix_header_and_payload() {
+        let (mut tx, mut rx) = tokio::io::duplex(5);
+        assert!(tx.is_write_vectored());
+        let frame =
+            Frame::with_json_header(FrameType::Data, &"header", Bytes::from_static(b"payload"))
+                .unwrap()
+                .with_seq(7);
+        for frame in [frame, Frame::new(FrameType::Ping), Frame::ack(1)] {
+            let (sent, received) = tokio::join!(
+                write_frame(&mut tx, &frame),
+                read_frame(&mut rx, DEFAULT_MAX_PAYLOAD_LEN),
+            );
+            sent.unwrap();
+            assert_eq!(received.unwrap(), Some(frame));
+        }
+    }
+
     #[test]
     fn rejects_invalid_magic_version_and_oversize() {
         let mut bad = Frame::new(FrameType::Ping).encode().unwrap().to_vec();
@@ -515,6 +580,18 @@ mod tests {
         let decoded = Frame::decode(&encoded).unwrap();
         assert_eq!(decoded, seq_frame);
         assert_eq!(decoded.seq, 0x0102_0304_0506_0708);
+
+        let owned = Frame::decode_bytes_with_limit(encoded.clone(), 3).unwrap();
+        assert_eq!(owned, seq_frame);
+        assert_eq!(
+            owned.header.as_ptr(),
+            encoded[FIXED_HEADER_LEN + SEQ_FIELD_LEN..].as_ptr()
+        );
+        assert_eq!(
+            owned.payload.as_ptr(),
+            encoded[encoded.len() - 3..].as_ptr()
+        );
+        assert!(Frame::decode_bytes_with_limit(encoded, 2).is_err());
 
         let ack = Frame::ack(42);
         assert_eq!(ack.ack_seq(), Some(42));

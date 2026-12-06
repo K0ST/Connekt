@@ -2,10 +2,14 @@
 
 Embed the entire Connekt Hub directly inside any async Rust application (`tokio`) with zero GUI or CLI overhead.
 
-## Installation (crates.io)
+## Installation
+
+Use a local checkout for these examples. Replace `/path/to/Connekt` with its location.
 
 ```bash
-cargo add connekt-core
+cargo add --path /path/to/Connekt/server/connekt-core
+cargo add bytes
+cargo add tokio --features full
 ```
 
 ## Quick Start
@@ -13,7 +17,7 @@ cargo add connekt-core
 ```rust
 use std::time::Duration;
 use bytes::Bytes;
-use connekt_core::{AdbConfig, ConnektHub, StreamMeta, UsbmuxConfig};
+use connekt_core::{AdbConfig, ConnektHub, UsbmuxConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,7 +27,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .start()
         .await?;
 
-    // Subscribe to incoming messages (synchronous callback; never blocks router)
+    // Each channel processes messages in order. Keep callbacks short.
     hub.channel("telemetry")
         .on_message(|msg| {
             let text = std::str::from_utf8(&msg.payload).unwrap_or("<binary>");
@@ -39,30 +43,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await;
 
-    // List connected peers
-    let peers = hub.list_peers().await;
-    if let Some(peer) = peers.first() {
-        // 1. Multicast / unicast message
-        hub.channel("notice").send(&peer.peer_id, "sync").await?;
+    // Receive files one chunk at a time.
+    hub.channel("files")
+        .on_stream(|mut stream| async move {
+            let mut total = 0;
+            while let Some(chunk) = stream.recv().await {
+                match chunk {
+                    Ok(bytes) => total += bytes.len(),
+                    Err(err) => {
+                        eprintln!("Transfer interrupted: {err}");
+                        return;
+                    }
+                }
+            }
+            println!("Received {total} bytes");
+        })
+        .await;
 
-        // 2. Request / Response
-        let resp = hub
-            .channel("ping")
-            .request(&peer.peer_id, "hello", Duration::from_secs(5))
-            .await?;
-        println!("Reply: {}", std::str::from_utf8(&resp).unwrap_or("<binary>"));
-
-        // 3. Binary Stream
-        let meta = StreamMeta::from([("mime".into(), "image/png".into())]);
-        let stream = hub.channel("files").open_stream(&peer.peer_id, meta).await?;
-        stream.write(png_bytes).await?;
-        stream.close().await?;
-    }
-
+    // Give devices time to connect. Press Ctrl+C to stop the Hub.
+    tokio::signal::ctrl_c().await?;
     hub.shutdown_and_wait(Duration::from_secs(2)).await;
     Ok(())
 }
 ```
+
+### Sending to several devices
+
+```rust
+let notice = hub.channel("notice");
+notice.send_to("phone", "hello").await?;
+notice.send_to(["phone", "tablet"], "sync").await?;
+let count = notice.broadcast("ready").await?;
+let reply = hub.channel("echo")
+    .request_to("phone", "ping", Duration::from_secs(3)).await?;
+```
+
+Replace `"phone"` and `"tablet"` with IDs from `hub.list_peers().await`. The return value counts devices that accepted the message into their queues. Ready devices receive it immediately. Full queues share one `slow_consumer_timeout` (10 seconds by default). Check the returned count if partial delivery matters.
+
+With a single target, a full queue returns `ConnektError::Timeout` after the same wait. Opening a stream also returns this error if no receiver accepted the stream and at least one queue timed out. Requests use the deadline you pass to `request_to`.
+
+Concurrent `write` calls on one stream keep their chunks together. If another write is in progress, `try_write` returns `Ok(false)` and sends no bytes from that call.
 
 ## Standalone Binary (`connekt-hub`)
 

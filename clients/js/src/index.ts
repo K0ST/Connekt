@@ -4,7 +4,7 @@
  * Orthogonal API surface mirroring the Android & iOS SDKs:
  * - Root `ConnektClient`: `connect` (instance & static), `close`, `health`, `peers`, `refreshPeers`,
  *   `onPeersChanged`, `subscribeFilter`, `channel(name)`, and `onAnyMessage`
- * - Channel `ConnektChannel`: `send`, `request`, `openStream`, `onMessage`, `onRequest`, `onStream`
+ * - Channel `ConnektChannel`: `sendTo`, `broadcast`, `requestTo`, `openStream`, `onMessage`, `onRequest`, `onStream`
  * - Unified `Payload` (`.bytes`, `.text`, `.json()`), `Target`, and `Subscription.cancel()`
  */
 
@@ -13,11 +13,12 @@ import {
   bytesToBase64,
   ConnektError,
   DEFAULT_STREAM_CHUNK_SIZE,
-  sendStreamBatch,
+  StreamReader,
+  StreamWriter,
+  invokeListener,
   Payload,
   Target,
   textEncoder,
-  toRawBytes,
   validateTarget,
   type ErrorCode,
   type PayloadEncoding,
@@ -70,6 +71,7 @@ function decodeInbound(raw: string, encoding: PayloadEncoding): Payload {
 export interface HealthInfo {
   status: string;
   version: string;
+  web_ui?: boolean;
   uptime_ms: number;
   app_id?: string;
   online_peers: number;
@@ -118,242 +120,48 @@ type StreamHandler = (stream: InboundStream) => void | Promise<void>;
 type PeersListener = (peers: PeerInfo[]) => void;
 
 /** Sender handle for a unidirectional 0-RTT outbound stream over binary Control WS frames. */
-export class OutboundStream {
-  readonly streamId: number;
-  readonly channel: string;
+export class OutboundStream extends StreamWriter {
   private readonly client: ConnektClient;
-  private closed = false;
-  private remoteError: ConnektError | null = null;
 
   constructor(client: ConnektClient, streamId: number, channel: string) {
+    super(streamId, channel);
     this.client = client;
-    this.streamId = streamId;
-    this.channel = channel;
   }
 
-  get isClosed(): boolean {
-    return this.closed;
+  protected canSend(bytes: number, chunks: number): boolean {
+    return this.client._canSendStreamBatch(bytes + chunks * 4);
   }
 
-  /** @internal */
-  _onRemoteClose(code: string, message: string): void {
-    this.closed = true;
-    this.remoteError = new ConnektError(code, message);
+  protected sendChunk(chunk: Uint8Array): void {
+    this.client._sendStreamChunk(this.streamId, chunk);
   }
 
-  /** Reliably writes bytes/text/Payload, auto-slicing into 64 KiB binary WS chunks. */
-  async write(data: PayloadInput): Promise<void> {
-    if (this.closed) {
-      throw this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream is already closed");
-    }
-    const bytes = toRawBytes(data);
-    for (let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE) {
-      if (this.closed) {
-        throw this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream closed mid-write");
-      }
-      const slice = bytes.subarray(offset, Math.min(offset + DEFAULT_STREAM_CHUNK_SIZE, bytes.byteLength));
-      this.client._sendStreamChunk(this.streamId, slice);
-    }
-  }
-
-  /** Returns false before sending if the batch cannot fit. A transport failure aborts the stream and throws. */
-  tryWrite(data: PayloadInput): boolean {
-    if (this.closed) return false;
-    const bytes = toRawBytes(data);
-    const chunkCount = Math.ceil(bytes.byteLength / DEFAULT_STREAM_CHUNK_SIZE);
-    const totalWireBytes = bytes.byteLength + chunkCount * 4;
-    if (!this.client._canSendStreamBatch(totalWireBytes)) return false;
-    return sendStreamBatch(bytes, this, (chunk) => this.client._sendStreamChunk(this.streamId, chunk));
-  }
-
-  /** Cleanly closes the stream (EOF). */
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.client._closeOutboundStream(this.streamId, true);
-  }
-
-  /** Aborts the stream with an error so receivers fail instead of observing a clean EOF. */
-  abort(reason = "aborted"): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.client._closeOutboundStream(this.streamId, false, "HANDLER_ERROR", reason);
+  protected finish(ok: boolean, reason?: string): void {
+    this.client._closeOutboundStream(this.streamId, ok, ok ? undefined : "HANDLER_ERROR", reason);
   }
 }
 
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
-const DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES = 16 * 1024 * 1024;
-const DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS = 4096;
 
-type StreamQueueItem =
-  | { kind: "chunk"; payload: Payload }
-  | { kind: "eof" }
-  | { kind: "error"; err: ConnektError };
-
-/** Receiver handle for an incoming unidirectional stream (`for await (const chunk of stream)`). */
-export class InboundStream implements AsyncIterable<Payload> {
-  readonly streamId: number;
-  readonly src: string;
-  readonly channel: string;
-  readonly meta: StreamMeta;
-  private readonly client: ConnektClient;
-  private readonly maxBufferedBytes: number;
-  private readonly maxBufferedChunks: number;
-  private queue: Array<StreamQueueItem | undefined> = [];
-  private queueHead = 0;
-  private queuedBytes = 0;
-  private queuedChunks = 0;
-  private waiter: ((item: StreamQueueItem) => void) | null = null;
-  private finished = false;
-
+/** Receiver handle for an incoming unidirectional stream. */
+export class InboundStream extends StreamReader {
   constructor(
     client: ConnektClient,
     streamId: number,
     src: string,
     channel: string,
     meta: StreamMeta,
-    maxBufferedBytes = DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES,
-    maxBufferedChunks = DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS,
+    maxBufferedBytes?: number,
+    maxBufferedChunks?: number,
   ) {
-    this.client = client;
-    this.streamId = streamId;
-    this.src = src;
-    this.channel = channel;
-    this.meta = meta;
-    this.maxBufferedBytes = Math.max(1, maxBufferedBytes);
-    this.maxBufferedChunks = Math.max(1, maxBufferedChunks);
-  }
-
-  get isFinished(): boolean {
-    return this.finished;
-  }
-
-  /** @internal */
-  _pushChunk(bytes: Uint8Array): void {
-    if (this.finished) return;
-    const item: StreamQueueItem = { kind: "chunk", payload: new Payload(bytes, "base64") };
-    if (this.waiter) {
-      const resolve = this.waiter;
-      this.waiter = null;
-      resolve(item);
-      return;
-    }
-    const nextBytes = this.queuedBytes + bytes.byteLength;
-    const nextChunks = this.queuedChunks + 1;
-    if (nextChunks > this.maxBufferedChunks || nextBytes > this.maxBufferedBytes) {
-      const reason =
-        `Inbound stream ${this.streamId} receive buffer overflow ` +
-        `(${nextBytes} bytes / ${nextChunks} chunks exceeds limit ` +
-        `${this.maxBufferedBytes} bytes / ${this.maxBufferedChunks} chunks)`;
-      this.finished = true;
-      this.clearQueue();
-      this.enqueueControl({ kind: "error", err: new ConnektError("STREAM_CANCELLED", reason) });
-      this.client._terminateInboundStream(this.streamId, "STREAM_CANCELLED", reason);
-      return;
-    }
-    this.queue.push(item);
-    this.queuedBytes = nextBytes;
-    this.queuedChunks = nextChunks;
-  }
-
-  /** @internal */
-  _pushClose(ok: boolean, errCode?: string, errMsg?: string): void {
-    if (this.finished) return;
-    this.finished = true;
-    if (ok) {
-      this.enqueueControl({ kind: "eof" });
-    } else {
-      this.enqueueControl({
-        kind: "error",
-        err: new ConnektError(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error"),
-      });
-    }
-  }
-
-  private clearQueue(): void {
-    this.queue = [];
-    this.queueHead = 0;
-    this.queuedBytes = 0;
-    this.queuedChunks = 0;
-  }
-
-  private enqueueControl(item: StreamQueueItem): void {
-    if (this.waiter) {
-      const resolve = this.waiter;
-      this.waiter = null;
-      resolve(item);
-    } else {
-      this.queue.push(item);
-    }
-  }
-
-  private nextItem(): Promise<StreamQueueItem> {
-    if (this.queueHead < this.queue.length) {
-      const item = this.queue[this.queueHead]!;
-      this.queue[this.queueHead] = undefined;
-      this.queueHead += 1;
-      if (item.kind === "chunk") {
-        this.queuedBytes -= item.payload.bytes.byteLength;
-        this.queuedChunks -= 1;
-      }
-      if (this.queueHead >= this.queue.length) {
-        this.queue = [];
-        this.queueHead = 0;
-      } else if (this.queueHead >= 64 && this.queueHead * 2 >= this.queue.length) {
-        this.queue = this.queue.slice(this.queueHead);
-        this.queueHead = 0;
-      }
-      return Promise.resolve(item);
-    }
-    return new Promise((resolve) => {
-      this.waiter = resolve;
-    });
-  }
-
-  /** Rejects this stream (typically right after inspecting `meta`) with `STREAM_REJECTED`. */
-  reject(reason = "rejected"): void {
-    if (this.finished) return;
-    this.finished = true;
-    this.clearQueue();
-    this.enqueueControl({ kind: "eof" });
-    this.client._terminateInboundStream(this.streamId, "STREAM_REJECTED", reason);
-  }
-
-  /** Cancels this stream mid-transfer with `STREAM_CANCELLED`. */
-  cancel(reason = "cancelled"): void {
-    if (this.finished) return;
-    this.finished = true;
-    this.clearQueue();
-    this.enqueueControl({ kind: "eof" });
-    this.client._terminateInboundStream(this.streamId, "STREAM_CANCELLED", reason);
-  }
-
-  async *[Symbol.asyncIterator](): AsyncIterator<Payload> {
-    try {
-      while (true) {
-        const item = await this.nextItem();
-        if (item.kind === "chunk") {
-          yield item.payload;
-        } else if (item.kind === "eof") {
-          return;
-        } else {
-          throw item.err;
-        }
-      }
-    } finally {
-      if (!this.finished) {
-        this.cancel("iterator exited before EOF");
-      } else {
-        this.clearQueue();
-      }
-    }
+    super(
+      (code, reason) => client._terminateInboundStream(streamId, code, reason),
+      streamId, src, channel, meta, maxBufferedBytes, maxBufferedChunks,
+    );
   }
 }
 
-/**
- * Channel-scoped handle exposing the PC-side communication verbs:
- * `send`, `request`, `openStream`, `onMessage`, `onRequest`, and `onStream`.
- */
+/** Sends messages, requests, and streams on one PC control channel. */
 export class ConnektChannel {
   readonly name: string;
   private readonly client: ConnektClient;
@@ -363,13 +171,18 @@ export class ConnektChannel {
     this.name = name;
   }
 
-  /** Sends unidirectional `DATA` to `to` (a single `peer_id`, a list of peers, or `Target.ALL`). Returns delivered count. */
-  send(to: TargetInput, data: PayloadInput): Promise<number> {
+  /** Sends to one peer, a list of peers, or a dynamic target. Returns the delivery count. */
+  sendTo(to: TargetInput, data: PayloadInput): Promise<number> {
     return this.client._send(to, this.name, data);
   }
 
-  /** Sends a `REQ` command to `to` and returns the unified [Payload] response. */
-  request(to: string, data: PayloadInput = Payload.EMPTY, timeoutMs?: number): Promise<Payload> {
+  /** Sends to every connected peer. Returns the delivery count. */
+  broadcast(data: PayloadInput): Promise<number> {
+    return this.sendTo(Target.ALL, data);
+  }
+
+  /** Requests one reply from a single peer. */
+  requestTo(to: string, data: PayloadInput = Payload.EMPTY, timeoutMs?: number): Promise<Payload> {
     return this.client._request(to, this.name, data, timeoutMs);
   }
 
@@ -443,7 +256,7 @@ export class ConnektClient {
 
   /** Latest cached list of online Android peers (updated live while connected via WebSocket). */
   get peers(): PeerInfo[] {
-    return this.peersCache;
+    return [...this.peersCache];
   }
 
   /** Returns a modular, channel-scoped handle for `name`. */
@@ -520,10 +333,6 @@ export class ConnektClient {
           }
           return;
         }
-        this.syncSubscription();
-        for (const ch of this.streamHandlers.keys()) {
-          ws.send(JSON.stringify({ action: "register_stream", ch }));
-        }
       });
 
       ws.addEventListener("error", () => {
@@ -593,6 +402,9 @@ export class ConnektClient {
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+          if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
+            throw new Error("expected an object");
+          }
         } catch (err) {
           const detail = err instanceof Error ? err.message : String(err);
           if (!settled) {
@@ -611,19 +423,32 @@ export class ConnektClient {
             else this.close();
             return;
           }
-          this.peersCache = Array.isArray(msg.peers) ? (msg.peers as PeerInfo[]) : [];
+          if (!Array.isArray(msg.peers) || msg.peers.some((p) => typeof p?.peer_id !== "string" || !p.peer_id.trim())) {
+            if (!settled) failConnect(new ConnektError("INTERNAL_ERROR", "Malformed initial peer_list"));
+            else this.close();
+            return;
+          }
           if (!settled) {
-            settled = true;
+            // Register only on a Hub that confirmed the expected app ID.
             this.connected = true;
+            try {
+              this.syncSubscription();
+              for (const ch of this.streamHandlers.keys()) {
+                ws.send(JSON.stringify({ action: "register_stream", ch }));
+              }
+            } catch {
+              failConnect(new ConnektError("INTERNAL_ERROR", "Failed to register control handlers"));
+              return;
+            }
+            settled = true;
             clearTimeout(connectTimer);
             if (this.cancelPendingConnect === failConnect) {
               this.cancelPendingConnect = null;
             }
             resolve();
-            this.emitPeers();
-          } else {
-            this.emitPeers();
           }
+          this.peersCache = msg.peers as PeerInfo[];
+          this.emitPeers();
           return;
         }
         if (this.connected) this.handleServerEvent(msg);
@@ -700,28 +525,47 @@ export class ConnektClient {
     return resp;
   }
 
+  private async controlJson<T>(
+    route: string,
+    init: RequestInit,
+    timeoutMs = this.defaultTimeoutMs,
+  ): Promise<T> {
+    // fetch() resolves as soon as headers arrive. Keep the deadline active
+    // through the response body so a stalled Hub cannot leave callers waiting.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
+    try {
+      const resp = await this.fetchControl(route, { ...init, signal: controller.signal });
+      const data = await resp.json().catch(() => null) as (T & { err_code?: string; err_msg?: string }) | null;
+      if (!resp.ok || !data) {
+        throw new ConnektError(
+          data?.err_code ?? "INTERNAL_ERROR",
+          data?.err_msg ?? `${route} failed with HTTP ${resp.status}`,
+        );
+      }
+      return data;
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new ConnektError("TIMEOUT", `Timed out waiting for Hub ${route} after ${timeoutMs}ms`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Fetches daemon health status via HTTP REST. */
   async health(): Promise<HealthInfo> {
-    const resp = await this.fetchControl("health", {
-      headers: this.buildHttpHeaders(),
-    });
-    if (!resp.ok) {
-      throw new ConnektError("INTERNAL_ERROR", `Health check failed with HTTP ${resp.status}`);
-    }
-    return (await resp.json()) as HealthInfo;
+    return this.controlJson<HealthInfo>("health", { headers: this.buildHttpHeaders() });
   }
 
   /** Fetches the latest online peer snapshot via HTTP REST and updates `peers`. */
   async refreshPeers(): Promise<PeerInfo[]> {
-    const resp = await this.fetchControl("peers", {
-      headers: this.buildHttpHeaders(),
-    });
-    if (!resp.ok) {
-      throw new ConnektError("INTERNAL_ERROR", `refreshPeers failed with HTTP ${resp.status}`);
-    }
-    const data = (await resp.json()) as { peers: PeerInfo[] };
-    this.peersCache = data.peers;
-    return data.peers;
+    const previous = this.peersCache;
+    const data = await this.controlJson<{ peers: PeerInfo[] }>("peers", { headers: this.buildHttpHeaders() });
+    // A live update received during the HTTP round trip is more recent.
+    if (previous === this.peersCache) this.peersCache = data.peers;
+    return this.peers;
   }
 
   /** Subscribes to live peer list changes. */
@@ -738,7 +582,7 @@ export class ConnektClient {
 
   /** Applies an optional server-side subscription filter on the active Control WebSocket. */
   subscribeFilter(channels: string[] = [], peers: string[] = []): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new ConnektError("INTERNAL_ERROR", "Control WebSocket is not connected");
     }
     this.subscription = { channels: [...channels], peers: [...peers] };
@@ -746,7 +590,7 @@ export class ConnektClient {
   }
 
   private syncSubscription(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({
       action: "subscribe",
       ...this.subscription,
@@ -758,32 +602,18 @@ export class ConnektClient {
   async _send(dst: TargetInput, ch: string, input: PayloadInput): Promise<number> {
     validateTarget(dst);
     const encoded = encodeOutbound(input);
-    const resp = await this.fetchControl("send", {
+    const data = await this.controlJson<{
+      ok: boolean;
+      delivered_count?: number;
+      err_code?: string;
+      err_msg?: string;
+    }>("send", {
       method: "POST",
       headers: this.buildHttpHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({ dst, ch, ...encoded }),
     });
-    let data: {
-      ok?: boolean;
-      delivered_count?: number;
-      err_code?: string;
-      err_msg?: string;
-    } | null = null;
-    try {
-      data = (await resp.json()) as {
-        ok?: boolean;
-        delivered_count?: number;
-        err_code?: string;
-        err_msg?: string;
-      };
-    } catch {
-      // Non-JSON error response (e.g., 401/403).
-    }
-    if (!resp.ok || !data?.ok) {
-      throw new ConnektError(
-        data?.err_code ?? "INTERNAL_ERROR",
-        data?.err_msg ?? (resp.ok ? "send failed" : `send failed with HTTP ${resp.status}`),
-      );
+    if (!data.ok) {
+      throw new ConnektError(data.err_code ?? "INTERNAL_ERROR", data.err_msg ?? "send failed");
     }
     return data.delivered_count ?? 0;
   }
@@ -797,7 +627,7 @@ export class ConnektClient {
   ): Promise<Payload> {
     validateTarget(dst, true);
     const encoded = encodeOutbound(input);
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
       const callId = `ts-${this.callSeq++}`;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -825,34 +655,19 @@ export class ConnektClient {
       });
     }
 
-    const resp = await this.fetchControl("request", {
-      method: "POST",
-      headers: this.buildHttpHeaders({ "content-type": "application/json" }),
-      body: JSON.stringify({ dst, ch, ...encoded, timeout_ms: timeoutMs }),
-    });
-    let data: {
-      ok?: boolean;
+    const data = await this.controlJson<{
+      ok: boolean;
       payload_encoding?: PayloadEncoding;
       payload?: string;
       err_code?: string;
       err_msg?: string;
-    } | null = null;
-    try {
-      data = (await resp.json()) as {
-        ok?: boolean;
-        payload_encoding?: PayloadEncoding;
-        payload?: string;
-        err_code?: string;
-        err_msg?: string;
-      };
-    } catch {
-      // Non-JSON error response (e.g., 401/403).
-    }
-    if (!resp.ok || !data?.ok) {
-      throw new ConnektError(
-        data?.err_code ?? "INTERNAL_ERROR",
-        data?.err_msg ?? (resp.ok ? "request failed" : `request failed with HTTP ${resp.status}`),
-      );
+    }>("request", {
+      method: "POST",
+      headers: this.buildHttpHeaders({ "content-type": "application/json" }),
+      body: JSON.stringify({ dst, ch, ...encoded, timeout_ms: timeoutMs }),
+    }, timeoutMs + 500);
+    if (!data.ok) {
+      throw new ConnektError(data.err_code ?? "INTERNAL_ERROR", data.err_msg ?? "request failed");
     }
     return decodeInbound(data.payload ?? "", data.payload_encoding ?? "utf8");
   }
@@ -865,7 +680,11 @@ export class ConnektClient {
       this.messageListeners.set(channel, set);
     }
     set.add(listener);
-    return { cancel: () => set!.delete(listener) };
+    return {
+      cancel: () => {
+        if (set.delete(listener) && set.size === 0) this.messageListeners.delete(channel);
+      },
+    };
   }
 
   /** @internal */
@@ -885,7 +704,7 @@ export class ConnektClient {
   /** @internal */
   _openStream(dst: TargetInput, ch: string, meta: StreamMeta): OutboundStream {
     validateTarget(dst);
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new ConnektError("PEER_OFFLINE", "Control WebSocket is not connected");
     }
     const streamId = (this.streamSeq & 0x7fffffff) | 1;
@@ -899,11 +718,6 @@ export class ConnektClient {
       throw err;
     }
     return stream;
-  }
-
-  /** @internal */
-  _canSendStreamChunk(): boolean {
-    return this._canSendStreamBatch(0);
   }
 
   /** @internal */
@@ -953,14 +767,14 @@ export class ConnektClient {
   /** @internal */
   _onStream(channel: string, handler: StreamHandler): Subscription {
     this.streamHandlers.set(channel, handler);
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ action: "register_stream", ch: channel }));
     }
     return {
       cancel: () => {
         if (this.streamHandlers.get(channel) === handler) {
           this.streamHandlers.delete(channel);
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
             this.ws.send(JSON.stringify({ action: "unregister_stream", ch: channel }));
           }
         }
@@ -984,20 +798,10 @@ export class ConnektClient {
     }
   }
 
-  private invokeListener<T>(context: string, listener: (arg: T) => void, arg: T): void {
-    try {
-      listener(arg);
-    } catch (err) {
-      if (typeof console !== "undefined" && typeof console.warn === "function") {
-        console.warn(`[connekt/client] ${context} listener threw:`, err);
-      }
-    }
-  }
-
   private emitPeers(): void {
     const snapshot = [...this.peersCache];
     for (const listener of Array.from(this.peersListeners)) {
-      this.invokeListener("onPeersChanged", listener, snapshot);
+      invokeListener("[connekt/client] onPeersChanged", listener, snapshot);
     }
   }
 
@@ -1038,17 +842,17 @@ export class ConnektClient {
           dst: String(msg.dst),
           channel: String(msg.ch),
           payload,
-          text: payload.text,
+          get text() { return payload.text; },
           bytes: payload.bytes,
           tsMs: Number(msg.ts_ms ?? 0),
         };
         for (const l of Array.from(this.anyMessageListeners)) {
-          this.invokeListener("onAnyMessage", l, incoming);
+          invokeListener("[connekt/client] onAnyMessage", l, incoming);
         }
         const set = this.messageListeners.get(incoming.channel);
         if (set) {
           for (const l of Array.from(set)) {
-            this.invokeListener(`onMessage(${incoming.channel})`, l, incoming);
+            invokeListener(`[connekt/client] onMessage(${incoming.channel})`, l, incoming);
           }
         }
         break;
@@ -1061,7 +865,7 @@ export class ConnektClient {
           src: String(msg.src),
           channel: String(msg.ch),
           payload,
-          text: payload.text,
+          get text() { return payload.text; },
           bytes: payload.bytes,
           tsMs: Number(msg.ts_ms ?? 0),
         };

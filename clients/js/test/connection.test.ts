@@ -235,6 +235,47 @@ test("C4-Node: ConnektClient.connect() succeeds cleanly on empty initial peer_li
   }
 });
 
+test("Control rejects the wrong Hub before registering channels or dispatching early events", { timeout: 5000 }, async (t) => {
+  const send = t.mock.method(WebSocket.prototype, "send");
+  const callbacks: string[] = [];
+  const srv = await startMockControlServer((conn) => {
+    for (const event of ["message", "request", "stream_open"]) {
+      conn.sendText(JSON.stringify({ event, ch: "jobs", src: "impostor", req_id: 1, stream_id: 2 }));
+    }
+    conn.sendText(JSON.stringify({ event: "peer_list", app_id: "other", peers: [{ peer_id: "fake" }] }));
+  });
+  const client = new ConnektClient({ baseUrl: srv.baseUrl, appId: "expected" });
+  const jobs = client.channel("jobs");
+  jobs.onMessage(() => { callbacks.push("message"); });
+  jobs.onRequest(() => { callbacks.push("request"); return "reply"; });
+  jobs.onStream(() => { callbacks.push("stream"); });
+  try {
+    await assert.rejects(client.connect(), { code: "APP_ID_MISMATCH" });
+    assert.deepEqual(callbacks, []);
+    assert.deepEqual(client.peers, []);
+    assert.equal(send.mock.callCount(), 0, "do not register handlers on the wrong Hub");
+  } finally {
+    client.close();
+    await srv.close();
+  }
+});
+
+test("Control refuses a malformed initial peer list", { timeout: 5000 }, async () => {
+  for (const peers of [undefined, {}, [{ peer_id: "" }]]) {
+    const srv = await startMockControlServer((conn) => {
+      conn.sendText(JSON.stringify({ event: "peer_list", peers }));
+    });
+    const client = new ConnektClient({ baseUrl: srv.baseUrl });
+    try {
+      await assert.rejects(client.connect(1000), { code: "INTERNAL_ERROR" });
+      assert.deepEqual(client.peers, []);
+    } finally {
+      client.close();
+      await srv.close();
+    }
+  }
+});
+
 test("Control reports rejected registrations and keeps the connection usable", { timeout: 5000 }, async (t) => {
   const warning = t.mock.method(console, "warn", () => {});
   const srv = await startMockControlServer((conn) => {
@@ -472,8 +513,8 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
     const h = await client.health();
     assert.equal(h.status, "ok");
     assert.deepEqual(await client.refreshPeers(), []);
-    assert.equal(await client.channel("c").send("p1", "hi"), 1);
-    const httpReply = await client.channel("c").request("p1", "ping");
+    assert.equal(await client.channel("c").sendTo("p1", "hi"), 1);
+    const httpReply = await client.channel("c").requestTo("p1", "ping");
     assert.equal(httpReply.text, "pong-http");
 
     await client.connect(2_000);
@@ -494,7 +535,7 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
   // 2. Unauthorized client gets structured ConnektError on non-JSON HTTP 401
   const badClient = new ConnektClient({ baseUrl: srv.baseUrl, token: "wrong" });
   await assert.rejects(
-    () => badClient.channel("c").send("p1", "hi"),
+    () => badClient.channel("c").sendTo("p1", "hi"),
     (err: unknown) => err instanceof ConnektError && err.code === "UNAUTHORIZED" && /401/.test(err.message),
   );
 
@@ -562,24 +603,50 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
   }
 });
 
+test("Async listener failures are logged without unhandled rejections or blocked siblings", async (t) => {
+  const warning = t.mock.method(console, "warn", () => {});
+  const fail = async () => {
+    await Promise.resolve();
+    throw new Error("async listener failed");
+  };
+  const srv = await startMockControlServer((conn) => {
+    conn.sendText(JSON.stringify({ event: "peer_list", peers: [] }));
+  });
+  const client = new ConnektClient({ baseUrl: srv.baseUrl });
+  const peer = new ConnektPeer();
+  let siblings = 0;
+  client.onPeersChanged(fail);
+  client.onPeersChanged(() => { siblings++; });
+  peer.onStateChanged(fail);
+  peer.onStateChanged(() => { siblings++; });
+  try {
+    await client.connect();
+    peer.disconnect();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(siblings, 2);
+    assert.equal(warning.mock.callCount(), 2);
+    assert.match(String(warning.mock.calls[0].arguments[0]), /onPeersChanged/);
+    assert.match(String(warning.mock.calls[1].arguments[0]), /onStateChanged/);
+  } finally {
+    client.close();
+    await srv.close();
+  }
+});
+
 test("C2-JS Control: throwing listeners never hang connect(), skip sibling listeners, or leak sync stream errors", async () => {
   // 1. Round 3 exact reproducer: throwing first onPeersChanged must not hang connect(20) or skip second listener
   const origWebSocket = globalThis.WebSocket;
   const origWarn = console.warn;
   console.warn = () => {};
-  let socket: {
-    events: Record<string, Array<(evt: unknown) => void>>;
-    sentText: string[];
-    emit(kind: string, evt: unknown): void;
-  } | null = null;
   class C2MockSocket {
+    static instance?: C2MockSocket;
     static OPEN = 1;
     readyState = 1;
     binaryType = "arraybuffer";
     sentText: string[] = [];
     events: Record<string, Array<(evt: unknown) => void>> = {};
     constructor() {
-      socket = this;
+      C2MockSocket.instance = this;
     }
     addEventListener(kind: string, fn: (evt: unknown) => void) {
       (this.events[kind] ||= []).push(fn);
@@ -619,6 +686,7 @@ test("C2-JS Control: throwing listeners never hang connect(), skip sibling liste
       () => "resolved",
       () => "rejected",
     );
+    const socket = C2MockSocket.instance;
     assert.ok(socket);
     // Delivery of initial peer_list MUST NOT throw out of onmessage
     socket.emit("message", { data: JSON.stringify({ event: "peer_list", peers: [] }) });
@@ -817,8 +885,9 @@ test("Control reconnect drops old handler results and a later peer_list replaces
     gate.resolve();
     sockets[1].receive(request(3));
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(sockets[0].sent, []);
-    assert.deepEqual(sockets[1].sent.map((s) => JSON.parse(s).req_id), [3]);
+    const actions = sockets.map(socket => socket.sent.map(s => JSON.parse(s)));
+    assert.deepEqual(actions.map(list => list.map(m => m.action)), [["subscribe"], ["subscribe", "respond"]]);
+    assert.equal(actions[1][1].req_id, 3);
   } finally {
     client.close();
     globalThis.WebSocket = orig;
@@ -885,5 +954,28 @@ test("An uncaught exception in a Node host reaps its managed child", { skip: pro
     if (pid > 0 && isProcessAlive(pid)) process.kill(pid, "SIGKILL");
     await srv.close();
     fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("HTTP operations time out even if the Hub sent headers but stalled in the body", { timeout: 4000 }, async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.write("{");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const client = new ConnektClient({ baseUrl: `http://127.0.0.1:${addr.port}`, defaultTimeoutMs: 100 });
+  try {
+    await Promise.all([
+      assert.rejects(client.health(), { code: "TIMEOUT" }),
+      assert.rejects(client.refreshPeers(), { code: "TIMEOUT" }),
+      assert.rejects(client.channel("job").sendTo("phone", "ping"), { code: "TIMEOUT" }),
+      assert.rejects(client.channel("job").requestTo("phone", "ping", 50), { code: "TIMEOUT" }),
+    ]);
+  } finally {
+    client.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

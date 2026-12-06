@@ -166,11 +166,14 @@ final class NoOpContractTests: XCTestCase {
         let ch = Connekt.channel("chat")
         XCTAssertEqual(ch.name, "chat")
         XCTAssertFalse(ch.post("hi"))
-        XCTAssertFalse(ch.post(Data("hi".utf8), to: Target.pc))
-        XCTAssertFalse(ch.post(Payload.of("hi"), to: Target.all))
-        XCTAssertFalse(ch.post("hi", to: [Target.all]))
-        XCTAssertFalse(ch.post(Data("hi".utf8), to: ["p1"]))
-        XCTAssertFalse(ch.post(Payload.of("hi"), to: ["p1", "p2"]))
+        XCTAssertFalse(ch.post(Data("hi".utf8)))
+        XCTAssertFalse(ch.post(Payload.of("hi")))
+        XCTAssertFalse(ch.postTo("p1", "hi"))
+        XCTAssertFalse(ch.postTo(Target.pc, Data("hi".utf8)))
+        XCTAssertFalse(ch.postTo(Target.all, Payload.of("hi")))
+        XCTAssertFalse(ch.postTo(["p1", "p2"], "hi"))
+        XCTAssertFalse(ch.postTo(["p1"], Data("hi".utf8)))
+        XCTAssertFalse(ch.postTo(["p1", "p2"], Payload.of("hi")))
 
         let sub1 = ch.onMessage { _ in }
         let sub2 = ch.onRequest { _ in .empty }
@@ -190,11 +193,17 @@ final class NoOpContractTests: XCTestCase {
 
         let sendChecks: [() async throws -> Void] = [
             { try await ch.send("hi") },
-            { try await ch.send(Data("hi".utf8), to: Target.pc) },
-            { try await ch.send(Payload.of("hi"), to: Target.pc) },
-            { try await ch.send("hi", to: ["p1"]) },
-            { try await ch.send(Data("hi".utf8), to: ["p1"]) },
-            { try await ch.send(Payload.of("hi"), to: ["p1"]) },
+            { try await ch.send(Data("hi".utf8)) },
+            { try await ch.send(Payload.of("hi")) },
+            { try await ch.sendTo("p1", "hi") },
+            { try await ch.sendTo(Target.pc, Data("hi".utf8)) },
+            { try await ch.sendTo(Target.all, Payload.of("hi")) },
+            { try await ch.sendTo(["p1", "p2"], "hi") },
+            { try await ch.sendTo(["p1"], Data("hi".utf8)) },
+            { try await ch.sendTo(["p1"], Payload.of("hi")) },
+            { try await ch.broadcast("hi") },
+            { try await ch.broadcast(Data("hi".utf8)) },
+            { try await ch.broadcast(Payload.of("hi")) },
         ]
         for op in sendChecks {
             do {
@@ -209,9 +218,15 @@ final class NoOpContractTests: XCTestCase {
 
         let requestChecks: [() async throws -> Payload] = [
             { try await ch.request() },
-            { try await ch.request(Data("ping".utf8), to: Target.pc, timeoutMs: 500) },
-            { try await ch.request("ping", to: Target.pc, timeoutMs: 500) },
-            { try await ch.request(Payload.of("ping"), to: Target.pc, timeoutMs: 500) },
+            { try await ch.request(timeoutMs: 500) },
+            { try await ch.request(Data("ping".utf8)) },
+            { try await ch.request("ping", timeoutMs: 500) },
+            { try await ch.request(Payload.of("ping"), timeoutMs: 500) },
+            { try await ch.requestTo("p1") },
+            { try await ch.requestTo("p1", timeoutMs: 500) },
+            { try await ch.requestTo("p1", Data("ping".utf8)) },
+            { try await ch.requestTo("p1", "ping", timeoutMs: 500) },
+            { try await ch.requestTo("p1", Payload.of("ping"), timeoutMs: 500) },
         ]
         for op in requestChecks {
             do {

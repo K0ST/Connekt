@@ -1,6 +1,9 @@
 package dev.mobra.connekt.transport
 
+import dev.mobra.connekt.ConnektConfig
+import dev.mobra.connekt.LanAutoSwitch
 import dev.mobra.connekt.internal.LanEndpointStore
+import dev.mobra.connekt.shouldStartLanImmediately
 import dev.mobra.connekt.protocol.HelloAckHeader
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -12,6 +15,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LanAutoSwitchTest {
+
+    @Test
+    fun disablingAutomaticLanIgnoresDiscoveryAndCachedEndpoints() {
+        val off = ConnektConfig(enableLan = true, lanAutoSwitch = LanAutoSwitch.OFF)
+        assertFalse(off.shouldStartLanImmediately)
+        assertFalse(off.copy(enableAdb = false).shouldStartLanImmediately)
+        assertTrue(off.copy(lanServerUrl = "ws://host/ws").shouldStartLanImmediately)
+        assertTrue(off.copy(lanAutoSwitch = LanAutoSwitch.HOT_STANDBY).shouldStartLanImmediately)
+    }
 
     @Test
     fun discoveryProbesAndBeaconsStayWithinTheConfiguredAppId() {

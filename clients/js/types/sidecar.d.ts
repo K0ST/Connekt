@@ -37,6 +37,7 @@ export interface DaemonReadyInfo {
   adb_enabled: boolean;
   usbmux_enabled?: boolean;
   lan_ws_enabled: boolean;
+  lan_control?: boolean;
   bonjour_enabled?: boolean;
   auth_token?: string;
   app_id?: string;

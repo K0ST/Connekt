@@ -29,6 +29,23 @@ connekt-hub-headless --listen 127.0.0.1:0 --no-lan-ws --ready-json
 
 A Hub bound to `127.0.0.1` or `[::1]` accepts local connections only. It returns an empty `lan_urls` list and skips UDP and Bonjour announcements. When you specify a LAN address, the Hub advertises only that address.
 
+### Separate products
+
+This feature requires a Hub and clients with app ID support. The `v0.1.0` tag predates this feature. For local development, build both sides from the same checkout.
+
+The default Hub accepts clients with no app ID. To run a separate Hub for one product, start it with `connekt-hub --app-id demo --ready-json`. Use the returned `http_url` for the PC client and the same ID on every client. Without `--listen`, a named Hub uses an available port. It also picks matching USB ports automatically.
+
+| Client | Setting |
+| --- | --- |
+| Android | `Connekt.init(context) { appId = "demo" }` |
+| iOS | `Connekt.start { $0.appId = "demo" }` |
+| Browser | `Connekt.connect({ appId: "demo", url })` |
+| Node.js | `ConnektClient.connect({ appId: "demo", baseUrl })` |
+| Python | `ConnektClient(base_url, app_id="demo")` |
+| Embedded Rust Hub | `ConnektHub::builder().with_app_id("demo")` |
+
+For direct HTTP or Control WebSocket requests, include `?app_id=demo`. The health endpoint also works without this parameter. The browser demo reads it from `/m?app_id=demo`. A `peer_id` identifies one recipient within the group.
+
 ### 1.1 Access Control, Authentication & CORS (`Origin`) Policy
 
 1. **Loopback-only Control API by default**:
@@ -141,6 +158,8 @@ A Hub bound to `127.0.0.1` or `[::1]` accepts local connections only. It returns
 }
 ```
 
+The count measures queue acceptance. A single device that stays busy past the queue timeout returns HTTP `504` with `TIMEOUT`. A device missing from the Hub returns HTTP `404` with `PEER_OFFLINE`. With several destinations, check the count for partial delivery.
+
 ### 2.4 Request / Response (`request`)
 
 `POST /api/v1/request`
@@ -242,12 +261,12 @@ Requests go directly to matching control clients. If no client matches, the send
 `kind` is `"data"`, `"req"`, `"resp"`, or `"stream"`. For peer broadcasts and multicast messages, `dsts` lists recipients the Hub accepted for delivery. A missing or full destination makes `ok` false. Queueing a message does not confirm that the remote app has processed it.
 
 #### 5) Binary Stream Lifecycle (`stream_open` / Binary Chunks / `stream_close`)
-- **Stream ID parity**: Hub-originated inbound streams use **EVEN** non-zero `stream_id`s (`2, 4, 6, ...`), while Control-Client-originated outbound streams use **ODD** non-zero `stream_id`s (`1, 3, 5, ...`).
+- Choose a different odd ID for each upload. For downloads, reuse the exact ID the Hub sends. The current Hub reserves even IDs from `0x40000000` through `0x7ffffffe` for downloads.
 - **Inbound stream open** (after calling `register_stream` for `ch`):
   ```json
   {
     "event": "stream_open",
-    "stream_id": 2,
+    "stream_id": 1073741826,
     "src": "a1b2c3d4/com.demo.shop",
     "ch": "files",
     "meta": { "name": "dump.hprof", "mime": "application/octet-stream" }
@@ -261,7 +280,7 @@ Requests go directly to matching control clients. If no client matches, the send
   ```json
   {
     "event": "stream_close",
-    "stream_id": 2,
+    "stream_id": 1073741826,
     "ok": false,
     "err_code": "STREAM_REJECTED",
     "err_msg": "video/mp4 rejected by policy"
@@ -329,10 +348,11 @@ The Hub replies with:
 
 #### 5) Binary Streams (`register_stream` / `stream_open` / Binary / `stream_close`)
 - Register inbound stream channel: `{"action":"register_stream","ch":"files"}` (`unregister_stream` to remove).
-- Open 0-RTT outbound stream (`stream_id` MUST be a non-zero **ODD** `u32`, e.g. `1, 3, 5, ...` — `0` or EVEN IDs are rejected immediately with `INVALID_REQUEST`; `dst` supports single `peer_id`, array, or `"*"`):
+- Start an upload with a nonzero odd `stream_id` and set `strict_stream_ids` to `true`. The Hub rejects zero or even IDs in this mode. Older clients that omit the flag may use small sequential IDs as described in the [wire protocol](./protocol.md#stream-ids-and-direction). Use a peer ID, a list of IDs or `"*"` for `dst`.
   ```json
   {
     "action": "stream_open",
+    "strict_stream_ids": true,
     "stream_id": 1,
     "dst": ["d1/appA", "d2/appB"],
     "ch": "files",
@@ -340,11 +360,13 @@ The Hub replies with:
   }
   ```
 - Write chunks via WebSocket **Binary Frame**: `[4-byte BE stream_id][raw bytes]` (recommended ≤ 64 KiB per frame).
-- Close cleanly (`ok: true`, closes ODD outbound stream only) or abort/reject (`ok: false`, routed strictly by parity: EVEN cancels Hub-originated inbound stream, ODD aborts Control-Client outbound stream, with zero cross-table fallback):
+- Use `ok: true` to finish your upload. Use `ok: false` with the original stream ID to abort an upload or reject a download.
   ```json
   { "action": "stream_close", "stream_id": 1, "ok": true }
-  { "action": "stream_close", "stream_id": 2, "ok": false, "err_code": "STREAM_REJECTED", "err_msg": "unsupported mime" }
+  { "action": "stream_close", "stream_id": 1073741826, "ok": false, "err_code": "STREAM_REJECTED", "err_msg": "unsupported mime" }
   ```
+
+Each open upload writes chunks in order. The Hub can read ahead up to 16 chunks per stream with a shared 4 MiB allowance per Control connection. One larger frame can occupy the entire allowance. Once a limit is reached, the Hub waits for space before reading more commands. If requests need predictable latency during sustained uploads, use a separate Control connection for them.
 
 ---
 

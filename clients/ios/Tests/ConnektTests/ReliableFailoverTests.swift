@@ -127,6 +127,226 @@ final class ReliableFailoverTests: XCTestCase {
         XCTFail("Condition not met within \(timeoutSec)s")
     }
 
+    func testChannelRoutesMessagesAndEmptyRequestsToTheirIntendedDestinations() async throws {
+        var cfg = ConnektConfig()
+        cfg.enableUsb = false
+        let client = ConnektClient(config: cfg, ephemeralIdentity: true)
+        client.start()
+        defer { client.stop() }
+        let link = FaultyMockLink(linkId: 1, kind: .lan)
+        client.session.handleLinkOpened(link)
+        client.session.handleFrame(link, try makeReliableHelloAck(peerId: client.peerId, resumed: false))
+        let channel = client.channel("chat")
+        try await channel.send("computer")
+        XCTAssertTrue(channel.post(Payload.of("queued")))
+        try await channel.sendTo("peer-a", "one")
+        try await channel.sendTo(["peer-a", "peer-b"], Data("two".utf8))
+        XCTAssertTrue(channel.postTo(["peer-c", "peer-d"], "queued-two"))
+        try await channel.broadcast(Payload.of("all"))
+        try await channel.sendTo(Target.all, "dynamic")
+        try await waitUntil { link.frames.filter { $0.type == .data }.count == 7 }
+        let messages = link.frames.filter { $0.type == .data }
+        func route(_ text: String) throws -> RouteHeader {
+            let frame = try XCTUnwrap(messages.first { $0.payload == Data(text.utf8) })
+            return try frame.parseHeader(RouteHeader.self)
+        }
+        XCTAssertEqual(try route("computer").dst, Target.pc)
+        XCTAssertEqual(try route("queued").dst, Target.pc)
+        XCTAssertEqual(try route("one").dst, "peer-a")
+        XCTAssertEqual(try route("two").dsts, ["peer-a", "peer-b"])
+        XCTAssertEqual(try route("queued-two").dsts, ["peer-c", "peer-d"])
+        XCTAssertEqual(try route("all").dst, Target.all)
+        XCTAssertEqual(try route("dynamic").dst, Target.all)
+
+        async let pc = channel.request()
+        async let peer = channel.requestTo("peer-a", timeoutMs: 3_000)
+        try await waitUntil { link.frames.filter { $0.type == .req }.count == 2 }
+        for (index, req) in link.frames.filter({ $0.type == .req }).enumerated() {
+            XCTAssertTrue(req.payload.isEmpty)
+            let dst = try XCTUnwrap(req.parseHeader(RouteHeader.self).dst)
+            let response = try Frame.withJsonHeader(
+                type: .resp, headerObj: RouteHeader(src: dst, dst: client.peerId, ch: "chat"),
+                payload: Data(dst.utf8), reqId: req.reqId
+            ).withSeq(UInt64(index + 1))
+            client.session.handleFrame(link, response)
+        }
+        let replies = try await (pc, peer)
+        XCTAssertEqual(replies.0.text, Target.pc)
+        XCTAssertEqual(replies.1.text, "peer-a")
+    }
+
+    func testSilentHandshakeAndHalfOpenLinkRespectConfiguredTimeouts() async throws {
+        var cfg = ConnektConfig()
+        cfg.enableUsb = false
+        cfg.handshakeTimeoutMs = 60
+        cfg.readTimeoutMs = 120
+        let sm = SessionManager(config: cfg, ephemeralIdentity: true)
+        sm.start()
+        defer { sm.stop() }
+        let silent = FaultyMockLink(linkId: 1, kind: .usbmux)
+        sm.handleLinkOpened(silent)
+        try await waitUntil(timeoutSec: 0.8) { !silent.isOpen }
+        sm.handleFrame(silent, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        XCTAssertFalse(sm.isConnected)
+
+        let live = FaultyMockLink(linkId: 2, kind: .lan)
+        sm.handleLinkOpened(live)
+        sm.handleFrame(live, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        for _ in 0..<5 {
+            try await Task.sleep(nanoseconds: 40_000_000)
+            sm.handleFrame(live, Frame(type: .pong))
+            XCTAssertTrue(sm.isConnected)
+        }
+        try await waitUntil(timeoutSec: 0.8) { !live.isOpen && sm.isInGraceWindowSnapshot }
+        XCTAssertFalse(sm.isConnected)
+    }
+
+    func testQuietSessionFlushesOneAckAndReplaysAfterStalledUsb() async throws {
+        var cfg = ConnektConfig()
+        cfg.enableUsb = false
+        cfg.ackStallTimeoutMs = 80
+        let sm = SessionManager(config: cfg, ephemeralIdentity: true)
+        sm.start()
+        defer { sm.stop() }
+        let usb = FaultyMockLink(linkId: 1, kind: .usbmux, blackholeAfterWrites: 0)
+        sm.handleLinkOpened(usb)
+        sm.handleFrame(usb, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        let data = try Frame.withJsonHeader(type: .data, headerObj: RouteHeader(src: "pc", dst: sm.peerId, ch: "test"))
+        sm.handleFrame(usb, data.withSeq(1))
+        try await waitUntil { usb.frames.contains { $0.ackSeq() == 1 } }
+        try await sm.send(channel: "test", data: Data([42]), to: Target.pc)
+
+        let lan = FaultyMockLink(linkId: 2, kind: .lan)
+        sm.handleLinkOpened(lan)
+        sm.handleFrame(lan, try makeReliableHelloAck(peerId: sm.peerId, resumed: true))
+        try await waitUntil { lan.frames.contains { $0.seq == 1 && $0.payload == Data([42]) } }
+        XCTAssertFalse(usb.isOpen)
+        XCTAssertEqual(sm.activeLinkIdSnapshot, lan.linkId)
+    }
+
+    func testDroppingClientReleasesIdleLanReconnectLoop() async throws {
+        var cfg = ConnektConfig()
+        cfg.enableUsb = false
+        cfg.enableLan = true
+        cfg.enableLanDiscovery = false
+        var client: ConnektClient? = ConnektClient(config: cfg, ephemeralIdentity: true)
+        let session = { [weak session = client?.session] in session }
+        client?.start()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertTrue(session()?.isLanLoopRunning == true)
+        client = nil
+        defer { session()?.stop() }
+        try await waitUntil(timeoutSec: 0.8) { session() == nil }
+    }
+
+    func testRetiringASessionClearsItsPeerListImmediately() throws {
+        for restart in [false, true] {
+            let sm = makeTestSessionManager(sessionResumeTimeoutMs: 0)
+            defer { sm.stop() }
+            let usb = FaultyMockLink(linkId: 1, kind: .usbmux)
+            sm.handleLinkOpened(usb)
+            sm.handleFrame(usb, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+            let snapshots = MutableBox<[[String]]>([])
+            let sub = sm.onPeersChanged { list in snapshots.withValue { $0.append(list.map(\.peerId)) } }
+            defer { sub.cancel() }
+            sm.handleFrame(usb, Frame(type: .peerList, header: Data(#"{"peers":[{"peer_id":"old"}]}"#.utf8)))
+            if restart {
+                let fresh = FaultyMockLink(linkId: 2, kind: .usbmux)
+                sm.handleLinkOpened(fresh)
+                sm.handleFrame(fresh, try makeReliableHelloAck(peerId: sm.peerId, resumed: false, hubId: "new"))
+            } else {
+                sm.handleLinkClosed(usb)
+            }
+            XCTAssertTrue(sm.peers.isEmpty)
+            XCTAssertEqual(snapshots.withValue { $0 }, [["old"], []])
+        }
+    }
+
+    func testRetiredRequestHandlersDoNotRetainTheClient() async throws {
+        var sm: SessionManager? = makeTestSessionManager()
+        let session = { [weak session = sm] in session }
+        let usb = FaultyMockLink(linkId: 1, kind: .usbmux)
+        sm?.handleLinkOpened(usb)
+        sm?.handleFrame(usb, try makeReliableHelloAck(peerId: XCTUnwrap(sm?.peerId), resumed: false))
+        let started = MutableBox(false)
+        let cancelled = MutableBox(false)
+        let sub = sm?.onRequest(channel: "slow") { _ in
+            started.withValue { $0 = true }
+            defer { cancelled.withValue { $0 = Task.isCancelled } }
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+            return .empty
+        }
+        defer { sub?.cancel() }
+        let req = try Frame.withJsonHeader(type: .req, headerObj: RouteHeader(src: "pc", ch: "slow"), reqId: 5)
+        sm?.handleFrame(usb, req.withSeq(1))
+        try await waitUntil { started.withValue { $0 } }
+        sm = nil
+        try await waitUntil(timeoutSec: 0.5) { session() == nil && cancelled.withValue { $0 } }
+    }
+
+    func testStopFromConnectingCallbackDoesNotStartUsbAfterStop() async throws {
+        let sm = SessionManager(config: ConnektConfig(), ephemeralIdentity: true)
+        let subscription = sm.onStateChanged { [weak sm] state in
+            if state == .connecting { sm?.stop() }
+        }
+        sm.start()
+        defer { sm.stop() }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(sm.boundUsbPort)
+        XCTAssertEqual(sm.state, .disconnected)
+        subscription.cancel()
+        sm.start()
+        try await waitUntil { sm.boundUsbPort != nil }
+        XCTAssertEqual(sm.state, .connecting)
+    }
+
+    func testReplayWindowIncludesNextFrameAndLetsControlFramesThrough() async throws {
+        let usb = FaultyMockLink(linkId: 1, kind: .usbmux)
+        let rs = ReliableSession(maxReplayBytes: 64 * 1024)
+        let scheduler = OutboundScheduler(selectLink: { usb }, reliableSession: rs, isReliableMode: { true })
+        scheduler.start()
+        defer { scheduler.stop() }
+        try await scheduler.enqueueReliable(Frame(type: .data, payload: Data([1])))
+        let large = Frame(type: .streamChunk, streamId: 1, payload: Data(count: 600 * 1024))
+        XCTAssertTrue(scheduler.enqueueBestEffort(large))
+        // Waiting for a later high-priority write ensures the pump had a chance to inspect the queue.
+        XCTAssertTrue(scheduler.enqueueBestEffort(Frame(type: .pong), explicitLink: usb))
+        try await waitUntil { usb.frames.contains { $0.type == .pong } }
+        XCTAssertEqual(rs.unackedBytes, 1)
+        XCTAssertEqual(scheduler.currentBulkQueueCount, 1)
+        rs.onAck(1)
+        scheduler.triggerPump()
+        try await waitUntil { rs.unackedBytes == large.payload.count }
+        XCTAssertTrue(scheduler.enqueueBestEffort(Frame(type: .ping), explicitLink: usb))
+        try await waitUntil { usb.frames.contains { $0.type == .ping } }
+        XCTAssertEqual(rs.unackedCount, 1)
+        XCTAssertEqual(usb.frames.filter(\.hasSeq).map(\.seq), [1, 2])
+    }
+
+    func testOversizedFailureDetailsStillEndTheStreamAndRequest() async throws {
+        let sm = makeTestSessionManager()
+        defer { sm.stop() }
+        let usb = FaultyMockLink(linkId: 21, kind: .usbmux)
+        sm.handleLinkOpened(usb)
+        sm.handleFrame(usb, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        let details = String(repeating: "!", count: 70_000)
+        let stream = try await sm.openStream(channel: "test", to: Target.pc, meta: [:])
+        stream.abort(reason: details)
+        let subscription = sm.onRequest(channel: "test") { _ in
+            throw ConnektError(.handlerError, details)
+        }
+        defer { subscription.cancel() }
+        let request = try Frame.withJsonHeader(type: .req, headerObj: RouteHeader(src: "pc", ch: "test"), reqId: 42)
+        sm.handleFrame(usb, request.withSeq(1))
+        try await waitUntil { usb.frames.filter(\.isError).count == 2 }
+        let errors = usb.frames.filter(\.isError)
+        XCTAssertTrue(errors.contains { $0.type == .streamClose && $0.streamId == stream.streamId })
+        XCTAssertTrue(errors.contains { $0.type == .resp && $0.reqId == 42 })
+        for error in errors {
+            XCTAssertEqual(try error.parseHeader(RouteHeader.self).errCode, ErrorCode.handlerError.rawValue)
+        }
+    }
+
     func testWrongAppCannotReplaceLanPromoteUsbOrSeedCache() throws {
         var cfg = ConnektConfig()
         cfg.enableUsb = false
@@ -176,6 +396,72 @@ final class ReliableFailoverTests: XCTestCase {
         XCTAssertEqual(sm.cachedLanUrls(), [urlA])
     }
 
+    func testWrongPeerOrHubCannotAcknowledgeTrafficDuringUsbTakeoverOrReconnect() async throws {
+        let sm = makeTestSessionManager()
+        defer { sm.stop() }
+        let lan = FaultyMockLink(linkId: 1, kind: .lan)
+        sm.handleLinkOpened(lan)
+        sm.handleFrame(lan, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        try await sm.send(channel: "sample", data: Data("before".utf8), to: Target.pc)
+        try await waitUntil { lan.frames.contains { $0.seq == 1 } }
+
+        func rejectUsb(_ id: UInt64, peer: String, hub: String) throws {
+            let usb = FaultyMockLink(linkId: id, kind: .usbmux)
+            sm.handleLinkOpened(usb)
+            sm.handleFrame(usb, Frame.ack(1))
+            sm.handleFrame(usb, try makeReliableHelloAck(
+                peerId: peer, resumed: true, lastRxSeq: 1, hubId: hub, lanUrls: ["ws://other/ws"]
+            ))
+            XCTAssertFalse(usb.isOpen)
+            sm.handleFrame(usb, Frame.ack(1))
+            XCTAssertEqual(sm.reliableSession.ackedSeq, 0)
+            XCTAssertTrue(sm.cachedLanUrls().isEmpty)
+        }
+
+        try rejectUsb(2, peer: "another-device/app", hub: "hub-1")
+        try rejectUsb(3, peer: sm.peerId, hub: "hub-2")
+        XCTAssertEqual(sm.activeLinkIdSnapshot, lan.linkId)
+        try await sm.send(channel: "sample", data: Data("after".utf8), to: Target.pc)
+        try await waitUntil { lan.frames.contains { $0.seq == 2 } }
+        sm.handleLinkClosed(lan)
+        try rejectUsb(4, peer: "another-device/app", hub: "hub-1")
+        try rejectUsb(5, peer: sm.peerId, hub: "hub-2")
+        XCTAssertTrue(sm.isInGraceWindowSnapshot)
+        sm.handleFrame(lan, Frame.ack(2))
+
+        let valid = FaultyMockLink(linkId: 6, kind: .usbmux)
+        sm.handleLinkOpened(valid)
+        sm.handleFrame(valid, try makeReliableHelloAck(peerId: sm.peerId, resumed: true))
+        try await waitUntil { valid.frames.filter(\.isReliableBusinessFrame).count >= 2 }
+        let replay = valid.frames.filter(\.isReliableBusinessFrame)
+        XCTAssertEqual(replay.map(\.seq), [1, 2])
+        XCTAssertEqual(replay.map(\.payload), [Data("before".utf8), Data("after".utf8)])
+    }
+
+    func testDelayedUsbHelloAckFromBeforeHubRestartCannotReplaceFreshSession() async throws {
+        let sm = makeTestSessionManager()
+        defer { sm.stop() }
+        let lan = FaultyMockLink(linkId: 1, kind: .lan)
+        sm.handleLinkOpened(lan)
+        sm.handleFrame(lan, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        let delayedUsb = FaultyMockLink(linkId: 2, kind: .usbmux)
+        sm.handleLinkOpened(delayedUsb)
+        let oldHello = try XCTUnwrap(delayedUsb.frames.first).parseHeader(HelloHeader.self)
+
+        sm.handleLinkClosed(lan)
+        let fresh = FaultyMockLink(linkId: 3, kind: .lan)
+        sm.handleLinkOpened(fresh)
+        let newHello = try XCTUnwrap(fresh.frames.first).parseHeader(HelloHeader.self)
+        XCTAssertEqual(oldHello.sessionId, newHello.sessionId)
+        sm.handleFrame(fresh, try makeReliableHelloAck(peerId: sm.peerId, resumed: false, hubId: "hub-2"))
+        sm.handleFrame(delayedUsb, try makeReliableHelloAck(peerId: sm.peerId, resumed: false, hubId: "hub-1"))
+        XCTAssertFalse(delayedUsb.isOpen)
+        XCTAssertEqual(sm.activeLinkIdSnapshot, fresh.linkId)
+        XCTAssertEqual(sm.currentHubIdSnapshot, "hub-2")
+        try await sm.send(channel: "sample", data: Data("current".utf8), to: Target.pc)
+        try await waitUntil { fresh.frames.contains { $0.payload == Data("current".utf8) } }
+    }
+
     func testDefaultClientRejectsNamedHub() throws {
         let sm = makeTestSessionManager()
         defer { sm.stop() }
@@ -222,8 +508,8 @@ final class ReliableFailoverTests: XCTestCase {
         let f2 = rs.stampAndRecord(Frame(type: .streamChunk, streamId: 1, payload: Data(repeating: 2, count: 64 * 1024)))
         XCTAssertEqual(f1.seq, 1)
         XCTAssertEqual(f2.seq, 2)
-        XCTAssertFalse(rs.canSendNewBulk)
-        XCTAssertTrue(rs.canSendNewHigh)
+        XCTAssertFalse(rs.canSend(f1, highPriority: false))
+        XCTAssertTrue(rs.canSend(f1, highPriority: true))
 
         // Control frames never consume seq numbers.
         let ping = rs.stampAndRecord(Frame(type: .ping))
@@ -231,7 +517,7 @@ final class ReliableFailoverTests: XCTestCase {
         XCTAssertFalse(ping.hasSeq)
 
         XCTAssertEqual(rs.onAck(1), 1)
-        XCTAssertTrue(rs.canSendNewBulk)
+        XCTAssertTrue(rs.canSend(f1, highPriority: false))
 
         let f3 = rs.stampAndRecord(Frame(type: .data, payload: Data("three".utf8)))
         XCTAssertEqual(f3.seq, 3)
@@ -1225,6 +1511,117 @@ final class ReliableFailoverTests: XCTestCase {
                 XCTAssertEqual(sm.reliableSession.highestSentSeq, 1)
             }
         }
+    }
+
+    func testCancelledAndExpiredRequestsCannotDisruptAnotherCallAfterWifiResumes() async throws {
+        let sm = makeTestSessionManager()
+        defer { sm.stop() }
+        let usb = FaultyMockLink(linkId: 1, kind: .usbmux)
+        sm.handleLinkOpened(usb)
+        sm.handleFrame(usb, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+
+        func call(_ text: String, timeout: Int = 5_000) -> Task<Payload, Error> {
+            Task { try await sm.request(channel: "echo", data: Data(text.utf8), to: "peer-b", timeoutMs: timeout) }
+        }
+        let cancelled = call("cancel me")
+        let waiting = call("keep me")
+        try await waitUntil { usb.frames.filter { $0.type == .req }.count == 2 }
+        let requests = usb.frames.filter { $0.type == .req }
+        let old = try XCTUnwrap(requests.first { $0.payload == Data("cancel me".utf8) })
+        let live = try XCTUnwrap(requests.first { $0.payload == Data("keep me".utf8) })
+        XCTAssertNotEqual(old.reqId, live.reqId)
+        sm.handleLinkClosed(usb)
+        XCTAssertTrue(sm.isInGraceWindowSnapshot)
+
+        // Cancel one request already received by the Hub and another waiting for a link.
+        let queued = call("never send")
+        try await waitUntil { sm.pendingHighQueueCountSnapshot == 1 }
+        for task in [cancelled, queued] {
+            task.cancel()
+            do {
+                _ = try await task.value
+                XCTFail("Cancelled request succeeded")
+            } catch is CancellationError {}
+        }
+        do {
+            _ = try await call("expired", timeout: 80).value
+            XCTFail("An offline request exceeded its deadline without failing")
+        } catch let error as ConnektError {
+            XCTAssertEqual(error.code, .timeout)
+        }
+
+        let wifi = FaultyMockLink(linkId: 2, kind: .lan)
+        sm.handleLinkOpened(wifi)
+        sm.handleFrame(wifi, try makeReliableHelloAck(peerId: sm.peerId, resumed: true, lastRxSeq: 2))
+        try await sm.send(channel: "echo", data: Data("barrier".utf8), to: "peer-b")
+        let sent = wifi.frames.filter(\.isReliableBusinessFrame)
+        XCTAssertEqual(sent.map(\.type), [.data])
+        XCTAssertEqual(sent.first?.seq, 3)
+
+        let late = Frame(type: .resp, reqId: old.reqId, seq: 1, payload: Data("late".utf8))
+        sm.handleFrame(wifi, late)
+        sm.handleFrame(wifi, late)
+        sm.handleFrame(wifi, Frame(type: .resp, reqId: live.reqId, seq: 2, payload: Data("ok".utf8)))
+        let reply = try await waiting.value
+        XCTAssertEqual(reply.text, "ok")
+    }
+
+    func testStopDuringPartialDownloadPreservesFileAndRestartIgnoresOldEof() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("download.bin")
+        try Data("original".utf8).write(to: file)
+        let sm = makeTestSessionManager()
+        defer { sm.stop() }
+        let old = FaultyMockLink(linkId: 1, kind: .usbmux)
+        sm.handleLinkOpened(old)
+        sm.handleFrame(old, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        let oldSession = sm.currentSessionIdSnapshot
+        let firstReader = MutableBox<InboundStream?>(nil)
+        let interrupted = expectation(description: "partial download failed offline")
+        let finished = expectation(description: "new download complete")
+        _ = sm.onStream(channel: "file") { stream in
+            if stream.src == "peer-a" { firstReader.withValue { $0 = stream } }
+            do {
+                let size = try await stream.readTo(fileURL: file)
+                XCTAssertEqual(stream.src, "peer-b")
+                XCTAssertEqual(size, 3)
+                finished.fulfill()
+            } catch {
+                XCTAssertEqual(stream.src, "peer-a")
+                XCTAssertEqual((error as? ConnektError)?.code, .peerOffline)
+                interrupted.fulfill()
+            }
+        }
+        func open(_ src: String) throws -> Frame {
+            try Frame.withJsonHeader(
+                type: .streamOpen, headerObj: RouteHeader(src: src, ch: "file"), streamId: 2
+            ).withSeq(1)
+        }
+        sm.handleFrame(old, try open("peer-a"))
+        sm.handleFrame(old, Frame(type: .streamChunk, streamId: 2, seq: 2, payload: Data("partial".utf8)))
+        try await waitUntil { firstReader.withValue { $0?.pendingWaiterCountForTesting == 1 } }
+        sm.handleLinkClosed(old)
+        XCTAssertTrue(sm.isInGraceWindowSnapshot)
+        sm.stop()
+        sm.start()
+        XCTAssertNotEqual(sm.currentSessionIdSnapshot, oldSession)
+        await fulfillment(of: [interrupted], timeout: 2)
+        XCTAssertEqual(try Data(contentsOf: file), Data("original".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["download.bin"])
+
+        // A fresh transfer reuses the numeric ID. A late close from the old link must have no effect.
+        let wifi = FaultyMockLink(linkId: 2, kind: .lan)
+        sm.handleLinkOpened(wifi)
+        sm.handleFrame(wifi, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        sm.handleFrame(wifi, try open("peer-b"))
+        sm.handleFrame(old, Frame(type: .streamClose, streamId: 2, seq: 3))
+        sm.handleFrame(wifi, Frame(type: .streamChunk, streamId: 2, seq: 2, payload: Data("ne".utf8)))
+        sm.handleFrame(wifi, Frame(type: .streamChunk, streamId: 2, seq: 3, payload: Data("w".utf8)))
+        sm.handleFrame(wifi, Frame(type: .streamClose, streamId: 2, seq: 4))
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(try Data(contentsOf: file), Data("new".utf8))
     }
 
     func testDisconnectOnlyLanFinishesWaitingReaderAfterGrace() async throws {

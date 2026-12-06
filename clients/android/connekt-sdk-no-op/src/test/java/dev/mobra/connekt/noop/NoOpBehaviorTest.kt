@@ -32,11 +32,13 @@ class NoOpBehaviorTest {
 
         val ch = Connekt.channel("telemetry")
         assertFalse(ch.post("hello"))
-        assertFalse(ch.post(Payload.of("hello"), listOf("a", "b")))
+        assertFalse(ch.postTo(listOf("a", "b"), Payload.of("hello")))
 
         // send() is a clean no-op in release stub.
         ch.send("hello")
-        ch.send(Payload.of("hello"), listOf("a", "b"))
+        ch.sendTo(listOf("a", "b"), Payload.of("hello"))
+        ch.sendTo("a", "hello")
+        ch.broadcast("hello")
 
         // request() & openStream() report PEER_OFFLINE cleanly.
         try {
@@ -55,8 +57,16 @@ class NoOpBehaviorTest {
 
         val asyncErr = AtomicReference<Throwable?>(null)
         ch.requestAsync(
-            text = "ping",
+            data = "ping",
             onSuccess = { fail("No-op requestAsync must not succeed") },
+            onError = { asyncErr.set(it) },
+        )
+        assertEquals(ErrorCode.PEER_OFFLINE, (asyncErr.getAndSet(null) as? ConnektException)?.code)
+        val failure = runCatching { ch.requestTo("a") }.exceptionOrNull()
+        assertEquals(ErrorCode.PEER_OFFLINE, (failure as? ConnektException)?.code)
+        ch.requestToAsync(
+            "a", Payload.EMPTY,
+            onSuccess = { fail("No-op requestToAsync must not succeed") },
             onError = { asyncErr.set(it) },
         )
         val err = asyncErr.get() as? ConnektException

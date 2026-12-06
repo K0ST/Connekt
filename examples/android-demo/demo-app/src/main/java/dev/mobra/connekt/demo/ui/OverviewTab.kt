@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -62,15 +63,11 @@ fun OverviewTab(
     val c = ConnektTheme.colors
     val scope = rememberCoroutineScope()
     val otherPeers = peers.filter { it.peerId != Connekt.peerId }
-    val effectiveTarget = when {
-        selectedTarget == Target.PC || selectedTarget == Target.ALL -> selectedTarget
-        otherPeers.any { it.peerId == selectedTarget } -> selectedTarget
-        else -> Target.PC
-    }
-    val targetLabel = when (effectiveTarget) {
+    val targetAvailable = deliveryTarget(selectedTarget, otherPeers) != null
+    val targetLabel = when (selectedTarget) {
         Target.PC -> "PC Hub"
         Target.ALL -> "All (${otherPeers.size + 1})"
-        else -> app.displayNameFor(effectiveTarget)
+        else -> app.displayNameFor(selectedTarget)
     }
 
     // Action tab inside the focused node card: 0 = Request, 1 = Send, 2 = Subscribe.
@@ -79,7 +76,7 @@ fun OverviewTab(
     var sendChannel by rememberSaveable { mutableStateOf("chat") }
     var subChannelInput by rememberSaveable { mutableStateOf("chat") }
     var payloadText by rememberSaveable { mutableStateOf("hello from ${app.myName.value}") }
-    var busy by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
     var showLinkDetails by rememberSaveable { mutableStateOf(false) }
     var lanUrl by rememberSaveable { mutableStateOf("ws://192.168.1.100:9527/ws") }
 
@@ -87,7 +84,7 @@ fun OverviewTab(
     val links = connected?.allTransports.orEmpty()
     val active = connected?.activeTransport
     val lanLinked = links.any { it.wireName == TransportKind.LAN.wireName }
-    val isBroadcast = effectiveTarget == Target.ALL
+    val isBroadcast = selectedTarget == Target.ALL
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -101,7 +98,7 @@ fun OverviewTab(
                 state = state,
                 peers = peers,
                 pulses = pulses,
-                selectedTarget = effectiveTarget,
+                selectedTarget = selectedTarget,
                 onNotify = onNotify,
                 onSelectPeer = { next ->
                     onSelectTarget(next)
@@ -115,17 +112,17 @@ fun OverviewTab(
         // 2. Focused Node Interaction Card (Request / Send / Subscribe)
         item {
             AppCard(contentPadding = PaddingValues(16.dp)) {
-                val targetPeer = otherPeers.firstOrNull { it.peerId == effectiveTarget }
+                val targetPeer = otherPeers.firstOrNull { it.peerId == selectedTarget }
                 val targetIcon = when {
-                    effectiveTarget == Target.PC -> Icons.Monitor
+                    selectedTarget == Target.PC -> Icons.Monitor
                     targetPeer != null -> platformIcon(targetPeer.platform)
                     else -> null
                 }
                 val targetSubtitle = when {
                     isBroadcast -> "Broadcast to every online peer"
-                    effectiveTarget == Target.PC -> "PC Hub \u00B7 pc"
+                    selectedTarget == Target.PC -> "PC Hub \u00B7 pc"
                     targetPeer != null -> formatPlatformDevice(targetPeer.platform, targetPeer.model)
-                    else -> effectiveTarget
+                    else -> selectedTarget
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -197,13 +194,13 @@ fun OverviewTab(
                         PrimaryButton(
                             text = if (busy) "Waiting reply..." else "Send Request -> $targetLabel",
                             icon = Icons.ArrowLeftRight,
-                            enabled = !busy && connected != null && !isBroadcast,
+                            enabled = !busy && connected != null && targetAvailable && !isBroadcast,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 busy = true
                                 scope.launch {
                                     val body = if (reqChannel == "device_info") "" else payloadText
-                                    val res = app.hubRequest(effectiveTarget, reqChannel, body)
+                                    val res = app.hubRequest(selectedTarget, reqChannel, body)
                                     busy = false
                                     if (res.isError) onNotify(res.text)
                                 }
@@ -247,12 +244,12 @@ fun OverviewTab(
                         PrimaryButton(
                             text = "Send -> $targetLabel",
                             icon = Icons.Send,
-                            enabled = !busy && connected != null && payloadText.isNotBlank(),
+                            enabled = !busy && connected != null && targetAvailable && payloadText.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 busy = true
                                 scope.launch {
-                                    val ok = app.hubSend(effectiveTarget, sendChannel, payloadText)
+                                    val ok = app.hubSend(selectedTarget, sendChannel, payloadText)
                                     busy = false
                                     if (ok) onNotify("Sent to $targetLabel")
                                 }

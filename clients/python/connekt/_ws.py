@@ -7,7 +7,8 @@ import socket
 import ssl
 import struct
 import threading
-from typing import Dict, Optional, Tuple
+import time
+from typing import Callable, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -20,6 +21,18 @@ OPCODE_BINARY = 0x2
 OPCODE_CLOSE = 0x8
 OPCODE_PING = 0x9
 OPCODE_PONG = 0xA
+
+
+# One translation table per possible mask byte (64 KiB total). Translating
+# the four interleaved slices avoids a Python loop for every payload byte.
+_XOR_TABLES = tuple(bytes(value ^ key for value in range(256)) for key in range(256))
+
+
+def _mask_payload(payload: bytes, mask: bytes) -> bytes:
+    data = bytearray(payload)
+    for index, key in enumerate(mask):
+        data[index::4] = data[index::4].translate(_XOR_TABLES[key])
+    return bytes(data)
 
 
 class WebSocketUpgradeError(ConnectionError):
@@ -43,6 +56,7 @@ class SimpleWebSocket:
         url: str,
         timeout: float = 5.0,
         headers: Optional[Dict[str, str]] = None,
+        on_socket: Optional[Callable[[socket.socket], None]] = None,
     ) -> "SimpleWebSocket":
         parsed = urlparse(url)
         if parsed.scheme not in ("ws", "wss"):
@@ -57,15 +71,19 @@ class SimpleWebSocket:
         if port != (443 if is_tls else 80):
             host_header = f"{host_header}:{port}"
 
-        raw_sock = socket.create_connection((host, port), timeout=timeout)
-        raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        if is_tls:
-            ctx = ssl.create_default_context()
-            sock: socket.socket = ctx.wrap_socket(raw_sock, server_hostname=host)
-        else:
-            sock = raw_sock
-
+        deadline = time.monotonic() + timeout
+        sock = socket.create_connection((host, port), timeout=timeout)
         try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if is_tls:
+                sock = ssl.create_default_context().wrap_socket(
+                    sock, server_hostname=host, do_handshake_on_connect=False
+                )
+            if on_socket is not None:
+                on_socket(sock)
+            if isinstance(sock, ssl.SSLSocket):
+                sock.settimeout(_remaining(deadline))
+                sock.do_handshake()
             key = base64.b64encode(os.urandom(16)).decode("ascii")
             extra_lines = ""
             if headers:
@@ -82,9 +100,10 @@ class SimpleWebSocket:
                 f"Sec-WebSocket-Version: 13\r\n"
                 f"{extra_lines}\r\n"
             )
+            sock.settimeout(_remaining(deadline))
             sock.sendall(req.encode("ascii"))
 
-            header_bytes = _read_http_headers(sock)
+            header_bytes = _read_http_headers(sock, deadline)
             lines = header_bytes.decode("iso-8859-1").split("\r\n")
             if not lines or not lines[0].startswith("HTTP/1.1 101"):
                 raise WebSocketUpgradeError(lines[0] if lines else "EOF")
@@ -161,7 +180,7 @@ class SimpleWebSocket:
             if payload is None:
                 return None
             if mask_key is not None:
-                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+                payload = _mask_payload(payload, mask_key)
 
             if opcode == OPCODE_CLOSE:
                 self.close()
@@ -187,14 +206,16 @@ class SimpleWebSocket:
         if self._closed:
             return
         self._closed = True
-        try:
-            self._sock.settimeout(0.2)
-        except OSError:
-            pass
-        try:
-            self._send_frame(OPCODE_CLOSE, b"")
-        except OSError:
-            pass
+        # A blocked sendall holds the lock and may never finish until shutdown.
+        # Only attempt a graceful close frame if we can send it immediately.
+        if self._write_lock.acquire(blocking=False):
+            try:
+                self._sock.settimeout(0.2)
+                self._send_frame_locked(OPCODE_CLOSE, b"")
+            except OSError:
+                pass
+            finally:
+                self._write_lock.release()
         try:
             self._sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -206,27 +227,41 @@ class SimpleWebSocket:
 
     def _send_frame(self, opcode: int, payload: bytes) -> None:
         with self._write_lock:
-            length = len(payload)
-            head = bytearray()
-            head.append(0x80 | (opcode & 0x0F))
-            if length < 126:
-                head.append(0x80 | length)
-            elif length <= 0xFFFF:
-                head.append(0x80 | 126)
-                head.extend(struct.pack("!H", length))
-            else:
-                head.append(0x80 | 127)
-                head.extend(struct.pack("!Q", length))
+            if self._closed:
+                raise ConnectionError("WebSocket is closed")
+            self._send_frame_locked(opcode, payload)
 
-            mask = os.urandom(4)
-            head.extend(mask)
-            masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
-            self._sock.sendall(bytes(head) + masked)
+    def _send_frame_locked(self, opcode: int, payload: bytes) -> None:
+        length = len(payload)
+        head = bytearray()
+        head.append(0x80 | (opcode & 0x0F))
+        if length < 126:
+            head.append(0x80 | length)
+        elif length <= 0xFFFF:
+            head.append(0x80 | 126)
+            head.extend(struct.pack("!H", length))
+        else:
+            head.append(0x80 | 127)
+            head.extend(struct.pack("!Q", length))
+
+        mask = os.urandom(4)
+        head.extend(mask)
+        masked = _mask_payload(payload, mask)
+        self._sock.sendall(bytes(head) + masked)
 
 
-def _read_http_headers(sock: socket.socket) -> bytes:
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Timed out during WebSocket upgrade")
+    return remaining
+
+
+def _read_http_headers(sock: socket.socket, deadline: float) -> bytes:
     buf = bytearray()
     while len(buf) < 16384:
+        # An occasional byte must not extend the handshake indefinitely.
+        sock.settimeout(_remaining(deadline))
         chunk = sock.recv(1)
         if not chunk:
             raise EOFError("EOF during WebSocket HTTP upgrade")
@@ -245,5 +280,7 @@ def _recv_exact(sock: socket.socket, n: int) -> Optional[bytes]:
             return None
         if not chunk:
             return None
+        if len(chunk) == n:
+            return chunk
         buf.extend(chunk)
     return bytes(buf)

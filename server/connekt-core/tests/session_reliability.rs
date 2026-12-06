@@ -21,7 +21,7 @@ async fn same_kind_usb_to_usb_reconnect_replays_unacked_frames_and_ignores_stale
     old_opts.blackhole_after = Some(0);
     let old = connect_pipe(&hub, old_opts).await;
 
-    hub.send("p", "sample", "first").await.unwrap();
+    hub.send_to("p", "sample", "first").await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         while old.blackholed.load(Ordering::Acquire) == 0 {
             tokio::task::yield_now().await;
@@ -34,7 +34,7 @@ async fn same_kind_usb_to_usb_reconnect_replays_unacked_frames_and_ignores_stale
     let mut new = connect_pipe(&hub, ConnectOpts::reliable("p", "same", TransportKind::Adb)).await;
     assert!(new.ack.resumed);
 
-    hub.send("p", "sample", "second").await.unwrap();
+    hub.send_to("p", "sample", "second").await.unwrap();
     let first = next_business(&mut new)
         .await
         .expect("replayed seq=1 must arrive");
@@ -56,7 +56,7 @@ async fn same_kind_usb_to_usb_reconnect_replays_unacked_frames_and_ignores_stale
     assert_eq!(peers.len(), 1);
     assert_eq!(peers[0].transports, vec![TransportKind::Adb]);
 
-    hub.send("p", "sample", "third").await.unwrap();
+    hub.send_to("p", "sample", "third").await.unwrap();
     let third = next_business(&mut new)
         .await
         .expect("new USB link must remain active after old USB closes");
@@ -77,7 +77,7 @@ async fn lan_to_lan_cross_transport_and_standby_replacement_behave_accurately() 
     let mut lan1_opts = ConnectOpts::reliable("p-lan", "sess-lan", TransportKind::Lan);
     lan1_opts.blackhole_after = Some(0);
     let lan1 = connect_pipe(&hub, lan1_opts).await;
-    hub.send("p-lan", "ch", "lost-on-lan1").await.unwrap();
+    hub.send_to("p-lan", "ch", "lost-on-lan1").await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         while lan1.blackholed.load(Ordering::Acquire) == 0 {
             tokio::task::yield_now().await;
@@ -102,7 +102,7 @@ async fn lan_to_lan_cross_transport_and_standby_replacement_behave_accurately() 
     tokio::time::sleep(Duration::from_millis(25)).await;
     // Blackhole next frame on lan2 by breaking its reader? Just connect fresh USB after sending while lan2 is paused.
     lan2.pause_writes();
-    hub.send("p-lan", "ch", "inflight-on-lan2").await.unwrap();
+    hub.send_to("p-lan", "ch", "inflight-on-lan2").await.unwrap();
     tokio::time::sleep(Duration::from_millis(25)).await;
 
     let mut usb = connect_pipe(
@@ -149,11 +149,11 @@ async fn fresh_hub_ignores_stale_cursor_from_previous_hub_and_preserves_replay()
     let mut usb = connect_pipe(&hub, opts).await;
     assert!(!usb.ack.resumed);
 
-    hub.send("p", "sample", "a").await.unwrap();
+    hub.send_to("p", "sample", "a").await.unwrap();
     let first = next_business(&mut usb).await.unwrap();
     assert_eq!(first.seq, 1);
 
-    hub.send("p", "sample", "b").await.unwrap();
+    hub.send_to("p", "sample", "b").await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         while usb.blackholed.load(Ordering::Acquire) == 0 {
             tokio::task::yield_now().await;
@@ -172,7 +172,7 @@ async fn fresh_hub_ignores_stale_cursor_from_previous_hub_and_preserves_replay()
     let mut new = connect_pipe(&hub, new_opts).await;
     assert!(new.ack.resumed);
 
-    hub.send("p", "sample", "c").await.unwrap();
+    hub.send_to("p", "sample", "c").await.unwrap();
     let delivered = next_business(&mut new).await.unwrap();
     assert_eq!(
         delivered.seq, 2,
@@ -201,10 +201,10 @@ async fn out_of_range_ack_and_grace_expiry_never_drop_unacked_frames() {
     let mut opts = ConnectOpts::reliable("p", "sess-1", TransportKind::Adb);
     opts.blackhole_after = Some(1);
     let mut usb = connect_pipe(&hub, opts).await;
-    hub.send("p", "ch", "m1").await.unwrap();
+    hub.send_to("p", "ch", "m1").await.unwrap();
     assert_eq!(next_business(&mut usb).await.unwrap().seq, 1);
 
-    hub.send("p", "ch", "m2").await.unwrap();
+    hub.send_to("p", "ch", "m2").await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         while usb.blackholed.load(Ordering::Acquire) == 0 {
             tokio::task::yield_now().await;
@@ -253,7 +253,7 @@ async fn out_of_range_ack_and_grace_expiry_never_drop_unacked_frames() {
     let post = connect_pipe(&hub, post_opts).await;
     assert!(!post.ack.resumed);
 
-    hub.send("p", "ch", "after-expiry").await.unwrap();
+    hub.send_to("p", "ch", "after-expiry").await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         while post.blackholed.load(Ordering::Acquire) == 0 {
             tokio::task::yield_now().await;
@@ -346,7 +346,7 @@ async fn successful_reconnect_cancels_grace_timer_and_survives_past_grace_window
     assert_eq!(peers[0].peer_id, "p");
     assert_eq!(peers[0].transports, vec![TransportKind::Lan]);
 
-    hub.send("p", "ping", "alive").await.unwrap();
+    hub.send_to("p", "ping", "alive").await.unwrap();
     let msg = next_business(&mut resumed).await.expect("resumed peer alive");
     assert_eq!(msg.payload, Bytes::from_static(b"alive"));
     hub.shutdown();
@@ -386,7 +386,7 @@ async fn failed_handshake_never_evicts_live_reliable_or_legacy_session() {
     assert_eq!(peers[0].peer_id, "phone-usb");
     assert_eq!(peers[0].active_transport, TransportKind::Adb);
 
-    hub.send("phone-usb", "ch", "still-alive").await.unwrap();
+    hub.send_to("phone-usb", "ch", "still-alive").await.unwrap();
     let delivered = next_business(&mut live_usb)
         .await
         .expect("live USB session must survive aborted handshakes");
@@ -459,7 +459,7 @@ async fn usb_trust_precedence_rejects_mismatched_and_legacy_lan_without_disrupti
     let p_adb = hub.get_peer("phone-adb").await.expect("phone-adb online");
     assert_eq!(p_adb.active_transport, TransportKind::Adb);
     assert_eq!(p_adb.transports, vec![TransportKind::Adb]);
-    hub.send("phone-adb", "ping", "adb-ok").await.unwrap();
+    hub.send_to("phone-adb", "ping", "adb-ok").await.unwrap();
     let msg = next_business(&mut live_adb)
         .await
         .expect("live ADB session must continue delivering");
@@ -485,7 +485,7 @@ async fn usb_trust_precedence_rejects_mismatched_and_legacy_lan_without_disrupti
     .expect("mismatched LAN against Usbmux must close promptly")
     .expect("clean EOF expected");
     assert!(eof4.is_none());
-    hub.send("iphone-usb", "ping", "ios-ok").await.unwrap();
+    hub.send_to("iphone-usb", "ping", "ios-ok").await.unwrap();
     assert_eq!(
         next_business(&mut live_ios).await.unwrap().payload,
         Bytes::from_static(b"ios-ok")
@@ -520,7 +520,7 @@ async fn usb_trust_precedence_rejects_mismatched_and_legacy_lan_without_disrupti
     .unwrap()
     .is_none());
 
-    hub.send("legacy-usb", "ping", "legacy-ok").await.unwrap();
+    hub.send_to("legacy-usb", "ping", "legacy-ok").await.unwrap();
     assert_eq!(
         next_business(&mut legacy_usb).await.unwrap().payload,
         Bytes::from_static(b"legacy-ok")
@@ -566,7 +566,7 @@ async fn usb_trust_precedence_preserves_same_session_failover_usb_restart_and_po
     )
     .await;
     assert!(!usb2.ack.resumed, "new USB session_id must start fresh session");
-    hub.send("phone-legit", "ch", "after-usb-restart")
+    hub.send_to("phone-legit", "ch", "after-usb-restart")
         .await
         .unwrap();
     let msg_b = next_business(&mut usb2).await.unwrap();
@@ -594,7 +594,7 @@ async fn usb_trust_precedence_preserves_same_session_failover_usb_restart_and_po
     )
     .await;
     assert!(!lan_fresh.ack.resumed);
-    hub.send("phone-legit", "ch", "wifi-after-usb-offline")
+    hub.send_to("phone-legit", "ch", "wifi-after-usb-offline")
         .await
         .unwrap();
     let msg_c = next_business(&mut lan_fresh).await.unwrap();
@@ -745,7 +745,7 @@ async fn usb_trust_persists_through_offline_grace_window_and_wifi_failover_until
     );
 
     // Active failed-over LAN session remains undisturbed.
-    hub.send("p-a3", "ping", "still-protected").await.unwrap();
+    hub.send_to("p-a3", "ping", "still-protected").await.unwrap();
     let msg = next_business(&mut lan_resumed)
         .await
         .expect("failed-over LAN remains alive");
@@ -758,7 +758,7 @@ async fn usb_trust_persists_through_offline_grace_window_and_wifi_failover_until
     )
     .await;
     assert!(!usb2.ack.resumed);
-    hub.send("p-a3", "ping", "usb-restarted").await.unwrap();
+    hub.send_to("p-a3", "ping", "usb-restarted").await.unwrap();
     assert_eq!(
         next_business(&mut usb2).await.unwrap().payload,
         Bytes::from_static(b"usb-restarted")
@@ -785,7 +785,7 @@ async fn usb_trust_persists_through_offline_grace_window_and_wifi_failover_until
     )
     .await;
     assert!(!lan_fresh.ack.resumed);
-    hub.send("p-a3", "ping", "post-expiry-ok").await.unwrap();
+    hub.send_to("p-a3", "ping", "post-expiry-ok").await.unwrap();
     assert_eq!(
         next_business(&mut lan_fresh).await.unwrap().payload,
         Bytes::from_static(b"post-expiry-ok")
@@ -824,7 +824,7 @@ async fn slow_standby_pong_does_not_block_healthy_active_usb() {
         .await;
         assert!(lan.ack.resumed);
 
-        hub.send(&peer_id, "probe", "before").await.unwrap();
+        hub.send_to(&peer_id, "probe", "before").await.unwrap();
         let first = next_business(&mut usb).await.unwrap();
         write_frame(&mut usb.stream, &Frame::ack(first.seq))
             .await
@@ -837,7 +837,7 @@ async fn slow_standby_pong_does_not_block_healthy_active_usb() {
         tokio::time::sleep(Duration::from_millis(30)).await;
 
         let start = Instant::now();
-        hub.send(&peer_id, "probe", "after").await.unwrap();
+        hub.send_to(&peer_id, "probe", "after").await.unwrap();
         let frame = next_business_timeout(&mut usb, Duration::from_millis(900))
             .await
             .expect("healthy USB must deliver promptly despite stalled standby PONG");
@@ -862,7 +862,7 @@ async fn slow_standby_pong_does_not_block_healthy_active_usb() {
             })
             .await
             .expect("stalled standby LAN must detach after write_timeout");
-            hub.send(&peer_id, "probe", "usb-still-healthy")
+            hub.send_to(&peer_id, "probe", "usb-still-healthy")
                 .await
                 .unwrap();
             let post = next_business(&mut usb).await.unwrap();
@@ -888,7 +888,7 @@ async fn slow_standby_pong_does_not_block_healthy_active_usb() {
         .await
         .unwrap();
     usb.disconnect.cancel();
-    hub.send("p-d1-order", "probe", "failover-frame")
+    hub.send_to("p-d1-order", "probe", "failover-frame")
         .await
         .unwrap();
     let got = next_business_timeout(&mut lan, Duration::from_secs(1))
@@ -927,12 +927,12 @@ async fn ack_progress_during_write_keeps_active_usb_while_true_blackhole_still_f
     assert!(lan.ack.resumed);
 
     // 1. Mid-write ACK progress refreshes ack_stall_timeout past 250 ms -> USB stays active!
-    hub.send("p-d2", "test", "first").await.unwrap();
+    hub.send_to("p-d2", "test", "first").await.unwrap();
     let first = next_business(&mut usb).await.unwrap();
     assert_eq!(first.seq, 1);
 
     usb.pause_writes();
-    hub.send("p-d2", "test", "second").await.unwrap();
+    hub.send_to("p-d2", "test", "second").await.unwrap();
     tokio::time::sleep(Duration::from_millis(155)).await;
     write_frame(&mut usb.stream, &Frame::ack(first.seq))
         .await
@@ -958,7 +958,7 @@ async fn ack_progress_during_write_keeps_active_usb_while_true_blackhole_still_f
 
     // 2. True blackhole (unacked seq=2 + paused write for > 250 ms with ZERO ACKs) MUST fail over!
     usb.pause_writes();
-    hub.send("p-d2", "test", "third").await.unwrap();
+    hub.send_to("p-d2", "test", "third").await.unwrap();
     // Wait for ack_stall_timeout (250 ms) to trigger failover to LAN and replay unacked frames.
     let mut lan_frames = Vec::new();
     for _ in 0..2 {
@@ -997,5 +997,92 @@ async fn simultaneous_first_links_negotiate_exactly_one_fresh_session() {
     let b: HelloAckHeader = b.unwrap().unwrap().parse_header().unwrap();
     assert_ne!(a.resumed, b.resumed);
     assert_eq!(a.hub_id, b.hub_id);
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn shutdown_releases_suspended_sessions_and_their_streams() {
+    let hub = ConnektHub::builder().start().await.unwrap();
+    let mut peer = connect_pipe(&hub, ConnectOpts::reliable("p", "s", TransportKind::Adb)).await;
+    let stream = hub
+        .open_stream("p", "file", Default::default())
+        .await
+        .unwrap();
+    next_business(&mut peer).await.unwrap();
+    peer.disconnect.cancel();
+    wait_suspended(&hub, "p").await;
+
+    hub.shutdown();
+    let result = tokio::time::timeout(Duration::from_millis(500), stream.watch_closed())
+        .await
+        .expect("shutdown must wake suspended stream owners");
+    assert!(result.is_some());
+    assert_eq!(hub.peer_count().await, 0);
+    assert_eq!(hub.active_stream_count().await, 0);
+}
+
+#[tokio::test]
+async fn expired_session_reconnect_does_not_wait_for_stalled_requester() {
+    use common::route_header;
+    use connekt_core::FrameType;
+
+    let hub = ConnektHub::builder()
+        .with_config(HubConfig {
+            session_resume_timeout: Duration::from_millis(80),
+            outbound_queue_capacity: 1,
+            ..HubConfig::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let mut target = connect_pipe(
+        &hub,
+        ConnectOpts::reliable("target", "s", TransportKind::Lan),
+    )
+    .await;
+    let mut slow = connect_pipe(
+        &hub,
+        ConnectOpts {
+            start_blocked: true,
+            ..ConnectOpts::legacy("requester", TransportKind::Lan)
+        },
+    )
+    .await;
+    // The writer holds PEER_LIST. This fills the one remaining high-priority slot.
+    hub.send_to("requester", "fill", "x").await.unwrap();
+    let req = Frame::with_json_header(
+        FrameType::Req,
+        &route_header("requester", "target", "work"),
+        Bytes::new(),
+    )
+    .unwrap()
+    .with_req_id(1);
+    write_frame(&mut slow.stream, &req).await.unwrap();
+    assert_eq!(
+        next_business(&mut target).await.unwrap().frame_type,
+        FrameType::Req
+    );
+    target.disconnect.cancel();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while hub.get_peer("target").await.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let new = tokio::time::timeout(
+        Duration::from_millis(400),
+        connect_pipe(
+            &hub,
+            ConnectOpts::reliable("target", "new", TransportKind::Lan),
+        ),
+    )
+    .await
+    .expect("offline notification must not delay HELLO_ACK for a new session");
+    assert!(!new.ack.resumed);
+    slow.resume_writes();
+    let _ = next_business(&mut slow).await.unwrap();
+    assert!(next_business(&mut slow).await.unwrap().is_error());
     hub.shutdown();
 }

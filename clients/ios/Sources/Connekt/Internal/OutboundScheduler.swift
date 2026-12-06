@@ -170,11 +170,13 @@ internal final class OutboundScheduler: @unchecked Sendable {
     /// Atomically advances `sessionEpoch`, clears `immediateAckNeeded`, and detaches all currently
     /// queued entries and waiting writers without resuming their continuations, returning a closure
     /// that fails them safely outside any caller lock.
-    func detachPendingEntriesForFailure(reason: String) -> (@Sendable () -> Void) {
+    func detachPendingEntriesForFailure(reason: String, stopping: Bool = false) -> (@Sendable () -> Void) {
         let err = ConnektError(.peerOffline, reason)
         let pendingEntries: [Entry]
 
         lock.lock()
+        if stopping { running = false }
+        highStreak = 0
         sessionEpochValue &+= 1
         immediateAckNeeded = false
         pendingEntries = highQueue + bulkQueue + highSpaceWaiters + bulkSpaceWaiters
@@ -197,24 +199,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
     }
 
     func stop(reason: String = "ConnektClient stopped") {
-        let err = ConnektError(.peerOffline, reason)
-        let pendingEntries: [Entry]
-
-        lock.lock()
-        running = false
-        sessionEpochValue &+= 1
-        highStreak = 0
-        immediateAckNeeded = false
-        pendingEntries = highQueue + bulkQueue + highSpaceWaiters + bulkSpaceWaiters
-        highQueue.removeAll()
-        bulkQueue.removeAll()
-        highSpaceWaiters.removeAll()
-        bulkSpaceWaiters.removeAll()
-        lock.unlock()
-
-        for entry in pendingEntries {
-            entry.completion?.resume(throwing: err)
-        }
+        detachPendingEntriesForFailure(reason: reason, stopping: true)()
     }
 
     func isHighPriority(_ frame: Frame) -> Bool {
@@ -667,11 +652,16 @@ internal final class OutboundScheduler: @unchecked Sendable {
             }
         }
 
-        let canBulk = !reliableActive || (reliableSession?.canSendNewBulk ?? true)
-        let canHigh = !reliableActive || (reliableSession?.canSendNewHigh ?? true)
+        func canSend(_ entry: Entry?, highPriority: Bool) -> Bool {
+            guard let entry else { return false }
+            guard reliableActive, let reliableSession else { return true }
+            return reliableSession.canSend(entry.frame, highPriority: highPriority)
+        }
+        let canBulk = canSend(bulkQueue.first, highPriority: false)
+        let canHigh = canSend(highQueue.first, highPriority: true)
 
         // 1. Anti-starvation: after burstLimit consecutive high frames, yield 1 slot to waiting bulk.
-        if canBulk && highPriorityBurstLimit > 0 && highStreak >= highPriorityBurstLimit && !bulkQueue.isEmpty {
+        if canBulk && highPriorityBurstLimit > 0 && highStreak >= highPriorityBurstLimit {
             let entry = bulkQueue.removeFirst()
             highStreak = 0
             promoteNextWaiterLocked(useHigh: false)
@@ -679,7 +669,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
         }
 
         // 2. Express fast path: prefer high-priority lane whenever available.
-        if canHigh && !highQueue.isEmpty {
+        if canHigh {
             let entry = highQueue.removeFirst()
             highStreak += 1
             promoteNextWaiterLocked(useHigh: true)
@@ -687,7 +677,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
         }
 
         // 3. Bulk lane: drain immediately when high lane is empty.
-        if canBulk && !bulkQueue.isEmpty {
+        if canBulk {
             let entry = bulkQueue.removeFirst()
             highStreak = 0
             promoteNextWaiterLocked(useHigh: false)

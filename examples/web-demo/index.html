@@ -1207,6 +1207,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <script src="demo/file-drop.js"></script>
   <script>
     'use strict';
 
@@ -1216,7 +1217,7 @@
     const DOT = '\u00b7';
     const ADBF_MAGIC = 0x41444246;
     const ADBF_HEADER = 16;
-    const MAX_FILEDROP_BYTES = 128 * 1024 * 1024;
+    const filesStore = new FileDropStore();
 
     const CRC_TABLE = (() => {
       const t = new Uint32Array(256);
@@ -1307,8 +1308,8 @@
         scene: 'home',
         fdTargets: ['*'],
         fdBusy: false,
-        fdRecent: [],
-        fdInbound: new Map(),
+        fdRecent: filesStore.recent,
+        fdInbound: filesStore.active,
         fdOutbound: new Map(),
         vsTargets: ['*'],
         vsActiveSid: null,
@@ -1323,7 +1324,7 @@
         runMode: 'continuous',
         dir: 'upload',
         running: false,
-        stopFlag: false,
+        runId: 0,
         samples: [],
         curMbps: 0,
         avgMbps: 0,
@@ -1497,9 +1498,7 @@
 
     // ---------- 1. Hub: Live Interactive Topology ----------
     function ensureHubTarget() {
-      if (state.hub.target !== '*' && !peerById(state.hub.target)) {
-        state.hub.target = state.peers[0] ? state.peers[0].peer_id : '*';
-      } else if (state.hub.target === '*' && state.peers.length && !state.hub.userPickedAll) {
+      if (state.hub.target === '*' && state.peers.length && !state.hub.userPickedAll) {
         state.hub.target = state.peers[0].peer_id;
       }
     }
@@ -1534,6 +1533,10 @@
         $('hubTargetDot').style.background = 'var(--danger)';
         $('hubTargetName').textContent = 'No devices connected';
         $('hubTargetSub').textContent = 'Connect an Android/iOS device via USB or LAN, or scan QR for Web Peer';
+      } else if (!isAll && !p) {
+        $('hubTargetDot').style.background = 'var(--danger)';
+        $('hubTargetName').textContent = 'Selected device offline';
+        $('hubTargetSub').textContent = 'Select another device or wait for it to reconnect';
       } else if (isAll) {
         $('hubTargetDot').style.background = 'var(--accent)';
         $('hubTargetName').textContent = `All targets (${state.peers.length})`;
@@ -1546,13 +1549,13 @@
 
       const targetLbl = isAll ? `All (${state.peers.length})` : peerShort(t);
       $('hubReqBtnLbl').textContent = `Send Request -> ${targetLbl}`;
-      $('hubReqBtn').disabled = !hasPeers || isAll;
+      $('hubReqBtn').disabled = !p;
       $('hubReqHint').hidden = !(hasPeers && isAll);
       $('hubReqPayloadWrap').hidden = state.hub.reqCh === 'device_info';
       $('hubReqCustomCh').hidden = state.hub.reqCh !== 'custom';
 
       $('hubSendBtnLbl').textContent = `Send -> ${targetLbl}`;
-      $('hubSendBtn').disabled = !hasPeers;
+      $('hubSendBtn').disabled = !hasPeers || (!isAll && !p);
       $('hubSendCustomCh').hidden = state.hub.sendCh !== 'custom';
 
       const subOn = state.hub.subActive != null;
@@ -1728,14 +1731,14 @@
 
     function effectiveMultiTargets(list) {
       const online = new Set(state.peers.map((p) => p.peer_id));
-      const picked = (list || []).filter((id) => id === '*' || online.has(id));
-      return (picked.includes('*') || !picked.length) ? ['*'] : picked;
+      if (list.includes('*')) return ['*'];
+      return list.filter((id) => online.has(id));
     }
     function toggleMultiTarget(list, id) {
       if (id === '*') return ['*'];
       const cur = effectiveMultiTargets(list).filter((x) => x !== '*');
       const idx = cur.indexOf(id);
-      if (idx >= 0) { if (cur.length > 1) cur.splice(idx, 1); else return ['*']; }
+      if (idx >= 0) cur.splice(idx, 1);
       else cur.push(id);
       return cur;
     }
@@ -1755,15 +1758,13 @@
       }
       $('fdRecentList').innerHTML = state.apps.fdRecent.map((it) => {
         let iconHtml;
-        if (it.direction === 'out') iconHtml = `<div class="fd-badge sent">SENT</div>`;
+        if (it.direction === 'out') iconHtml = `<div class="fd-badge sent">${it.failed ? 'FAILED' : 'QUEUED'}</div>`;
         else if (it.blobUrl && (it.mime || '').startsWith('image/')) iconHtml = `<img class="fd-thumb" src="${esc(it.blobUrl)}" alt="${esc(it.filename)}"/>`;
         else iconHtml = `<div class="fd-badge">FILE</div>`;
-        const sub = `${it.direction === 'out' ? 'Sent to' : 'From'} ${esc(it.peerLabel)} ${DOT} ${fmtBytes(it.bytes)}${it.mbps ? ` ${DOT} ${it.mbps.toFixed(1)} MB/s` : ''}`;
+        const sub = `${it.direction === 'out' ? (it.failed ? 'Failed to send to' : 'Queued for') : 'From'} ${esc(it.peerLabel)} ${DOT} ${fmtBytes(it.bytes)}${it.mbps ? ` ${DOT} ${it.mbps.toFixed(1)} MB/s` : ''}`;
         const saveBtn = (it.direction === 'in' && it.blobUrl)
           ? `<a class="btn btn-sm" style="text-decoration:none" href="${esc(it.blobUrl)}" download="${esc(it.filename)}">Save</a>`
-          : (it.direction === 'in' && it.oversized)
-            ? `<span class="tag" title="Exceeded ${fmtBytes(MAX_FILEDROP_BYTES)} browser buffer">&gt;${fmtBytes(MAX_FILEDROP_BYTES)}</span>`
-            : '';
+          : '';
         return `<div class="fd-item">${iconHtml}<div class="fd-info"><div class="fd-name">${esc(it.filename)}</div><div class="fd-meta">${sub}</div></div>${saveBtn}</div>`;
       }).join('');
     }
@@ -1775,6 +1776,7 @@
       if (!files.length || state.apps.fdBusy || !connected()) return;
       if (!state.peers.length) { toast('No devices connected'); return; }
       const picked = effectiveMultiTargets(state.apps.fdTargets);
+      if (!picked.length) { toast('Select a device to receive files'); return; }
       const allOn = picked.includes('*');
       const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
       const targetLabel = allOn ? `All (${state.peers.length})` : (picked.length > 1 ? `${picked.length} devices` : peerShort(picked[0]));
@@ -1837,8 +1839,8 @@
           }
           wsSend({ action: 'stream_close', stream_id: sid, ok: true });
           const mbps = (sent / (1024 * 1024)) / Math.max((performance.now() - t0) / 1000, 0.001);
-          state.apps.fdRecent.unshift({ direction: 'out', filename: file.name, mime: file.type, bytes: sent, mbps, peerLabel: targetLabel });
-          pushLog('STREAM', 'file_drop', targetLabel, `Sent ${file.name} (${fmtBytes(sent)})`);
+          filesStore.remember({ direction: 'out', sid, filename: file.name, mime: file.type, bytes: sent, mbps, peerLabel: targetLabel });
+          pushLog('STREAM', 'file_drop', targetLabel, `Queued ${file.name} (${fmtBytes(sent)})`);
           addTopoPulse(allOn ? '*' : picked[0], false);
           renderFileDrop();
         }
@@ -1901,8 +1903,9 @@
     function streamVideoFile(file) {
       if (!file || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
       if (!state.peers.length) { toast('No devices connected'); return; }
-      stopVideoStreamSession();
       const picked = effectiveMultiTargets(state.apps.vsTargets);
+      if (!picked.length) { toast('Select a device to receive video'); return; }
+      stopVideoStreamSession();
       const allOn = picked.includes('*');
       const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
       const targetLabel = allOn ? `All (${state.peers.length})` : (picked.length > 1 ? `${picked.length} devices` : peerShort(picked[0]));
@@ -3816,8 +3819,7 @@
 
     function renderBenchUi() {
       const b = state.bench;
-      if (!b.target || !peerById(b.target)) b.target = state.peers[0] ? state.peers[0].peer_id : '';
-      if (b.evTarget !== '*' && !peerById(b.evTarget)) b.evTarget = '*';
+      if (!b.target && state.peers.length) b.target = state.peers[0].peer_id;
 
       document.querySelectorAll('#benchModeSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.bmode === b.mode));
       $('benchThroughputCard').hidden = b.mode !== 'throughput';
@@ -3858,7 +3860,7 @@
           setBtnState(actBtn, 'stop', 'btn btn-danger', false, `${icon('square', 15)}<span>Stop Continuous Test</span>`);
         } else {
           const lbl = b.runMode === 'continuous' ? `Start Continuous Test (${szLbl})` : `Run ${szLbl} Once`;
-          setBtnState(actBtn, `start:${lbl}`, 'btn btn-primary', !b.target, `${icon('zap', 15)}<span>${lbl}</span>`);
+          setBtnState(actBtn, `start:${lbl}`, 'btn btn-primary', !peerById(b.target), `${icon('zap', 15)}<span>${lbl}</span>`);
         }
         renderSparkline('benchSparkSvg', b.samples);
       }
@@ -3897,7 +3899,7 @@
         if (b.evRunning) {
           setBtnState(evBtn, 'stop', 'btn btn-danger', false, `${icon('square', 15)}<span>Stop Live Event Stream</span>`);
         } else {
-          setBtnState(evBtn, `start:${evDstName}`, 'btn btn-primary', state.peers.length === 0, `${icon('play', 15)}<span>Start Stream -> ${esc(evDstName)}</span>`);
+          setBtnState(evBtn, `start:${evDstName}`, 'btn btn-primary', !state.peers.length || (b.evTarget !== '*' && !peerById(b.evTarget)), `${icon('play', 15)}<span>Start Stream -> ${esc(evDstName)}</span>`);
         }
       }
       renderEvLiveStats();
@@ -3906,7 +3908,7 @@
     function stopThroughputBench() {
       const wasRunning = state.bench.running;
       const dst = state.bench.target;
-      state.bench.stopFlag = true;
+      state.bench.runId++;
       state.bench.running = false;
       if (wasRunning && dst) postBenchSync('throughput', 'stop', dst);
     }
@@ -3914,10 +3916,11 @@
     async function runThroughputBench() {
       const b = state.bench;
       if (b.running) { stopThroughputBench(); renderBenchUi(); return; }
-      if (!b.target) return;
+      if (!peerById(b.target)) return;
       stopLiveEvents();
       b.running = true;
-      b.stopFlag = false;
+      const run = ++b.runId;
+      const dst = b.target;
       b.samples = [];
       b.totalBytes = 0;
       b.curMbps = 0;
@@ -3937,7 +3940,8 @@
       try {
         do {
           const t0 = performance.now();
-          const res = await sendRequest(b.target, ch, b64Payload, { encoding: 'base64', timeoutMs: 20000 });
+          const res = await sendRequest(dst, ch, b64Payload, { encoding: 'base64', timeoutMs: 20000 });
+          if (run !== b.runId) return;
           const elapsedMs = Math.max(0.1, performance.now() - t0);
           let ok = false;
           let roundBytes = sizeBytes;
@@ -3961,14 +3965,14 @@
           addTopoPulse(b.target, false);
           renderBenchUi();
           if (b.runMode === 'single') break;
-        } while (!b.stopFlag && state.ws && state.ws.readyState === WebSocket.OPEN);
+        } while (run === b.runId && state.ws && state.ws.readyState === WebSocket.OPEN);
       } catch (err) {
-        pushLog('ERR', ch, peerShort(b.target), err.message);
+        if (run === b.runId) pushLog('ERR', ch, peerShort(dst), err.message);
       } finally {
-        const dst = b.target;
-        b.running = false;
-        if (dst) postBenchSync('throughput', 'stop', dst);
-        renderBenchUi();
+        if (run === b.runId) {
+          stopThroughputBench();
+          renderBenchUi();
+        }
       }
     }
 
@@ -4026,12 +4030,12 @@
           kotlin: [
             ['Connekt.init(context) { ... }', 'Initialize SDK once in Application.onCreate() with ADB & LAN config.'],
             ['Connekt.state / Connekt.peers', 'StateFlows of live link status and every connected peer.'],
-            ['Connekt.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for zero-loss USB failover.'],
+            ['Connekt.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for USB failover.'],
           ],
           swift: [
             ['Connekt.start()', 'Start USB-only usbmux peer by default (zero Local Network prompt).'],
-            ['Connekt.state / Connekt.peers', 'Published state & live snapshot of online peers across transports.'],
-            ['Connekt.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for seamless USB-unplug failover.'],
+            ['Connekt.stateStream / Connekt.peersStream', 'Watch connection status and device changes.'],
+            ['Connekt.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for seamless USB-unplug failover.'],
           ],
           ts: [
             ['await ConnektClient.connect({ baseUrl, token })', 'Connect to a running connekt-hub with optional Bearer/?token= auth.'],
@@ -4047,88 +4051,97 @@
             ['client.peers / client.refresh_peers()', 'Live PeerInfo list property or REST refresh; on_peers_changed(cb) for updates.'],
           ],
           rust: [
-            ['ConnektHub::builder().with_adb(...).with_usbmux(...).start().await?', 'Start an embedded Hub with USB ADB/usbmux + optional LAN WebSocket.'],
-            ['hub.list_peers().await', 'Return live Vec<PeerInfo> of all online peers and their active links.'],
+            ['ConnektHub::builder().with_adb(...).with_usbmux(...).start().await?', 'Start an embedded Hub for Android and iOS over USB.'],
+            ['hub.list_peers().await', 'Includes reconnecting devices. Check transports before choosing a device.'],
             ['hub.subscribe_events() / hub.shutdown_and_wait(...)', 'Observe PeerOnline/Updated/Offline events and drain cleanly on shutdown.'],
           ],
         },
         code: {
-          kotlin: `// Application.onCreate()\nConnekt.init(this) {\n    enableAdb = true\n    adbReversePort = 19527\n    appName = "Luna"\n}\n\nval peers = Connekt.peers.value`,
-          swift: `// AppDelegate / SwiftUI App\nConnekt.start()\n\nlet peers = Connekt.peers\nprint(peers.map(\\.appName))`,
-          ts: `import { ConnektClient } from "@connekt/client";\n// Or managed sidecar: import { spawnDaemon } from "@connekt/client/sidecar";\n\nconst client = new ConnektClient({ baseUrl: "http://127.0.0.1:9527", token });\nawait client.connect(3000);\nconsole.log(client.peers.map((p) => p.app_name));`,
-          python: `from connekt import ConnektClient\n# Or managed sidecar: from connekt import spawn_daemon\n\nwith ConnektClient("http://127.0.0.1:9527", token=token) as client:\n    peers = client.refresh_peers()\n    print([p.app_name for p in peers])`,
-          rust: `let hub = ConnektHub::builder()\n    .with_adb(AdbConfig::default())\n    .with_usbmux(UsbmuxConfig::default())\n    .start()\n    .await?;\nprintln!("online: {}", hub.list_peers().await.len());`,
+          kotlin: `import dev.mobra.connekt.Connekt\nimport dev.mobra.connekt.Payload\nimport dev.mobra.connekt.Target\n\n// Application.onCreate()\nConnekt.init(this) {\n    enableAdb = true\n    adbReversePort = 19527\n    appName = "Luna"\n}\n\nval peers = Connekt.peers.value`,
+          swift: `import Connekt\n\nConnekt.start()\nlet peers = Connekt.peers`,
+          ts: `import { ConnektClient, Target } from "@connekt/client";\n\nconst client = await ConnektClient.connect();\ntry {\n  console.log(client.peers.map(p => p.app_name));\n  // Run the following examples here.\n} finally {\n  client.close();\n}`,
+          python: `from connekt import ConnektClient, Target\n\nwith ConnektClient() as client:\n    print([p.app_name for p in client.peers])\n    # Run the following examples inside this block.`,
+          rust: `use connekt_core::{AdbConfig, ConnektHub, UsbmuxConfig};\n\nlet hub = ConnektHub::builder()\n    .with_adb(AdbConfig::default())\n    .with_usbmux(UsbmuxConfig::default())\n    .start()\n    .await?;\nprintln!("Known devices: {}", hub.list_peers().await.len());`,
         },
       },
       {
         title: '2. Messaging (Send & Subscribe)',
-        sub: 'Unidirectional text/binary delivery with cancellable subscriptions',
+        sub: 'Send a message or listen for new ones on a channel',
         methods: {
           kotlin: [
-            ['channel(ch).send(payload, to = Target.PC)', 'Suspend send of UTF-8 text or ByteArray to any target.'],
-            ['channel(ch).post(payload, to = Target.ALL)', 'Non-blocking fire-and-forget post for high-rate telemetry.'],
+            ['channel(ch).send(data)', 'Send to the PC.'],
+            ['channel(ch).sendTo(to, data)', 'Send to one device or a list of device IDs.'],
+            ['channel(ch).broadcast(data)', 'Send to everyone.'],
+            ['channel(ch).post(data) / postTo(to, data)', 'Return immediately. False means the message was not queued.'],
             ['channel(ch).onMessage { msg -> ... }', 'Subscribe to a named channel; call sub.cancel() to unsubscribe.'],
           ],
           swift: [
-            ['try await channel(ch).send(data, to: Target.pc)', 'Async send of String, Data, or Payload to PC, peer, or Target.all.'],
-            ['channel(ch).post(data, to: Target.pc)', 'Non-blocking fire-and-forget post for telemetry and input frames.'],
+            ['try await channel(ch).send(data)', 'Send to the PC.'],
+            ['try await channel(ch).sendTo(to, data)', 'Send to one device or a list of device IDs.'],
+            ['try await channel(ch).broadcast(data)', 'Send to everyone.'],
+            ['channel(ch).post(data) / postTo(to, data)', 'Return immediately. False means the message was not queued.'],
             ['channel(ch).onMessage { msg in ... }', 'Subscribe to incoming channel messages; returns cancellable Subscription.'],
           ],
           ts: [
-            ['await client.channel(ch).send(to, data)', 'Send text, Uint8Array, or Payload to one peer, peer list, or Target.ALL.'],
+            ['await client.channel(ch).sendTo(to, data)', 'Send to one device or a list of device IDs.'],
+            ['await client.channel(ch).broadcast(data)', 'Send to all devices. Returns the number queued.'],
             ['client.channel(ch).onMessage(cb)', 'Subscribe to incoming messages (isolated per listener); returns Subscription.'],
             ['sub.cancel()', 'Unsubscribe immediately and release the listener.'],
           ],
           python: [
-            ['client.channel(ch).send(to, data)', 'Send str, bytes, or Payload to one peer, peer list, or Target.ALL.'],
+            ['client.channel(ch).send_to(to, data)', 'Send to one device or a list of device IDs.'],
+            ['client.channel(ch).broadcast(data)', 'Send to all devices. Returns the number queued.'],
             ['client.channel(ch).on_message(cb)', 'Subscribe to incoming messages; returns cancellable Subscription.'],
             ['sub.cancel()', 'Cancel subscription cleanly.'],
           ],
           rust: [
-            ['hub.channel(ch).send(dst, bytes).await?', 'Send bytes or UTF-8 payload to a peer, peer list, or Target::ALL.'],
-            ['hub.channel(ch).on_message(|msg| ...)', 'Register sync Fn(IncomingMessage) listener for incoming channel messages.'],
-            ['sub.cancel()', 'Drop or cancel subscription handle.'],
+            ['hub.channel(ch).send_to(to, data).await?', 'Send to one device or a list of device IDs.'],
+            ['hub.channel(ch).broadcast(data).await?', 'Send to all devices. Returns the number queued.'],
+            ['hub.channel(ch).on_message(handler).await', 'Add a message listener. Listeners run in order on each channel.'],
+            ['hub.clear_message_handlers(ch).await', 'Remove all message listeners for this channel.'],
           ],
         },
         code: {
-          kotlin: `// Subscribe & broadcast\nval sub = Connekt.channel("chat").onMessage { msg ->\n    println("\${msg.src}: \${msg.text}")\n}\n\nConnekt.channel("chat").send("hello", to = Target.ALL)\nsub.cancel()`,
-          swift: `// Subscribe & broadcast\nlet sub = Connekt.channel("chat").onMessage { msg in\n    print("\\(msg.src): \\(msg.text)")\n}\n\ntry await Connekt.channel("chat").send("hello", to: Target.all)\nsub.cancel()`,
-          ts: `// Subscribe & broadcast (destination first on PC Control API)\nconst sub = client.channel("chat").onMessage((msg) => {\n  console.log(msg.src, msg.text);\n});\n\nawait client.channel("chat").send(Target.ALL, "hello");\nsub.cancel();`,
-          python: `# Subscribe & broadcast (destination first)\nsub = client.channel("chat").on_message(\n    lambda m: print(m.src, m.text)\n)\nclient.channel("chat").send(Target.ALL, "hello")\nsub.cancel()`,
-          rust: `// Subscribe & broadcast\nlet _sub = hub.channel("chat").on_message(|msg| {\n    println!("{}: {:?}", msg.src, std::str::from_utf8(&msg.payload));\n}).await;\n\nhub.channel("chat").send(Target::ALL, "hello").await?;`,
+          kotlin: `// Subscribe & broadcast\nval sub = Connekt.channel("chat").onMessage { msg ->\n    println("\${msg.src}: \${msg.text}")\n}\n\nConnekt.channel("chat").broadcast("hello")\n// Call sub.cancel() when you stop listening.`,
+          swift: `// Subscribe & broadcast\nlet sub = Connekt.channel("chat").onMessage { msg in\n    print(msg.src, msg.text)\n}\n\ntry await Connekt.channel("chat").broadcast("hello")\n// Call sub.cancel() when you stop listening.`,
+          ts: `const chat = client.channel("chat");\nconst sub = chat.onMessage(msg => console.log(msg.src, msg.text));\nawait chat.broadcast("hello");\n// Call sub.cancel() when you stop listening.`,
+          python: `chat = client.channel("chat")\nsub = chat.on_message(lambda m: print(m.src, m.text))\nchat.broadcast("hello")\n# Call sub.cancel() when you stop listening.`,
+          rust: `hub.channel("chat").on_message(|msg| {\n    println!("{}: {:?}", msg.src, msg.payload);\n}).await;\nhub.channel("chat").broadcast("hello").await?;`,
         },
       },
       {
         title: '3. Request / Reply RPC',
-        sub: 'Multiplexed bidirectional RPC with timeouts and typed errors',
+        sub: 'Ask one device for a reply and set a time limit',
         methods: {
           kotlin: [
-            ['channel(ch).request(data, to = Target.PC, timeoutMs = 5_000)', 'Bidirectional RPC returning Payload with automatic timeout.'],
+            ['channel(ch).request(data)', 'Ask the PC for a reply.'],
+            ['channel(ch).requestTo(to, data, timeoutMs = 5_000)', 'Ask one device for a reply.'],
             ['channel(ch).onRequest { req -> Payload }', 'Register RPC handler; thrown exceptions return structured ERR.'],
           ],
           swift: [
-            ['try await channel(ch).request(data, to: Target.pc, timeoutMs: 5_000)', 'Async RPC returning Payload (.text / .bytes / .json()) with timeoutMs.'],
+            ['try await channel(ch).request(data)', 'Ask the PC for a reply.'],
+            ['try await channel(ch).requestTo(to, data, timeoutMs: 5_000)', 'Ask one device for a reply.'],
             ['channel(ch).onRequest { req in ... }', 'Register RPC handler callable from PC Hub or any other peer.'],
           ],
           ts: [
-            ['await client.channel(ch).request(to, data, timeoutMs?)', 'Await Payload reply with .text, .bytes, and .json() helpers.'],
+            ['await client.channel(ch).requestTo(to, data, timeoutMs?)', 'Await Payload reply with .text, .bytes, and .json() helpers.'],
             ['client.channel(ch).onRequest(async (req) => ...)', 'Serve PC-side RPC handlers callable from any connected peer.'],
           ],
           python: [
-            ['client.channel(ch).request(to, data, timeout_ms=3000)', 'Synchronous RPC returning Payload (.text / .bytes / .json()).'],
+            ['client.channel(ch).request_to(to, data, timeout_ms=3000)', 'Synchronous RPC returning Payload (.text / .bytes / .json()).'],
             ['client.channel(ch).on_request(handler)', 'Register PC-side RPC handler callable from any connected peer.'],
           ],
           rust: [
-            ['hub.channel(ch).request(peer_id, bytes, Duration::from_secs(3)).await?', 'Multiplexed RPC returning Bytes with automatic req_id correlation.'],
-            ['hub.channel(ch).on_request(|req| async move { Ok(Bytes::from(...)) })', 'Handle incoming peer RPC calls directly in Rust.'],
+            ['hub.channel(ch).request_to(peer_id, bytes, Duration::from_secs(3)).await?', 'Multiplexed RPC returning Bytes with automatic req_id correlation.'],
+            ['hub.channel(ch).on_request(handler).await', 'Handle incoming peer RPC calls directly in Rust.'],
           ],
         },
         code: {
-          kotlin: `// Register handler & invoke RPC\nConnekt.channel("echo").onRequest { req ->\n    Payload.of("echo:\${req.text}")\n}\n\nval reply = Connekt.channel("echo")\n    .request("ping", to = Target.PC, timeoutMs = 3_000)`,
-          swift: `// Register handler & invoke RPC\nConnekt.channel("echo").onRequest { req in\n    Payload.of("echo:\\(req.text)")\n}\n\nlet reply = try await Connekt.channel("echo")\n    .request("ping", to: Target.pc, timeoutMs: 3_000)`,
-          ts: `// Call peer RPC handler from PC\nconst reply = await client.channel("echo").request(peerId, "ping", 3000);\nconsole.log(reply.text);`,
-          python: `# Call peer RPC handler from Python\nreply = client.channel("echo").request(peer_id, "ping", timeout_ms=3000)\nprint(reply.text)`,
-          rust: `// Call peer RPC from Rust Hub\nlet reply = hub.channel("echo")\n    .request(&peer_id, "ping", Duration::from_secs(3))\n    .await?;\nprintln!("{:?}", std::str::from_utf8(&reply));`,
+          kotlin: `// Enable demo replies on the PC before calling echo.\nConnekt.channel("echo").onRequest { req ->\n    Payload.of("echo:\${req.text}")\n}\n\nval reply = Connekt.channel("echo")\n    .requestTo(Target.PC, "ping", timeoutMs = 3000)\nprintln(reply.text)`,
+          swift: `// Enable demo replies on the PC before calling echo.\nConnekt.channel("echo").onRequest { req in\n    Payload.of("echo:\\(req.text)")\n}\n\nlet reply = try await Connekt.channel("echo")\n    .requestTo(Target.pc, "ping", timeoutMs: 3000)\nprint(reply.text)`,
+          ts: `const peer = client.peers.find(p => p.transports.length);\nif (!peer) throw new Error("Connect a device first");\nconst reply = await client.channel("echo").requestTo(peer.peer_id, "ping", 3000);\nconsole.log(reply.text);`,
+          python: `peer = next((p for p in client.peers if p.transports), None)\nif peer is None:\n    raise RuntimeError("Connect a device first")\nreply = client.channel("echo").request_to(peer.peer_id, "ping", timeout_ms=3000)\nprint(reply.text)`,
+          rust: `use std::time::Duration;\n\nlet peer = hub.list_peers().await.into_iter()\n    .find(|p| !p.transports.is_empty())\n    .ok_or("Connect a device first")?;\nlet reply = hub.channel("echo")\n    .request_to(&peer.peer_id, "ping", Duration::from_secs(3))\n    .await?;\nprintln!("{reply:?}");`,
         },
       },
       {
@@ -4143,10 +4156,10 @@
           swift: [
             ['try await channel(ch).openStream(to: Target.pc, meta: ...)', 'Open outbound stream with atomic tryWrite and writeFrom(fileURL:).'],
             ['channel(ch).onStream { stream in for try await chunk in stream.chunks { ... } }', 'Consume bounded AsyncThrowingStream of Payload chunks.'],
-            ['stream.reject(reason) / stream.cancel(reason)', 'Reject unwanted streams or abort active reads with .streamCancelled.'],
+            ['stream.reject(reason:) / stream.cancel(reason:)', 'Reject unwanted streams or abort active reads with .streamCancelled.'],
           ],
           ts: [
-            ['const out = client.channel(ch).openStream(to, meta?)', 'Synchronous open returning OutboundStream (write, atomic tryWrite, close, abort).'],
+            ['const out = client.channel(ch).openStream(to, meta?)', 'Open a writer. If tryWrite returns false, it queued no bytes.'],
             ['client.channel(ch).onStream(async (stream) => ...)', 'Async-iterate chunks with 16 MiB / 4096-chunk bounded receive buffer.'],
             ['stream.reject(reason) / stream.cancel(reason)', 'Abort incoming stream early based on metadata or consumer stop.'],
           ],
@@ -4157,16 +4170,16 @@
           ],
           rust: [
             ['hub.channel(ch).open_stream(dst, meta).await?', 'Open cancel-safe outbound binary stream with 64 KiB auto-chunking.'],
-            ['hub.channel(ch).on_stream(handler)', 'Receive zero-JSON binary chunks with bounded backpressure.'],
-            ['stream.reject(code, msg).await', 'Reject incoming stream with structured protocol error.'],
+            ['hub.channel(ch).on_stream(handler).await', 'Receive zero-JSON binary chunks with bounded backpressure.'],
+            ['stream.reject(reason).await', 'Decline an incoming stream and send the reason to the sender.'],
           ],
         },
         code: {
-          kotlin: `// Stream binary file or live frames\nval meta = mapOf("filename" to "video.mp4", "mime" to "video/mp4")\nConnekt.channel("file_drop")\n    .openStream(to = Target.ALL, meta = meta)\n    .use { out ->\n        out.write(chunkBytes)\n    }`,
-          swift: `// Stream binary file or live frames\nlet out = try await Connekt.channel("file_drop")\n    .openStream(to: Target.pc, meta: ["filename": "video.mp4"])\ntry await out.write(chunkData)\nout.close()`,
-          ts: `// Stream binary chunks from PC Control\nconst out = client.channel("file_drop").openStream(Target.ALL, {\n  filename: "video.mp4",\n});\nawait out.write(chunkBytes);\nout.close();`,
-          python: `# Stream binary chunks from Python\nmeta = {"filename": "video.mp4"}\nwith client.channel("file_drop").open_stream(Target.ALL, meta) as s:\n    s.write(chunk_bytes)`,
-          rust: `// Stream binary chunks from Rust Hub\nlet out = hub.channel("file_drop")\n    .open_stream(Target::ALL, meta)\n    .await?;\nout.write(chunk_bytes).await?;\nout.close().await?;`,
+          kotlin: `val meta = mapOf("filename" to "hello.txt", "size" to "5")\nval out = Connekt.channel("file_drop")\n    .openStream(to = Target.ALL, meta = meta)\ntry {\n    out.write("hello")\n    out.close()\n} catch (error: Throwable) {\n    out.abort()\n    throw error\n}`,
+          swift: `let meta = ["filename": "hello.txt", "size": "5"]\nlet out = try await Connekt.channel("file_drop")\n    .openStream(to: Target.all, meta: meta)\ndo {\n    try await out.write("hello")\n    out.close()\n} catch {\n    out.abort()\n    throw error\n}`,
+          ts: `const out = client.channel("file_drop").openStream(Target.ALL, {\n  filename: "hello.txt", size: "5"\n});\ntry {\n  await out.write("hello");\n  out.close();\n} catch (error) {\n  out.abort("Upload failed");\n  throw error;\n}`,
+          python: `meta = {"filename": "hello.txt", "size": "5"}\nwith client.channel("file_drop").open_stream(Target.ALL, meta) as out:\n    out.write(b"hello")`,
+          rust: `let meta = connekt_core::StreamMeta::from([\n    ("filename".into(), "hello.txt".into()),\n    ("size".into(), "5".into()),\n]);\nlet out = hub.channel("file_drop").open_stream("*", meta).await?;\nout.write("hello").await?;\nout.close().await?;`,
         },
       },
       {
@@ -4174,32 +4187,32 @@
         sub: 'Unicast, selective multicast, and broadcast with one uniform API',
         methods: {
           kotlin: [
-            ['Target.PC / Target.ALL', 'Address PC Hub directly or broadcast to every connected peer.'],
-            ['to = listOf(peerA, peerB)', 'Selective multicast fan-out in a single SDK call.'],
+            ['Target.PC / Target.ALL', 'Use send(data) for the PC and broadcast(data) for everyone.'],
+            ['sendTo(listOf(peerA, peerB), data)', 'Send one message to the selected devices.'],
           ],
           swift: [
-            ['Target.pc / Target.all', 'Address PC Hub directly or broadcast to every connected peer.'],
-            ['to: [peerA, peerB]', 'Selective multicast fan-out to chosen devices.'],
+            ['Target.pc / Target.all', 'Use send(data) for the PC and broadcast(data) for everyone.'],
+            ['sendTo([peerA, peerB], data)', 'Send one message to the selected devices.'],
           ],
           ts: [
-            ['peerId / Target.ALL', 'Unicast to one peer or broadcast to all online devices.'],
+            ['peerId / Target.ALL', 'Use sendTo(id, data) for one device or broadcast(data) for everyone.'],
             ['[peerA, peerB]', 'Selective multicast fan-out to a chosen subset of peers.'],
           ],
           python: [
-            ['peer_id / Target.ALL', 'Direct unicast or hub-wide broadcast.'],
+            ['peer_id / Target.ALL', 'Use send_to(id, data) for one device or broadcast(data) for everyone.'],
             ['[peer_a, peer_b]', 'Selective multicast fan-out to a subset of peers.'],
           ],
           rust: [
-            ['&peer_id / Target::ALL', 'Unicast over active transport or broadcast to all peers.'],
-            ['Target::Peers(vec![a, b])', 'Hub-side multicast fan-out without duplicate serialization.'],
+            ['peer_id / "*"', 'Send to one device or broadcast to all.'],
+            ['vec![peer_a, peer_b]', 'Send to a list of device IDs.'],
           ],
         },
         code: {
-          kotlin: `// Unicast, Multicast, or Broadcast\nConnekt.channel("chat").send("one", to = peerA)\nConnekt.channel("chat").send("two", to = listOf(peerA, peerB))\nConnekt.channel("chat").send("all", to = Target.ALL)`,
-          swift: `// Unicast, Multicast, or Broadcast\ntry await Connekt.channel("chat").send("one", to: peerA)\ntry await Connekt.channel("chat").send("two", to: [peerA, peerB])\ntry await Connekt.channel("chat").send("all", to: Target.all)`,
-          ts: `// Unicast, Multicast, or Broadcast\nawait client.channel("chat").send(peerA, "one");\nawait client.channel("chat").send([peerA, peerB], "two");\nawait client.channel("chat").send(Target.ALL, "all");`,
-          python: `# Unicast, Multicast, or Broadcast\nclient.channel("chat").send(peer_a, "one")\nclient.channel("chat").send([peer_a, peer_b], "two")\nclient.channel("chat").send(Target.ALL, "all")`,
-          rust: `// Selective multicast fan-out\nhub.channel("chat")\n    .send(Target::Peers(vec![peer_a, peer_b]), "two")\n    .await?;`,
+          kotlin: `val chat = Connekt.channel("chat")\nval ids = Connekt.peers.value.filter {\n    it.peerId != Connekt.peerId && it.transports.isNotEmpty()\n}.map { it.peerId }\nif (ids.size >= 2) {\n    chat.sendTo(ids[0], "one")\n    chat.sendTo(listOf(ids[0], ids[1]), "two")\n}\nchat.broadcast("all")`,
+          swift: `let chat = Connekt.channel("chat")\nlet ids = Connekt.peers.filter {\n    $0.peerId != Connekt.peerId && !$0.transports.isEmpty\n}.map { $0.peerId }\nif ids.count >= 2 {\n    try await chat.sendTo(ids[0], "one")\n    try await chat.sendTo([ids[0], ids[1]], "two")\n}\ntry await chat.broadcast("all")`,
+          ts: `const ids = client.peers.filter(p => p.transports.length).map(p => p.peer_id);\nif (ids.length < 2) throw new Error("Connect two devices first");\nawait client.channel("chat").sendTo(ids[0], "one");\nawait client.channel("chat").sendTo(ids.slice(0, 2), "two");\nawait client.channel("chat").broadcast("all");`,
+          python: `ids = [p.peer_id for p in client.peers if p.transports]\nif len(ids) < 2:\n    raise RuntimeError("Connect two devices first")\nclient.channel("chat").send_to(ids[0], "one")\nclient.channel("chat").send_to(ids[:2], "two")\nclient.channel("chat").broadcast("all")`,
+          rust: `let ids: Vec<String> = hub.list_peers().await.into_iter()\n    .filter(|p| !p.transports.is_empty())\n    .map(|p| p.peer_id).take(2).collect();\nif ids.len() == 2 {\n    let chat = hub.channel("chat");\n    chat.send_to(&ids[0], "one").await?;\n    chat.send_to(ids, "two").await?;\n    chat.broadcast("all").await?;\n}`,
         },
       },
     ];
@@ -4715,6 +4728,9 @@
     }
 
     function refreshOnlineUI() {
+      const b = state.bench;
+      if (b.running && !peerById(b.target)) stopThroughputBench();
+      if (b.evRunning && b.evTarget !== '*' && !peerById(b.evTarget)) stopLiveEvents();
       state.peers.sort((a, b) =>
         peerName(a).toLowerCase().localeCompare(peerName(b).toLowerCase()) || a.peer_id.localeCompare(b.peer_id),
       );
@@ -4762,6 +4778,14 @@
       activeStream = next;
     }
 
+    function rejectFile(sid, file, reason) {
+      filesStore.discard(sid);
+      if (!state.apps.fdBusy && !filesStore.active.size) $('fdActiveWrap').hidden = true;
+      wsSend({ action: 'stream_close', stream_id: sid, ok: false, err_code: 'STREAM_CANCELLED', err_msg: reason });
+      pushLog('ERR', 'file_drop', peerShort(file.src), reason);
+      toast(`File Drop failed: ${reason}`);
+    }
+
     function connect() {
       if (state.reconnectTimer) {
         clearTimeout(state.reconnectTimer);
@@ -4790,6 +4814,12 @@
       ws.onclose = () => {
         for (const [, c] of state.calls) c.reject(new Error('Disconnected'));
         state.calls.clear();
+        state.peers = [];
+        if (filesStore.active.size) {
+          for (const id of filesStore.active.keys()) filesStore.discard(id);
+          $('fdActiveWrap').hidden = true;
+          toast('File transfer interrupted by disconnect');
+        }
         stopThroughputBench();
         stopLiveEvents();
         stopVideoStreamSession();
@@ -4833,15 +4863,11 @@
           if (vsRec) { vsRec.winBytes += payload.byteLength; vsFeedFrames(vsRec, payload); return; }
           const fdRec = state.apps.fdInbound.get(sid);
           if (fdRec) {
-            fdRec.bytes += payload.byteLength;
-            if (fdRec.chunksBuf && fdRec.bytes <= MAX_FILEDROP_BYTES) {
-              fdRec.chunksBuf.push(payload.slice());
-            } else if (fdRec.chunksBuf) {
-              fdRec.chunksBuf = null;
-              fdRec.oversized = true;
-              const notice = `${fdRec.filename} exceeded ${fmtBytes(MAX_FILEDROP_BYTES)} browser buffer; Save disabled`;
-              pushLog('ERR', 'file_drop', peerShort(fdRec.src), notice);
-              toast(notice);
+            try {
+              filesStore.append(sid, payload);
+            } catch (err) {
+              rejectFile(sid, fdRec, err.message);
+              return;
             }
             if (!state.apps.fdBusy) {
               $('fdActiveWrap').hidden = false;
@@ -5000,11 +5026,11 @@
               });
               pushLog('STREAM', 'video_stream', peerShort(msg.src), `Incoming live video: ${filename}`);
             } else if (ch === 'file_drop') {
-              state.apps.fdInbound.set(sid, {
-                sid, src: msg.src, filename, mime,
-                expected: Number((msg.meta && msg.meta.size) || 0),
-                bytes: 0, chunksBuf: [], t0: performance.now(),
-              });
+              try {
+                filesStore.begin(sid, msg.meta?.size, { src: msg.src, filename, mime, t0: performance.now() });
+              } catch (err) {
+                rejectFile(sid, msg, err.message);
+              }
             }
             break;
           }
@@ -5015,6 +5041,22 @@
               fdOut.cancelled = true;
               fdOut.reason = msg.err_msg || msg.err_code || 'stream rejected/cancelled';
               break;
+            }
+            if (!msg.ok && sid === state.apps.vsActiveSid) {
+              stopVideoStreamSession();
+              toast(`Video stream failed: ${msg.err_msg || msg.err_code || 'aborted'}`);
+              break;
+            }
+            if (!msg.ok) {
+              const queued = filesStore.recent.find((item) => item.direction === 'out' && item.sid === sid);
+              if (queued) {
+                queued.failed = true;
+                const reason = msg.err_msg || msg.err_code || 'stream rejected';
+                pushLog('ERR', 'file_drop', queued.peerLabel, reason);
+                toast(`Failed ${queued.filename}: ${reason}`);
+                renderFileDrop();
+                break;
+              }
             }
             if (state.apps.vsInbound.has(sid)) {
               stopVideoStreamSession();
@@ -5027,18 +5069,18 @@
             }
             const fdIn = state.apps.fdInbound.get(sid);
             if (fdIn) {
-              state.apps.fdInbound.delete(sid);
-              if (!state.apps.fdBusy) $('fdActiveWrap').hidden = true;
-              if (msg.ok) {
+              if (!state.apps.fdBusy && filesStore.active.size === 1) $('fdActiveWrap').hidden = true;
+              try {
+                if (!msg.ok) throw new Error(msg.err_msg || msg.err_code || 'stream aborted');
                 const mbps = (fdIn.bytes / (1024 * 1024)) / Math.max((performance.now() - fdIn.t0) / 1000, 0.001);
-                const blobUrl = fdIn.chunksBuf ? URL.createObjectURL(new Blob(fdIn.chunksBuf, { type: fdIn.mime })) : null;
-                state.apps.fdRecent.unshift({ direction: 'in', filename: fdIn.filename, mime: fdIn.mime, bytes: fdIn.bytes, mbps, peerLabel: peerShort(fdIn.src), blobUrl, oversized: Boolean(fdIn.oversized) });
+                const blobUrl = URL.createObjectURL(filesStore.finish(sid));
+                filesStore.remember({ direction: 'in', filename: fdIn.filename, mime: fdIn.mime, bytes: fdIn.bytes, mbps, peerLabel: peerShort(fdIn.src), blobUrl });
                 pushLog('STREAM', 'file_drop', peerShort(fdIn.src), `Received ${fdIn.filename} (${fmtBytes(fdIn.bytes)})`);
                 renderFileDrop();
-              } else {
-                const reason = `[${msg.err_code || 'ERR'}] ${msg.err_msg || 'stream aborted'}`;
-                pushLog('ERR', 'file_drop', peerShort(fdIn.src), `Failed ${fdIn.filename}: ${reason}`);
-                toast(`File Drop failed: ${msg.err_msg || msg.err_code || 'stream aborted'}`);
+              } catch (err) {
+                filesStore.discard(sid);
+                pushLog('ERR', 'file_drop', peerShort(fdIn.src), `Failed ${fdIn.filename}: ${err.message}`);
+                toast(`File Drop failed: ${err.message}`);
               }
             }
             break;
@@ -5291,7 +5333,7 @@
       $('benchDirSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-dir]'); if (b && !state.bench.running) { state.bench.dir = b.dataset.dir; renderBenchUi(); } });
       $('benchActionBtn').addEventListener('click', runThroughputBench);
 
-      $('evTargetChips').addEventListener('click', (e) => { const b = e.target.closest('[data-evt]'); if (b) { state.bench.evTarget = b.dataset.evt; renderBenchUi(); } });
+      $('evTargetChips').addEventListener('click', (e) => { const b = e.target.closest('[data-evt]'); if (b && !state.bench.evRunning) { state.bench.evTarget = b.dataset.evt; renderBenchUi(); } });
       $('evRateRange').addEventListener('input', (e) => {
         state.bench.evRate = Number(e.target.value);
         if (state.bench.evRunning) rescheduleLiveEvents();

@@ -154,8 +154,11 @@ test("S4: renderIconText and renderScoreStrip never inject untrusted peer names 
     "malicious label must be rendered verbatim as plain textContent",
   );
 
-  // 2. Icon HTML sanitizes arbitrary platform and size inputs
-  const evilIcon = platformIconHtml(`" onload="alert(1)`, `" onclick="alert(1)`);
+  // 2. Simulate plain JS passing a string in place of the numeric size.
+  const evilIcon: unknown = Reflect.apply(platformIconHtml, undefined, [
+    `" onload="alert(1)`, `" onclick="alert(1)`,
+  ]);
+  assert.ok(typeof evilIcon === "string");
   assert.equal(evilIcon.includes("onload"), false);
   assert.equal(evilIcon.includes("onclick"), false);
   assert.ok(evilIcon.includes(`width="13"`));

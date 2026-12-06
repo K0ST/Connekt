@@ -34,7 +34,7 @@ export type TargetInput = string | readonly string[];
 
 /** @internal Reject missing destinations before sending or reserving a request/stream ID. */
 export function validateTarget(to: TargetInput, single = false): void {
-  if (typeof to === "string" && to.trim() && (!single || to !== Target.ALL)) return;
+  if (typeof to === "string" && to.trim() && (!single || to.trim() !== Target.ALL)) return;
   if (!single && Array.isArray(to) && to.length > 0 &&
       to.every((id) => typeof id === "string" && id.trim().length > 0)) return;
   throw new ConnektError(
@@ -145,26 +145,294 @@ export function toRawBytes(input: PayloadInput): Uint8Array {
   return input;
 }
 
-/** Send a batch after its capacity check. Once a send starts, a retry could duplicate data. */
-export function sendStreamBatch(
-  bytes: Uint8Array,
-  stream: { readonly isClosed: boolean; abort(reason: string): void },
-  send: (chunk: Uint8Array) => void,
-): boolean {
-  try {
-    for (let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE) {
-      if (stream.isClosed) throw new Error("Stream closed mid-write");
-      send(bytes.subarray(offset, offset + DEFAULT_STREAM_CHUNK_SIZE));
-    }
-    return true;
-  } catch (err) {
+/** @internal A stream has a single writer, even if several async calls overlap. */
+export abstract class StreamWriter {
+  readonly streamId: number;
+  readonly channel: string;
+  private closed = false;
+  private closing = false;
+  private remoteError: ConnektError | null = null;
+  private pending: Promise<unknown> | null = null;
+
+  constructor(streamId: number, channel: string) {
+    this.streamId = streamId;
+    this.channel = channel;
+  }
+
+  protected abstract canSend(bytes: number, chunks: number): boolean;
+  protected abstract sendChunk(chunk: Uint8Array): void;
+  protected abstract finish(ok: boolean, reason?: string): void;
+
+  get isClosed(): boolean {
+    return this.closed || this.closing;
+  }
+
+  _onRemoteClose(code: ErrorCode, message: string): void {
+    this.closed = true;
+    this.remoteError = new ConnektError(code, message);
+  }
+
+  private closedError(): ConnektError {
+    return this.remoteError ?? new ConnektError("STREAM_CANCELLED", "Stream is already closed");
+  }
+
+  private failWrite(err: unknown): never {
+    if (this.closed) throw this.closedError();
     const reason = "Write interrupted. The stream may contain partial data";
     try {
-      stream.abort(reason);
+      this.abort(reason);
     } catch {
       // The same transport may also be unable to deliver the cancellation.
     }
     throw new ConnektError("STREAM_CANCELLED", `${reason}. ${err instanceof Error ? err.message : err}`);
+  }
+
+  protected enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.isClosed) return Promise.reject(this.closedError());
+    const write = (this.pending ?? Promise.resolve()).then(async () => {
+      if (this.closed) throw this.closedError();
+      try {
+        return await operation();
+      } catch (err) {
+        this.failWrite(err);
+      }
+    });
+    this.pending = write;
+    return write.finally(() => {
+      if (this.pending !== write) return;
+      this.pending = null;
+      if (this.closing && !this.closed) this.close();
+    });
+  }
+
+  write(data: PayloadInput): Promise<void> {
+    return this.enqueue(() => this.writeBytes(toRawBytes(data)));
+  }
+
+  protected nextChunkSize(limit: number): number {
+    return this.canSend(limit, 1) ? limit : 0;
+  }
+
+  protected async writeBytes(bytes: Uint8Array): Promise<void> {
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      if (this.closed) throw this.closedError();
+      const size = this.nextChunkSize(Math.min(DEFAULT_STREAM_CHUNK_SIZE, bytes.byteLength - offset));
+      if (size > 0) {
+        this.sendChunk(bytes.subarray(offset, offset + size));
+        offset += size;
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 4));
+      }
+    }
+  }
+
+  /** False always means no data from this call has been sent. */
+  tryWrite(data: PayloadInput): boolean {
+    if (this.isClosed || this.pending) return false;
+    const bytes = toRawBytes(data);
+    const count = Math.ceil(bytes.byteLength / DEFAULT_STREAM_CHUNK_SIZE);
+    if (!this.canSend(bytes.byteLength, count)) return false;
+    try {
+      for (let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE) {
+        if (this.closed) throw this.closedError();
+        this.sendChunk(bytes.subarray(offset, offset + DEFAULT_STREAM_CHUNK_SIZE));
+      }
+      return true;
+    } catch (err) {
+      this.failWrite(err);
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    if (this.pending) {
+      // Refuse new writes now but keep EOF behind every accepted write.
+      this.closing = true;
+      return;
+    }
+    this.closed = true;
+    this.finish(true);
+  }
+
+  abort(reason = "aborted"): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.finish(false, reason);
+  }
+}
+
+const DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS = 4096;
+
+type StreamQueueItem =
+  | { kind: "chunk"; payload: Payload }
+  | { kind: "eof" }
+  | { kind: "error"; err: ConnektError };
+
+/** Receiver handle for an incoming unidirectional stream (`for await (const chunk of stream)`). */
+export class StreamReader implements AsyncIterable<Payload> {
+  readonly streamId: number;
+  readonly src: string;
+  readonly channel: string;
+  readonly meta: StreamMeta;
+  private readonly terminate: (code: ErrorCode, reason: string) => void;
+  private readonly maxBufferedBytes: number;
+  private readonly maxBufferedChunks: number;
+  private queue: Array<StreamQueueItem | undefined> = [];
+  private queueHead = 0;
+  private queuedBytes = 0;
+  private queuedChunks = 0;
+  private waiter: ((item: StreamQueueItem) => void) | null = null;
+  private finished = false;
+  private reading = false;
+
+  constructor(
+    terminate: (code: ErrorCode, reason: string) => void,
+    streamId: number,
+    src: string,
+    channel: string,
+    meta: StreamMeta,
+    maxBufferedBytes = DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES,
+    maxBufferedChunks = DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS,
+  ) {
+    this.terminate = terminate;
+    this.streamId = streamId;
+    this.src = src;
+    this.channel = channel;
+    this.meta = meta;
+    this.maxBufferedBytes = Math.max(1, maxBufferedBytes);
+    this.maxBufferedChunks = Math.max(1, maxBufferedChunks);
+  }
+
+  get isFinished(): boolean {
+    return this.finished;
+  }
+
+  /** @internal */
+  _pushChunk(bytes: Uint8Array): void {
+    if (this.finished) return;
+    const item: StreamQueueItem = { kind: "chunk", payload: new Payload(bytes, "base64") };
+    if (this.waiter) {
+      const resolve = this.waiter;
+      this.waiter = null;
+      resolve(item);
+      return;
+    }
+    const nextBytes = this.queuedBytes + bytes.byteLength;
+    const nextChunks = this.queuedChunks + 1;
+    if (nextChunks > this.maxBufferedChunks || nextBytes > this.maxBufferedBytes) {
+      const reason =
+        `Inbound stream ${this.streamId} receive buffer overflow ` +
+        `(${nextBytes} bytes / ${nextChunks} chunks exceeds limit ` +
+        `${this.maxBufferedBytes} bytes / ${this.maxBufferedChunks} chunks)`;
+      this.finished = true;
+      this.clearQueue();
+      this.enqueueControl({ kind: "error", err: new ConnektError("STREAM_CANCELLED", reason) });
+      this.terminate("STREAM_CANCELLED", reason);
+      return;
+    }
+    this.queue.push(item);
+    this.queuedBytes = nextBytes;
+    this.queuedChunks = nextChunks;
+  }
+
+  /** @internal */
+  _pushClose(ok: boolean, errCode?: string, errMsg?: string): void {
+    if (this.finished) return;
+    this.finished = true;
+    if (ok) {
+      this.enqueueControl({ kind: "eof" });
+    } else {
+      this.enqueueControl({
+        kind: "error",
+        err: new ConnektError(errCode ?? "INTERNAL_ERROR", errMsg ?? "stream closed with error"),
+      });
+    }
+  }
+
+  private clearQueue(): void {
+    this.queue = [];
+    this.queueHead = 0;
+    this.queuedBytes = 0;
+    this.queuedChunks = 0;
+  }
+
+  private enqueueControl(item: StreamQueueItem): void {
+    if (this.waiter) {
+      const resolve = this.waiter;
+      this.waiter = null;
+      resolve(item);
+    } else {
+      this.queue.push(item);
+    }
+  }
+
+  private nextItem(): Promise<StreamQueueItem> {
+    if (this.queueHead < this.queue.length) {
+      const item = this.queue[this.queueHead]!;
+      this.queue[this.queueHead] = undefined;
+      this.queueHead += 1;
+      if (item.kind === "chunk") {
+        this.queuedBytes -= item.payload.bytes.byteLength;
+        this.queuedChunks -= 1;
+      }
+      if (this.queueHead >= this.queue.length) {
+        this.queue = [];
+        this.queueHead = 0;
+      } else if (this.queueHead >= 64 && this.queueHead * 2 >= this.queue.length) {
+        this.queue = this.queue.slice(this.queueHead);
+        this.queueHead = 0;
+      }
+      return Promise.resolve(item);
+    }
+    if (this.finished) return Promise.resolve({ kind: "eof" });
+    return new Promise((resolve) => {
+      this.waiter = resolve;
+    });
+  }
+
+  /** Rejects this stream (typically right after inspecting `meta`) with `STREAM_REJECTED`. */
+  reject(reason = "rejected"): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.clearQueue();
+    this.enqueueControl({ kind: "eof" });
+    this.terminate("STREAM_REJECTED", reason);
+  }
+
+  /** Cancels this stream mid-transfer with `STREAM_CANCELLED`. */
+  cancel(reason = "cancelled"): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.clearQueue();
+    this.enqueueControl({ kind: "eof" });
+    this.terminate("STREAM_CANCELLED", reason);
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<Payload> {
+    // Overwriting the only waiter would leave the original reader hung forever.
+    if (this.reading) throw new ConnektError("INVALID_REQUEST", "A stream can only have one active reader");
+    this.reading = true;
+    try {
+      while (true) {
+        const item = await this.nextItem();
+        if (item.kind === "chunk") {
+          yield item.payload;
+        } else if (item.kind === "eof") {
+          return;
+        } else {
+          throw item.err;
+        }
+      }
+    } finally {
+      this.reading = false;
+      if (!this.finished) {
+        this.cancel("iterator exited before EOF");
+      } else {
+        this.clearQueue();
+      }
+    }
   }
 }
 
@@ -188,6 +456,23 @@ export interface PeerInfo {
 
 export interface Subscription {
   cancel(): void;
+}
+
+/** @internal A listener may return a Promise even when its declared result is void. */
+export function invokeListener<T>(context: string, listener: (arg: T) => unknown, arg: T): void {
+  const report = (err: unknown) => {
+    if (typeof console !== "undefined" && typeof console.warn === "function") {
+      console.warn(`${context} listener threw:`, err);
+    }
+  };
+  try {
+    const result = listener(arg);
+    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+      void Promise.resolve(result).catch(report);
+    }
+  } catch (err) {
+    report(err);
+  }
 }
 
 export class ConnektError extends Error {

@@ -75,7 +75,7 @@ async fn connect_mock_peer(hub: &ConnektHub, peer_id: &str, pkg: &str) -> TcpStr
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (client_res, server_res) = tokio::join!(TcpStream::connect(addr), listener.accept());
-    let mut client = client_res.unwrap();
+    let client = client_res.unwrap();
     let (server, remote) = server_res.unwrap();
 
     hub.accept_connection(into_tcp_frame_connection(
@@ -90,6 +90,13 @@ async fn connect_mock_peer(hub: &ConnektHub, peer_id: &str, pkg: &str) -> TcpStr
     .await
     .unwrap();
 
+    handshake_mock_peer(client, peer_id, pkg).await
+}
+
+async fn handshake_mock_peer<S>(mut client: S, peer_id: &str, pkg: &str) -> S
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let hello = HelloHeader {
         peer_id: peer_id.into(),
         device_id: "dev-1".into(),
@@ -1070,6 +1077,11 @@ async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
     assert_eq!(legacy_renderers.status(), 404);
 
     let mobile = client.get(daemon.http_url("/m")).send().await.unwrap();
+    let file_drop = client
+        .get(daemon.http_url("/demo/file-drop.js"))
+        .send()
+        .await
+        .unwrap();
     let renderers = client
         .get(daemon.http_url("/demo/renderers.js"))
         .send()
@@ -1082,6 +1094,13 @@ async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
         let mobile_body = mobile.text().await.unwrap();
         assert!(mobile_body.contains("/sdk/connekt-peer.js"));
         assert!(mobile_body.contains("/demo/renderers.js"));
+        assert!(mobile_body.contains("/demo/file-drop.js"));
+        assert_eq!(file_drop.status(), 200);
+        assert!(file_drop
+            .text()
+            .await
+            .unwrap()
+            .contains("class FileDropStore"));
 
         assert_eq!(renderers.status(), 200);
         let r_body = renderers.text().await.unwrap();
@@ -1091,6 +1110,7 @@ async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
     #[cfg(not(feature = "web-ui"))]
     {
         assert_eq!(mobile.status(), 404);
+        assert_eq!(file_drop.status(), 404);
         assert_eq!(renderers.status(), 404);
     }
 }
@@ -1727,4 +1747,260 @@ async fn legacy_even_ids_can_start_mid_sequence_in_both_directions() {
         assert_eq!(done["ok"], true);
     }
     assert_eq!(daemon.hub.active_stream_count().await, 0);
+}
+
+#[tokio::test]
+async fn disconnected_control_drops_outstanding_device_requests() {
+    use std::sync::Arc;
+
+    let hub = ConnektHub::builder().start().await.unwrap();
+    let mut peer = connect_mock_peer(&hub, "phone", "app").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/api/v1/control", listener.local_addr().unwrap());
+    let state = DaemonState::new(hub.clone(), ControlServerConfig::default()).await;
+    let weak = Arc::downgrade(&state);
+    let shutdown = CancellationToken::new();
+    let server = tokio::spawn(serve(listener, state, shutdown.clone()));
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    control_event(&mut ws, "peer_list").await;
+    ws.send(WsMsg::Text(
+        json!({"action": "register_stream", "ch": "upload"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(WsMsg::Text(
+        json!({
+            "action": "request", "call_id": "waiting", "dst": "phone",
+            "ch": "echo", "timeout_ms": 60_000
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        recv_non_peer_list(&mut peer).await.frame_type,
+        FrameType::Req
+    );
+
+    let open = Frame::with_json_header(
+        FrameType::StreamOpen,
+        &RouteHeader {
+            dst: PEER_PC.into(),
+            ch: "upload".into(),
+            ..Default::default()
+        },
+        Bytes::new(),
+    )
+    .unwrap()
+    .with_stream_id(1);
+    write_frame(&mut peer, &open).await.unwrap();
+    control_event(&mut ws, "stream_open").await;
+
+    // Keep the target online and never answer. Closing the caller should release
+    // the request without waiting for its deadline or for the device to disconnect.
+    ws.close(None).await.unwrap();
+    drop(ws);
+    let cancel = recv_non_peer_list(&mut peer).await;
+    assert_eq!(cancel.frame_type, FrameType::StreamClose);
+    assert_eq!(cancel.stream_id, 1);
+    assert!(cancel.is_error());
+    assert_eq!(hub.active_stream_count().await, 0);
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        server.await.unwrap().unwrap();
+        while weak.strong_count() != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("an abandoned request retained the daemon after disconnect");
+    hub.shutdown();
+}
+
+async fn stalled_phone(wait_ms: u64) -> (TestDaemon, tokio::io::DuplexStream) {
+    let hub = ConnektHub::builder()
+        .with_config(connekt_core::HubConfig {
+            bulk_queue_capacity: 1,
+            slow_consumer_timeout: Duration::from_millis(wait_ms),
+            ..Default::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let daemon = TestDaemon::with_hub(hub).await;
+    // A small in-memory pipe stalls predictably regardless of OS socket buffers.
+    let (client, server) = tokio::io::duplex(4096);
+    daemon
+        .hub
+        .accept_connection(connekt_core::transport::into_stream_frame_connection(
+            server,
+            ConnectionMeta {
+                transport: TransportKind::Adb,
+                serial: Some("EMU-1".into()),
+                remote_addr: None,
+            },
+            CancellationToken::new(),
+            None,
+        ))
+        .await
+        .unwrap();
+    let peer = handshake_mock_peer(client, "phone", "app").await;
+    (daemon, peer)
+}
+
+#[tokio::test]
+async fn full_device_queue_returns_http_timeout_for_single_send() {
+    let (daemon, _peer) = stalled_phone(60).await;
+    let payload = "x".repeat(32 * 1024);
+    // One frame blocks the writer and the second occupies the only queue slot.
+    for _ in 0..2 {
+        daemon
+            .hub
+            .send_to("phone", "fill", payload.clone())
+            .await
+            .unwrap();
+    }
+    let response = reqwest::Client::new()
+        .post(daemon.http_url("/api/v1/send"))
+        .json(&json!({"dst":"phone", "ch":"blocked", "payload":payload}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 504);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["err_code"], "TIMEOUT");
+    assert_eq!(body["ok"], false);
+}
+
+#[tokio::test]
+async fn failed_control_stream_write_reports_only_one_terminal_event() {
+    let (daemon, _peer) = stalled_phone(350).await;
+    let mut fast = connect_mock_peer(&daemon.hub, "fast", "app").await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    control_event(&mut ws, "peer_list").await;
+    ws.send(WsMsg::Text(
+        json!({"action": "stream_open", "stream_id": 1, "dst": "phone", "ch": "files"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    // Stop reading at the device. A single large write fills the link and both
+    // the write and its remote-close watcher observe the resulting cancellation.
+    let mut data = vec![0u8; 4 + 3 * 64 * 1024];
+    data[..4].copy_from_slice(&1u32.to_be_bytes());
+    ws.send(WsMsg::Binary(data.into())).await.unwrap();
+    // The fast upload must drain, including its EOF, while the first is stuck.
+    ws.send(WsMsg::Text(
+        json!({"action":"stream_open", "stream_id":3, "dst":"fast", "ch":"files"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    for byte in 1..=3 {
+        ws.send(WsMsg::Binary(vec![0, 0, 0, 3, byte].into()))
+            .await
+            .unwrap();
+    }
+    ws.send(WsMsg::Text(
+        json!({"action":"stream_close", "stream_id":3, "ok":true})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        recv_non_peer_list(&mut fast).await.frame_type,
+        FrameType::StreamOpen
+    );
+    for byte in 1..=3 {
+        let chunk = recv_non_peer_list(&mut fast).await;
+        assert_eq!(chunk.payload.as_ref(), &[byte]);
+    }
+    let eof = recv_non_peer_list(&mut fast).await;
+    assert_eq!(eof.frame_type, FrameType::StreamClose);
+    assert!(!eof.is_error());
+    assert_eq!(daemon.hub.active_stream_count().await, 1);
+
+    // An unrelated request must be processed before the slow upload times out.
+    ws.send(WsMsg::Text(
+        json!({"action":"request", "call_id":"probe", "ch":"echo", "dst":"missing"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let first: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+    assert_eq!(
+        first["event"], "request_result",
+        "upload blocked RPC: {first}"
+    );
+    assert_eq!(first["err_code"], "PEER_OFFLINE");
+    let event = control_event(&mut ws, "stream_close").await;
+    assert_eq!(event["stream_id"], 1);
+    assert_eq!(event["ok"], false);
+    assert_eq!(event["err_code"], "STREAM_CANCELLED");
+    assert_eq!(daemon.hub.active_stream_count().await, 0);
+    ws.send(WsMsg::Text("bad-json".into())).await.unwrap();
+    let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let next: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+    assert_eq!(next["event"], "error", "unexpected duplicate event: {next}");
+}
+
+#[tokio::test]
+async fn upload_disconnect_preserves_queued_eof_and_cancels_unfinished_streams() {
+    let daemon = TestDaemon::start().await;
+    let mut peer = connect_mock_peer(&daemon.hub, "phone", "app").await;
+    for close in [true, false] {
+        let (mut ws, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+            .await
+            .unwrap();
+        control_event(&mut ws, "peer_list").await;
+        ws.send(WsMsg::Text(
+            json!({"action":"stream_open", "stream_id":1, "dst":"phone", "ch":"files"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let open = recv_non_peer_list(&mut peer).await;
+        assert_eq!(open.frame_type, FrameType::StreamOpen);
+        if close {
+            ws.send(WsMsg::Binary(vec![0, 0, 0, 1, 42].into()))
+                .await
+                .unwrap();
+            ws.send(WsMsg::Text(
+                json!({"action":"stream_close", "stream_id":1, "ok":true})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        }
+        ws.close(None).await.unwrap();
+        if close {
+            assert_eq!(recv_non_peer_list(&mut peer).await.payload.as_ref(), &[42]);
+        }
+        let end = recv_non_peer_list(&mut peer).await;
+        assert_eq!(end.stream_id, open.stream_id);
+        assert_eq!(end.frame_type, FrameType::StreamClose);
+        assert_eq!(end.is_error(), !close);
+        assert_eq!(daemon.hub.active_stream_count().await, 0);
+    }
 }

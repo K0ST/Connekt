@@ -1,40 +1,81 @@
-use connekt_core::{AdbConfig, ConnektHub, HubConfig, LanWsConfig, TransportKind};
-use bytes::Bytes;
-use std::process::Command;
+use async_trait::async_trait;
+use connekt_core::{
+    AdbConfig, AdbTransport, ConnektHub, InboundConnection, LanWsConfig, Transport, TransportKind,
+};
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
-/// Real Android 15 emulator end-to-end test verifying:
-/// 1. Same Android App connects over BOTH ADB (`127.0.0.1:19527`) AND LAN WebSocket (`ws://10.0.2.2:19529/ws`).
-/// 2. Hub merges both links into ONE peer with `transports = ["adb", "lan"]` and `active_transport = "adb"`.
-/// 3. Traffic succeeds over ADB, then ADB reverse is torn down mid-session (simulating USB unplug).
-/// 4. Peer seamlessly fails over to `active_transport = "lan"` while retaining its USB serial,
-///    and subsequent RPC traffic succeeds over LAN WebSocket!
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let lan_port: u16 = 19529;
-    println!("[MULTILINK-E2E] Starting Rust ConnektHub with ADB + LAN WebSocket (:{lan_port})...");
+const TIMEOUT: Duration = Duration::from_secs(5);
 
-    let hub = ConnektHub::builder()
-        .with_config(HubConfig::default())
-        .with_adb(AdbConfig {
+/// Stop only this Hub's ADB bridges, leaving the system ADB server and other tools running.
+struct TestAdb(CancellationToken);
+
+#[async_trait]
+impl Transport for TestAdb {
+    fn name(&self) -> &str {
+        "adb"
+    }
+
+    async fn run(
+        self: Box<Self>,
+        inbound_tx: mpsc::Sender<InboundConnection>,
+        shutdown: CancellationToken,
+    ) -> connekt_core::Result<()> {
+        let adb = AdbTransport::new(AdbConfig {
             auto_start_server: false,
             ..AdbConfig::default()
-        })
+        });
+        let stop = shutdown.child_token();
+        let run = Box::new(adb).run(inbound_tx, stop.clone());
+        tokio::pin!(run);
+        tokio::select! {
+            result = &mut run => result,
+            _ = self.0.cancelled() => {
+                stop.cancel();
+                run.await // Let the transport remove its own reverse mappings.
+            }
+        }
+    }
+}
+
+/// Run App A with USB and LAN enabled. Set ANDROID_SERIAL to select a device.
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let stop_adb = CancellationToken::new();
+    let hub = ConnektHub::builder()
+        .with_transport(TestAdb(stop_adb.clone()))
         .with_lan_ws(LanWsConfig {
-            listen_addr: format!("0.0.0.0:{lan_port}"),
-            enable_udp_discovery: false,
+            // The Hub advertises its bound address through USB and LAN discovery.
+            listen_addr: "0.0.0.0:0".into(),
             ..LanWsConfig::default()
         })
         .start()
         .await?;
+    let result = verify(&hub, stop_adb).await;
+    hub.shutdown_and_wait(TIMEOUT).await;
+    result
+}
 
-    // Wait for `dev.mobra.connekt.demo.appa` to have BOTH `adb` and `lan` active transports merged.
-    println!("[MULTILINK-E2E] Waiting for dev.mobra.connekt.demo.appa to connect over BOTH ADB and LAN...");
+async fn verify(
+    hub: &ConnektHub,
+    stop_adb: CancellationToken,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let target = std::env::var("ANDROID_SERIAL")
+        .ok()
+        .filter(|s| !s.is_empty());
+    println!(
+        "[MULTILINK-E2E] Waiting for App A over ADB and LAN. LAN URLs: {:?}",
+        hub.lan_ws_urls().await
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
-    let merged_peer = loop {
+    let merged = loop {
         let peers = hub.list_peers().await;
         if let Some(p) = peers.iter().find(|p| {
             p.package_name == "dev.mobra.connekt.demo.appa"
+                && p.serial.as_deref().is_some_and(|s| !s.is_empty())
+                && (target.is_none() || p.serial == target)
+                && p.active_transport == TransportKind::Adb
                 && p.transports.contains(&TransportKind::Adb)
                 && p.transports.contains(&TransportKind::Lan)
         }) {
@@ -42,92 +83,65 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if Instant::now() > deadline {
             return Err(format!(
-                "Timed out waiting for dual-link merge. Online peers: {:?}",
+                "Timed out waiting for dual-link App A on {target:?}. Peers: {:?}",
                 peers
                     .iter()
-                    .map(|p| (&p.peer_id, &p.transports, &p.active_transport, &p.serial))
+                    .map(|p| (
+                        &p.package_name,
+                        &p.transports,
+                        &p.active_transport,
+                        &p.serial
+                    ))
                     .collect::<Vec<_>>()
             )
             .into());
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
-
-    assert_eq!(merged_peer.active_transport, TransportKind::Adb);
-    assert!(merged_peer.serial.is_some());
-    let serial = merged_peer.serial.clone().unwrap();
     println!(
-        "[MULTILINK-E2E] PASS 1: Same app merged cleanly!\n  peer_id={} serial={} transports={:?} active={}",
-        merged_peer.peer_id,
-        serial,
-        merged_peer.transports,
-        merged_peer.active_transport.as_str()
+        "[MULTILINK-E2E] PASS 1: peer={} serial={:?} transports={:?} active=adb",
+        merged.peer_id, merged.serial, merged.transports
     );
 
-    // Verify RPC over active ADB link.
-    let resp_adb = hub
-        .request(
-            &merged_peer.peer_id,
-            "echo",
-            Bytes::from_static(b"via-adb-primary"),
-            Duration::from_secs(5),
-        )
+    let reply = hub
+        .request_to(&merged.peer_id, "echo", "via-adb-primary", TIMEOUT)
         .await?;
-    assert_eq!(resp_adb.as_ref(), b"appA-echo:via-adb-primary");
-    println!(
-        "[MULTILINK-E2E] PASS 2: RPC over primary ADB succeeded = '{}'",
-        String::from_utf8_lossy(&resp_adb)
-    );
+    if reply.as_ref() != b"ConnektDemo-echo:via-adb-primary" {
+        return Err(format!("Unexpected ADB echo: {reply:?}").into());
+    }
+    println!("[MULTILINK-E2E] PASS 2: echo over primary ADB");
 
-    // Simulate complete ADB transport loss by stopping the local ADB server while LAN WS stays up.
-    println!("[MULTILINK-E2E] Stopping ADB server (`adb kill-server`) to simulate USB/ADB outage...");
-    let _ = Command::new("adb").args(["kill-server"]).output();
+    println!("[MULTILINK-E2E] Stopping this Hub's ADB transport...");
+    stop_adb.cancel();
 
-    // Wait for failover to `active_transport == Lan` while peer stays online and retains `serial`.
-    let failover_deadline = Instant::now() + Duration::from_secs(20);
-    let lan_peer = loop {
-        if let Some(p) = hub.get_peer(&merged_peer.peer_id).await {
-            if p.active_transport == TransportKind::Lan {
-                break p;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let current = hub.get_peer(&merged.peer_id).await;
+        if let Some(p) = &current {
+            if p.active_transport == TransportKind::Lan
+                && p.transports.contains(&TransportKind::Lan)
+                && !p.transports.contains(&TransportKind::Adb)
+            {
+                if p.serial != merged.serial {
+                    return Err(format!("USB serial changed after failover: {:?}", p.serial).into());
+                }
+                break;
             }
         }
-        if Instant::now() > failover_deadline {
-            return Err(format!(
-                "Timed out waiting for LAN failover. Current peer state: {:?}",
-                hub.get_peer(&merged_peer.peer_id).await
-            )
-            .into());
+        if Instant::now() > deadline {
+            return Err(format!("Timed out waiting for LAN failover. Peer: {current:?}").into());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
-    };
+    }
+    println!("[MULTILINK-E2E] PASS 3: same peer and serial, active=lan, ADB disconnected");
 
-    assert_eq!(lan_peer.serial.as_deref(), Some(serial.as_str()));
-    println!(
-        "[MULTILINK-E2E] PASS 3: Seamless failover to LAN WebSocket! transports={:?} active={} remembered_serial={:?}",
-        lan_peer.transports,
-        lan_peer.active_transport.as_str(),
-        lan_peer.serial
-    );
-
-    // Verify RPC now succeeds over LAN WebSocket after ADB dropped!
-    let resp_lan = hub
-        .request(
-            &merged_peer.peer_id,
-            "echo",
-            Bytes::from_static(b"via-lan-failover"),
-            Duration::from_secs(5),
-        )
+    let reply = hub
+        .request_to(&merged.peer_id, "echo", "via-lan-failover", TIMEOUT)
         .await?;
-    assert_eq!(resp_lan.as_ref(), b"appA-echo:via-lan-failover");
-    println!(
-        "[MULTILINK-E2E] PASS 4: RPC over LAN WebSocket after failover succeeded = '{}'",
-        String::from_utf8_lossy(&resp_lan)
-    );
-
-    hub.shutdown();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    // Restore local ADB server cleanly.
-    let _ = Command::new("adb").args(["start-server"]).output();
+    if reply.as_ref() != b"ConnektDemo-echo:via-lan-failover" {
+        return Err(format!("Unexpected LAN echo: {reply:?}").into());
+    }
+    println!("[MULTILINK-E2E] PASS 4: echo over LAN after ADB stopped");
     println!("[MULTILINK-E2E] ALL MULTI-LINK FAILOVER CHECKS PASSED!");
     Ok(())
 }

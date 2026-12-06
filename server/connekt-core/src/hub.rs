@@ -24,6 +24,7 @@ use crate::transport::{
     LanWsTransport, Transport, UsbmuxConfig, UsbmuxTransport,
 };
 use bytes::Bytes;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -162,7 +163,7 @@ pub struct HubConfig {
     pub priority_payload_threshold: usize,
     /// Max consecutive high-priority frames sent before yielding 1 slot to waiting bulk traffic.
     pub high_priority_burst_limit: usize,
-    /// Max wait time on a full downstream queue before pruning a stalled stream consumer.
+    /// Max wait on a full queue for messages and stream operations. Requests use their own deadline.
     pub slow_consumer_timeout: Duration,
     /// Capacity of the [`HubEvent`] broadcast channel.
     pub event_channel_capacity: usize,
@@ -235,7 +236,7 @@ pub enum TrafficKind {
     Stream,
 }
 
-/// Zero-allocation routing destination(s) for unidirectional [`ConnektHub::send`].
+/// Zero-allocation routing destination(s) for unidirectional [`ConnektHub::send_to`].
 #[derive(Debug, Clone)]
 pub enum Targets<'a> {
     /// Single `peer_id` or `PEER_BROADCAST` (`"*"`). Zero heap allocation.
@@ -252,7 +253,7 @@ pub enum Targets<'a> {
     ManyOwned(Vec<String>),
 }
 
-/// Converts a single target or a collection of targets into [`Targets`] for [`ConnektHub::send`].
+/// Converts a single target or a collection of targets into [`Targets`] for [`ConnektHub::send_to`].
 pub trait IntoTargets<'a> {
     fn into_targets(self) -> Targets<'a>;
 }
@@ -416,30 +417,36 @@ impl ReplyTarget {
             Self::Reliable { peer_id, .. } | Self::Legacy { peer_id, .. } => peer_id,
         }
     }
+}
 
-    fn same_origin(&self, other: &Self) -> bool {
-        match (self, other) {
-            (
-                Self::Reliable {
-                    peer_id: p1,
-                    session: s1,
-                },
-                Self::Reliable {
-                    peer_id: p2,
-                    session: s2,
-                },
-            ) => p1 == p2 && s1.session_epoch == s2.session_epoch,
-            (
-                Self::Legacy {
-                    peer_id: p1,
-                    peer_epoch: e1,
-                },
-                Self::Legacy {
-                    peer_id: p2,
-                    peer_epoch: e2,
-                },
-            ) => p1 == p2 && e1 == e2,
-            _ => false,
+// A manual reply, a handler completion, and cancellation compete for the same
+// entry. An old handler must never remove an entry for a reused request ID.
+struct InboundPcReqGuard {
+    inner: Arc<HubInner>,
+    key: (String, u32),
+    target: Arc<ReplyTarget>,
+    finished: bool,
+}
+
+impl InboundPcReqGuard {
+    fn claim(&mut self) -> bool {
+        self.finished = true;
+        let mut map = self.inner.inbound_pc_reqs.lock().unwrap();
+        if map
+            .get(&self.key)
+            .is_some_and(|cur| Arc::ptr_eq(cur, &self.target))
+        {
+            map.remove(&self.key);
+            return true;
+        }
+        false
+    }
+}
+
+impl Drop for InboundPcReqGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.claim();
         }
     }
 }
@@ -651,6 +658,21 @@ impl Drop for PeerHandshake<'_> {
     }
 }
 
+// Each event is added and removed once, even when a subscriber falls far behind.
+#[derive(Default)]
+struct EventBudget {
+    sizes: VecDeque<usize>,
+    bytes: usize,
+}
+
+impl EventBudget {
+    fn retain_latest(&mut self, count: usize) {
+        while self.sizes.len() > count {
+            self.bytes -= self.sizes.pop_front().unwrap();
+        }
+    }
+}
+
 pub(crate) struct HubInner {
     app_id: String,
     hub_id: String,
@@ -663,9 +685,7 @@ pub(crate) struct HubInner {
     peer_sessions: RwLock<HashMap<String, Arc<ReliablePeerSession>>>,
     forward_backlogs: StdMutex<HashMap<String, Arc<PeerForwardBacklog>>>,
     events_tx: broadcast::Sender<HubEvent>,
-    /// Tracks payload byte sizes of the most recent `event_channel_capacity` events sent into
-    /// `events_tx`, paired with `events_tx.len()` to enforce `MAX_EVENT_BROADCAST_BYTES`.
-    event_payload_ring: StdMutex<VecDeque<usize>>,
+    event_budget: StdMutex<EventBudget>,
     message_handlers: RwLock<HashMap<String, MessageLane>>,
     handler_budget: Arc<Semaphore>,
     request_handlers: RwLock<HashMap<String, RequestHandler>>,
@@ -677,7 +697,7 @@ pub(crate) struct HubInner {
     forward_pending: StdMutex<HashMap<u32, ForwardPending>>,
     /// Active peer -> PC inbound requests bound to their originating session (`ReplyTarget`)
     /// so `reply_to_request` and async handlers can never leak late responses into a newer session.
-    inbound_pc_reqs: StdMutex<HashMap<(String, u32), ReplyTarget>>,
+    inbound_pc_reqs: StdMutex<HashMap<(String, u32), Arc<ReplyTarget>>>,
     next_req_id: AtomicU32,
     next_stream_id: AtomicU32,
     next_link_id: AtomicU64,
@@ -817,18 +837,16 @@ impl HubInner {
             | HubEvent::Traffic(_) => 0,
         };
         let cap = self.config.event_channel_capacity.max(1).next_power_of_two();
-        let mut ring = self.event_payload_ring.lock().unwrap();
+        let mut budget = self.event_budget.lock().unwrap();
         if payload_bytes > 0 {
-            let unread = self.events_tx.len().min(ring.len());
-            let pinned_bytes: usize = ring
-                .iter()
-                .rev()
-                .take(unread)
-                .copied()
-                .fold(0usize, usize::saturating_add);
-            if pinned_bytes > 0
-                && pinned_bytes.saturating_add(payload_bytes) > MAX_EVENT_BROADCAST_BYTES
-            {
+            budget.retain_latest(self.events_tx.len());
+            let evicted = if budget.sizes.len() == cap {
+                budget.sizes[0]
+            } else {
+                0
+            };
+            let pinned_bytes = budget.bytes - evicted;
+            if pinned_bytes + payload_bytes > MAX_EVENT_BROADCAST_BYTES {
                 warn!(
                     pinned_bytes,
                     payload_bytes,
@@ -838,11 +856,11 @@ impl HubInner {
                 return;
             }
         }
-        if ring.len() >= cap {
-            ring.pop_front();
+        if self.events_tx.send(event).is_ok() {
+            budget.retain_latest(cap - 1);
+            budget.sizes.push_back(payload_bytes);
+            budget.bytes += payload_bytes;
         }
-        ring.push_back(payload_bytes);
-        let _ = self.events_tx.send(event);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -977,23 +995,29 @@ impl HubInner {
         }
     }
 
-    async fn forward_frame_to_reply_target(self: &Arc<Self>, target: &ReplyTarget, frame: Frame) {
+    async fn forward_frame_to_reply_target(
+        self: &Arc<Self>,
+        target: &ReplyTarget,
+        frame: Frame,
+    ) -> bool {
         match self
             .forward_frame_to_peer(target.peer_id(), frame, None, Some(target.clone()))
             .await
         {
-            ForwardEnqueueResult::Sent | ForwardEnqueueResult::Queued => {}
+            ForwardEnqueueResult::Sent | ForwardEnqueueResult::Queued => true,
             ForwardEnqueueResult::Offline => {
                 debug!(
                     peer_id = %target.peer_id(),
                     "dropping late forwarded reply for expired/replaced session"
                 );
+                false
             }
             ForwardEnqueueResult::BacklogFull => {
                 warn!(
                     dst = %target.peer_id(),
                     "dropping forwarded reply because peer forwarding backlog is full"
                 );
+                false
             }
         }
     }
@@ -1159,42 +1183,83 @@ impl HubInner {
     }
 
     async fn send_error_resp_to_target(
-        &self,
+        self: &Arc<Self>,
         target: &ReplyTarget,
         req_id: u32,
         channel: &str,
         code: ErrorCode,
         message: impl Into<String>,
     ) {
-        let dst_peer_id = target.peer_id();
-        let header = RouteHeader {
-            src: PEER_PC.to_string(),
-            dst: dst_peer_id.to_string(),
-            dsts: Vec::new(),
-            ch: channel.to_string(),
-            meta: BTreeMap::new(),
-            err_code: Some(code),
-            err_msg: Some(message.into()),
-        };
-        if let Ok(frame) = Frame::with_json_header(FrameType::Resp, &header, Bytes::new()) {
-            let frame = frame.with_req_id(req_id).with_flags(FLAG_IS_ERROR);
-            if let Ok(transport) = self.send_frame_to_reply_target(target, frame).await {
+        // A full requester queue must never block the reader or another peer's
+        // reconnect. Use the same bounded, session-bound queue as forwarded replies.
+        let result = Err((code, message.into()));
+        if let Ok(frame) = Self::reply_frame(target, req_id, channel, result) {
+            if self.forward_frame_to_reply_target(target, frame).await {
                 self.emit_traffic(
                     TrafficKind::Resp,
                     PEER_PC,
-                    dst_peer_id,
+                    target.peer_id(),
                     channel,
                     0,
                     false,
-                    Some(transport),
+                    None,
                 );
             }
         }
     }
 
+    fn reply_frame(
+        target: &ReplyTarget,
+        req_id: u32,
+        channel: &str,
+        result: std::result::Result<Bytes, (ErrorCode, String)>,
+    ) -> Result<Frame> {
+        let (payload, err_code, err_msg) = match result {
+            Ok(payload) => (payload, None, None),
+            Err((code, msg)) => (Bytes::new(), Some(code), Some(msg)),
+        };
+        let ok = err_code.is_none();
+        let header = RouteHeader {
+            src: PEER_PC.to_string(),
+            dst: target.peer_id().to_string(),
+            dsts: Vec::new(),
+            ch: channel.to_string(),
+            meta: BTreeMap::new(),
+            err_code,
+            err_msg,
+        };
+        let frame = Frame::with_json_header(FrameType::Resp, &header, payload)?
+            .with_req_id(req_id)
+            .with_flags(if ok { 0 } else { FLAG_IS_ERROR });
+        Ok(frame)
+    }
+
+    async fn send_reply(
+        &self,
+        target: &ReplyTarget,
+        req_id: u32,
+        channel: &str,
+        result: std::result::Result<Bytes, (ErrorCode, String)>,
+    ) -> Result<()> {
+        let frame = Self::reply_frame(target, req_id, channel, result)?;
+        let bytes = frame.payload.len();
+        let ok = !frame.is_error();
+        let transport = self.send_frame_to_reply_target(target, frame).await?;
+        self.emit_traffic(
+            TrafficKind::Resp,
+            PEER_PC,
+            target.peer_id(),
+            channel,
+            bytes,
+            ok,
+            Some(transport),
+        );
+        Ok(())
+    }
+
     /// Fails all in-flight PC and forwarded requests targeting a peer that just went offline,
     /// prunes its pending inbound PC request targets, and cancels any bounded forwarding backlog.
-    async fn fail_pending_for_peer(&self, offline_peer_id: &str) {
+    async fn fail_pending_for_peer(self: &Arc<Self>, offline_peer_id: &str) {
         self.cancel_forward_backlog(offline_peer_id);
         {
             let mut inbound = self.inbound_pc_reqs.lock().unwrap();
@@ -1218,6 +1283,8 @@ impl HubInner {
 
         let fwd_failed: Vec<ForwardPending> = {
             let mut map = self.forward_pending.lock().unwrap();
+            // Requests whose caller left no longer need a timer or a queued send.
+            map.retain(|_, pending| pending.orig_src != offline_peer_id);
             let keys: Vec<u32> = map
                 .iter()
                 .filter(|(_, p)| p.dst_peer_id == offline_peer_id)
@@ -1292,7 +1359,8 @@ impl HubInner {
                 "stream pruned due to slow consumer timeout".to_string(),
             )),
         );
-        let _ = tx.try_send_high(err_frame);
+        // The receiver must see OPEN and all queued chunks before this cancellation.
+        let _ = tx.try_send_bulk_tail(err_frame);
         if let Some((src_id, upstream_stream_id, route)) = exhausted {
             self.notify_upstream_close(
                 &src_id,
@@ -1311,8 +1379,13 @@ impl HubInner {
     pub(crate) async fn try_write_pc_stream_chunks(
         &self,
         pc_stream_id: u32,
-        chunks: Vec<Bytes>,
+        bytes: Bytes,
+        chunk_size: usize,
     ) -> Result<bool> {
+        // Reject impossible batches before allocating a slice for every chunk.
+        if bytes.len().div_ceil(chunk_size) > self.config.bulk_queue_capacity.max(1) {
+            return Ok(false);
+        }
         let peer_targets: Vec<(String, u32, LinkTx)> = {
             let table = self.stream_table.read().await;
             let Some(route) = table.routes.get(&(PEER_PC.to_string(), pc_stream_id)) else {
@@ -1337,9 +1410,8 @@ impl HubInner {
             return Ok(false);
         }
 
-        let chunk_sizes: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
+        let chunk_sizes: Vec<usize> = bytes.chunks(chunk_size).map(<[u8]>::len).collect();
         let mut dead_targets: Vec<(String, u32)> = Vec::new();
-        let mut live_targets: Vec<(u32, LinkTx)> = Vec::with_capacity(peer_targets.len());
 
         // Phase 1: check & reserve atomically across all live targets.
         let mut reservations = Vec::with_capacity(peer_targets.len());
@@ -1347,8 +1419,7 @@ impl HubInner {
         for (peer_id, downstream_id, tx) in &peer_targets {
             match tx.try_reserve_bulk_batch(&chunk_sizes) {
                 Ok(res) => {
-                    reservations.push(res);
-                    live_targets.push((*downstream_id, tx.clone()));
+                    reservations.push((res, *downstream_id));
                 }
                 Err(mpsc::error::TrySendError::Full(())) => {
                     any_full = true;
@@ -1360,7 +1431,7 @@ impl HubInner {
             }
         }
 
-        if any_full {
+        if any_full || reservations.is_empty() {
             // Drop all reservations without sending anything to any target.
             drop(reservations);
             for (peer_id, downstream_id) in dead_targets {
@@ -1369,18 +1440,14 @@ impl HubInner {
             return Ok(false);
         }
 
-        if reservations.is_empty() {
-            for (peer_id, downstream_id) in dead_targets {
-                self.prune_dead_downstream(&peer_id, downstream_id).await;
-            }
-            return Ok(false);
-        }
-
-        // Phase 2: commit atomically to every reserved target (cannot fail).
-        for (res, (downstream_id, _)) in reservations.into_iter().zip(live_targets.into_iter()) {
-            let frames: Vec<Frame> = chunks
-                .iter()
-                .map(|c| build_chunk_frame(downstream_id, c.clone()))
+        // No target sees any data until every reservation succeeds.
+        for (res, downstream_id) in reservations {
+            let frames = (0..bytes.len())
+                .step_by(chunk_size)
+                .map(|start| {
+                    let end = (start + chunk_size).min(bytes.len());
+                    build_chunk_frame(downstream_id, bytes.slice(start..end))
+                })
                 .collect();
             res.commit(frames);
         }
@@ -1395,13 +1462,7 @@ impl HubInner {
         &self,
         pc_stream_id: u32,
         payload: Bytes,
-        non_blocking: bool,
     ) -> Result<bool> {
-        if non_blocking {
-            return self
-                .try_write_pc_stream_chunks(pc_stream_id, vec![payload])
-                .await;
-        }
         // Clone lightweight LinkTx handles under a brief read lock; never hold lock across await.
         let peer_targets: Vec<(String, u32, LinkTx)> = {
             let table = self.stream_table.read().await;
@@ -1670,13 +1731,12 @@ impl HubInner {
             UpstreamOwner::LocalPc { close_state } => {
                 close_state.terminate_remote(code, reason);
             }
-            UpstreamOwner::Peer { peer_id, .. } => {
-                let frame = build_close_frame(
-                    upstream_stream_id,
-                    &route.channel,
-                    Some((code, reason)),
-                );
-                let _ = self.send_high_frame_to_peer(&peer_id, frame).await;
+            UpstreamOwner::Peer { tx, .. } => {
+                let frame =
+                    build_close_frame(upstream_stream_id, &route.channel, Some((code, reason)));
+                let _ =
+                    tokio::time::timeout(self.config.slow_consumer_timeout, tx.send_high(frame))
+                        .await;
             }
         }
         debug!(
@@ -1730,7 +1790,7 @@ impl HubInner {
     }
 
     /// Cleans up all streams originated by or targeting a peer that just went offline.
-    async fn fail_streams_for_peer(&self, offline_peer_id: &str) {
+    async fn fail_streams_for_peer(self: &Arc<Self>, offline_peer_id: &str) {
         let (upstream_removed, downstream_exhausted) = {
             let mut table = self.stream_table.write().await;
 
@@ -1765,28 +1825,49 @@ impl HubInner {
             (up_removed, down_exhausted)
         };
 
-        let offline_err = (
+        // Remove routes and release local senders before permitting a new handshake.
+        // Remote notifications use the original queues and can finish independently.
+        let reason = format!("target peer '{offline_peer_id}' disconnected");
+        let mut remote = Vec::new();
+        for (src, id, route) in downstream_exhausted {
+            if let UpstreamOwner::LocalPc { close_state } = &route.upstream {
+                close_state.terminate_remote(ErrorCode::PeerOffline, reason.clone());
+            } else {
+                remote.push((src, id, route));
+            }
+        }
+        if upstream_removed.is_empty() && remote.is_empty() {
+            return;
+        }
+        let inner = self.clone();
+        let error = (
             ErrorCode::PeerOffline,
             format!("peer '{offline_peer_id}' disconnected mid-stream"),
         );
-        for route in upstream_removed {
-            self.deliver_stream_close_to_targets(
-                &route.channel,
-                route.targets,
-                Some(offline_err.clone()),
-            )
-            .await;
-        }
-        for (src_id, upstream_stream_id, route) in downstream_exhausted {
-            self.notify_upstream_close(
-                &src_id,
-                upstream_stream_id,
-                route,
-                ErrorCode::PeerOffline,
-                format!("target peer '{offline_peer_id}' disconnected"),
-            )
-            .await;
-        }
+        tokio::spawn(async move {
+            let downstream = upstream_removed.into_iter().map(|route| {
+                let inner = &inner;
+                let error = error.clone();
+                async move {
+                    inner
+                        .deliver_stream_close_to_targets(&route.channel, route.targets, Some(error))
+                        .await
+                }
+            });
+            let upstream = remote.into_iter().map(|(src, id, route)| {
+                let inner = &inner;
+                let reason = reason.clone();
+                async move {
+                    inner
+                        .notify_upstream_close(&src, id, route, ErrorCode::PeerOffline, reason)
+                        .await
+                }
+            });
+            tokio::join!(
+                futures_util::future::join_all(downstream),
+                futures_util::future::join_all(upstream)
+            );
+        });
     }
 }
 
@@ -1855,7 +1936,6 @@ impl ConnektHubBuilder {
         }
         let event_cap = self.config.event_channel_capacity.max(1).next_power_of_two();
         let (events_tx, _) = broadcast::channel(event_cap);
-        let event_ring_cap = event_cap.min(512);
         let shutdown = CancellationToken::new();
         let transport_names: Vec<String> =
             self.transports.iter().map(|t| t.name().to_string()).collect();
@@ -1872,7 +1952,7 @@ impl ConnektHubBuilder {
             peer_sessions: RwLock::new(HashMap::new()),
             forward_backlogs: StdMutex::new(HashMap::new()),
             events_tx,
-            event_payload_ring: StdMutex::new(VecDeque::with_capacity(event_ring_cap)),
+            event_budget: StdMutex::default(),
             message_handlers: RwLock::new(HashMap::new()),
             handler_budget: Arc::new(Semaphore::new(MAX_EVENT_BROADCAST_BYTES)),
             request_handlers: RwLock::new(HashMap::new()),
@@ -2302,18 +2382,38 @@ impl ConnektHub {
         };
 
         let mut opened_peer_ids = Vec::with_capacity(pending_opens.len());
-        let open_timeout = self.inner.config.slow_consumer_timeout;
-        for (peer_id, downstream_stream_id, tx, open_frame) in pending_opens {
-            match tokio::time::timeout(open_timeout, tx.send_bulk(open_frame)).await {
-                Ok(Ok(())) => {
-                    opened_peer_ids.push(peer_id.clone());
-                    open_guard
-                        .opened_targets
-                        .push((peer_id, downstream_stream_id, tx));
-                }
-                _ => {
-                    let mut table = self.inner.stream_table.write().await;
-                    let _ = table.remove_downstream(&peer_id, downstream_stream_id);
+        let mut timed_out = false;
+        let deadline = tokio::time::Instant::now() + self.inner.config.slow_consumer_timeout;
+        let mut pending = FuturesUnordered::new();
+        for (peer_id, id, tx, frame) in pending_opens {
+            pending.push(async move {
+                let result = tokio::time::timeout_at(deadline, tx.send_bulk(frame)).await;
+                (peer_id, id, tx, result)
+            });
+        }
+        // Poll sends here, without detached tasks. Record each success before the next
+        // await so dropping this future cancels every OPEN that reached a receiver.
+        while let Some((peer_id, id, tx, result)) = pending.next().await {
+            if matches!(result, Ok(Ok(()))) {
+                opened_peer_ids.push(peer_id.clone());
+                open_guard.opened_targets.push((peer_id, id, tx));
+            } else {
+                timed_out |= result.is_err();
+                let exhausted = self
+                    .inner
+                    .stream_table
+                    .write()
+                    .await
+                    .remove_downstream(&peer_id, id);
+                // Another receiver can reject its OPEN while this send is waiting.
+                if exhausted.is_some() {
+                    let code = if result.is_err() {
+                        ErrorCode::Timeout
+                    } else {
+                        ErrorCode::PeerOffline
+                    };
+                    close_state
+                        .terminate_remote(code, format!("failed to open stream on '{peer_id}'"));
                 }
             }
         }
@@ -2326,6 +2426,9 @@ impl ConnektHub {
                 .await
                 .remove_upstream(PEER_PC, pc_stream_id);
             open_guard.armed = false;
+            if timed_out {
+                return Err(ConnektError::Timeout(self.inner.config.slow_consumer_timeout));
+            }
             return Err(ConnektError::PeerOffline(
                 "failed to open stream on target peers".to_string(),
             ));
@@ -2369,8 +2472,10 @@ impl ConnektHub {
     /// or broadcasts to `"*"`.
     ///
     /// Serializes the frame header once and fans out with zero-copy `Bytes` cloning.
-    /// Returns the number of online peers to which the frame was queued.
-    pub async fn send<'a, T: IntoTargets<'a>>(
+    /// Returns the number of peers that accepted the frame. A queue that stays full past
+    /// `HubConfig::slow_consumer_timeout` produces a timeout for a single target and is
+    /// skipped for broadcast or multicast.
+    pub async fn send_to<'a, T: IntoTargets<'a>>(
         &self,
         dst: T,
         channel: &str,
@@ -2387,6 +2492,11 @@ impl ConnektHub {
             }
             many => self.send_many(many, channel, payload).await,
         }
+    }
+
+    /// Queues a message for all connected peers. Returns the number of accepted deliveries.
+    pub async fn broadcast(&self, channel: &str, payload: impl Into<Bytes>) -> Result<usize> {
+        self.send_to(PEER_BROADCAST, channel, payload).await
     }
 
     async fn send_single_or_broadcast(
@@ -2409,12 +2519,7 @@ impl ConnektHub {
 
         if dst == PEER_BROADCAST {
             let senders = self.inner.registry.read().await.all_active_senders(None);
-            let mut delivered = 0usize;
-            for (_, tx) in senders {
-                if tx.send(frame.clone()).await.is_ok() {
-                    delivered += 1;
-                }
-            }
+            let delivered = self.send_group(senders, frame).await.len();
             if delivered > 0 {
                 self.inner.emit_traffic(
                     TrafficKind::Data,
@@ -2428,7 +2533,10 @@ impl ConnektHub {
             }
             Ok(delivered)
         } else {
-            let transport = self.inner.send_frame_to_peer(dst, frame).await?;
+            let limit = self.inner.config.slow_consumer_timeout;
+            let transport = tokio::time::timeout(limit, self.inner.send_frame_to_peer(dst, frame))
+                .await
+                .map_err(|_| ConnektError::Timeout(limit))??;
             self.inner.emit_traffic(
                 TrafficKind::Data,
                 PEER_PC,
@@ -2440,6 +2548,39 @@ impl ConnektHub {
             );
             Ok(1)
         }
+    }
+
+    async fn send_group(
+        &self,
+        senders: impl IntoIterator<Item = (String, LinkTx)>,
+        frame: Frame,
+    ) -> Vec<String> {
+        let senders = senders.into_iter();
+        let mut delivered = Vec::with_capacity(senders.size_hint().0);
+        let mut pending = Vec::new();
+        let deadline = tokio::time::Instant::now() + self.inner.config.slow_consumer_timeout;
+        for (id, tx) in senders {
+            match tx.try_send(frame.clone()) {
+                Ok(()) => delivered.push(id),
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+                Err(mpsc::error::TrySendError::Full(frame)) => {
+                    pending.push(async move {
+                        let result = tokio::time::timeout_at(deadline, tx.send(frame)).await;
+                        matches!(result, Ok(Ok(()))).then_some(id)
+                    });
+                }
+            }
+        }
+        // Ready links never wait behind a full queue. Only stalled links need futures.
+        if !pending.is_empty() {
+            delivered.extend(
+                futures_util::future::join_all(pending)
+                    .await
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        delivered
     }
 
     async fn send_many(&self, targets: Targets<'_>, channel: &str, payload: Bytes) -> Result<usize> {
@@ -2550,12 +2691,8 @@ impl ConnektHub {
         };
         let frame = Frame::with_json_header(FrameType::Data, &header, payload)?;
 
-        let mut delivered_ids = Vec::with_capacity(resolved.len());
-        for (peer_id, _, tx) in resolved {
-            if tx.send(frame.clone()).await.is_ok() {
-                delivered_ids.push(peer_id);
-            }
-        }
+        let senders = resolved.into_iter().map(|(id, _, tx)| (id, tx));
+        let delivered_ids = self.send_group(senders, frame).await;
         let delivered = delivered_ids.len();
         if delivered > 0 {
             self.inner.emit_traffic_with_dsts(
@@ -2573,7 +2710,7 @@ impl ConnektHub {
     }
 
     /// Sends a `REQ` frame to `dst` and awaits the matching `RESP` within `timeout`.
-    pub async fn request(
+    pub async fn request_to(
         &self,
         dst: &str,
         channel: &str,
@@ -2684,42 +2821,9 @@ impl ConnektHub {
         let Some(target) = target else {
             return Err(ConnektError::PeerOffline(dst_peer_id.to_string()));
         };
-        match result {
-            Ok(payload) => {
-                let bytes = payload.len();
-                let header = RouteHeader {
-                    src: PEER_PC.to_string(),
-                    dst: dst_peer_id.to_string(),
-                    dsts: Vec::new(),
-                    ch: channel.to_string(),
-                    meta: BTreeMap::new(),
-                    err_code: None,
-                    err_msg: None,
-                };
-                let frame = Frame::with_json_header(FrameType::Resp, &header, payload)?
-                    .with_req_id(req_id);
-                let transport = self
-                    .inner
-                    .send_frame_to_reply_target(&target, frame)
-                    .await?;
-                self.inner.emit_traffic(
-                    TrafficKind::Resp,
-                    PEER_PC,
-                    dst_peer_id,
-                    channel,
-                    bytes,
-                    true,
-                    Some(transport),
-                );
-                Ok(())
-            }
-            Err((code, msg)) => {
-                self.inner
-                    .send_error_resp_to_target(&target, req_id, channel, code, msg)
-                    .await;
-                Ok(())
-            }
-        }
+        self.inner
+            .send_reply(&target, req_id, channel, result)
+            .await
     }
 
     /// Gracefully shuts down the hub, all transports, and all active peer sessions.
@@ -2743,7 +2847,7 @@ impl ConnektHub {
         .await;
     }
 
-    /// Returns a channel-scoped helper exposing `send`, `request`, `on_message`, and `on_request`.
+    /// Returns a channel-scoped helper for sending messages, making requests and receiving data.
     pub fn channel(&self, name: impl Into<String>) -> ChannelHandle {
         ChannelHandle {
             hub: self.clone(),
@@ -2766,22 +2870,27 @@ impl ChannelHandle {
 
     /// Sends unidirectional `DATA` to a single `peer_id`, a slice/vec of peers (multicast),
     /// or `PEER_BROADCAST` (`"*"`).
-    pub async fn send<'a, T: IntoTargets<'a>>(
+    pub async fn send_to<'a, T: IntoTargets<'a>>(
         &self,
         dst: T,
         payload: impl Into<Bytes>,
     ) -> Result<usize> {
-        self.hub.send(dst, &self.name, payload).await
+        self.hub.send_to(dst, &self.name, payload).await
+    }
+
+    /// Sends to all peers and returns the number that accepted the message.
+    pub async fn broadcast(&self, payload: impl Into<Bytes>) -> Result<usize> {
+        self.hub.broadcast(&self.name, payload).await
     }
 
     /// Sends a `REQ` command to `dst` and awaits the response bytes.
-    pub async fn request(
+    pub async fn request_to(
         &self,
         dst: &str,
         payload: impl Into<Bytes>,
         timeout: Duration,
     ) -> Result<Bytes> {
-        self.hub.request(dst, &self.name, payload, timeout).await
+        self.hub.request_to(dst, &self.name, payload, timeout).await
     }
 
     /// Registers a handler for unidirectional `DATA` messages on this channel.
@@ -3092,8 +3201,9 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
             spawn_close_writer(conn.writer);
             return;
         }
+        // Multicast routing trims destinations before checking reserved names.
         Ok(AppHeader { header: h, .. })
-            if !h.peer_id.is_empty() && h.peer_id != PEER_PC && h.peer_id != PEER_BROADCAST =>
+            if !matches!(h.peer_id.trim(), "" | PEER_PC | PEER_BROADCAST) =>
         {
             h
         }
@@ -3383,6 +3493,8 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     link_cancel.cancel();
     drop(out_tx);
 
+    let handshake = inner.handshake_for(&peer_id);
+    let gate = handshake.gate.lock().await;
     let unregister_outcome = inner
         .registry
         .write()
@@ -3400,6 +3512,9 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
         }
     });
 
+    if !matches!(unregister_outcome, UnregisterOutcome::Offline { .. }) {
+        drop(gate);
+    }
     match unregister_outcome {
         UnregisterOutcome::Noop => {
             inner.fail_streams_for_link(&peer_id, link_id).await;
@@ -3739,7 +3854,6 @@ async fn run_reliable_session_pump(
     mut pipe_cmd_rx: mpsc::UnboundedReceiver<PipeCommand>,
     write_timeout: Duration,
     ack_stall_timeout: Duration,
-    priority_payload_threshold: usize,
 ) {
     let mut pipes: HashMap<TransportKind, PhysicalPipe> = HashMap::new();
     let mut ack_flush_deadline: Option<tokio::time::Instant> = None;
@@ -3946,12 +4060,12 @@ async fn run_reliable_session_pump(
                 .as_ref()
                 .is_some_and(|f| replay.can_fit_new_high(frame_accounted_bytes(f)))
             {
-                deferred_high.take()
+                deferred_high.take().map(|frame| (frame, true))
             } else if deferred_bulk
                 .as_ref()
                 .is_some_and(|f| replay.can_fit_new_bulk(frame_accounted_bytes(f)))
             {
-                deferred_bulk.take()
+                deferred_bulk.take().map(|frame| (frame, false))
             } else {
                 None
             }
@@ -3973,12 +4087,12 @@ async fn run_reliable_session_pump(
         } else if allow_high {
             loop {
                 let candidate = if allow_bulk {
-                    out_rx.try_recv()
+                    out_rx.try_recv_with_priority()
                 } else {
-                    out_rx.try_recv_high()
+                    out_rx.try_recv_high().map(|frame| (frame, true))
                 };
                 match candidate {
-                    Some(frame) if should_skip_frame(&frame) => continue,
+                    Some((frame, _)) if should_skip_frame(&frame) => continue,
                     other => break other,
                 }
             }
@@ -3986,7 +4100,7 @@ async fn run_reliable_session_pump(
             None
         };
 
-        let raw_frame = if let Some(frame) = fast_pulled {
+        let (raw_frame, is_high) = if let Some(frame) = fast_pulled {
             frame
         } else {
             if session.has_pending_pongs() {
@@ -3999,7 +4113,7 @@ async fn run_reliable_session_pump(
             let active_cancel = active_pipe.cancel.clone();
             let active_disconnect = active_pipe.disconnect.clone();
 
-            let next_frame: Option<Frame> = tokio::select! {
+            let next_frame: Option<(Frame, bool)> = tokio::select! {
                 biased;
                 _ = session.session_cancel.cancelled() => break,
                 maybe_cmd = pipe_cmd_rx.recv() => {
@@ -4041,27 +4155,26 @@ async fn run_reliable_session_pump(
                 }
                 maybe_frame = async {
                     if allow_bulk {
-                        out_rx.recv().await
+                        out_rx.recv_with_priority().await
                     } else {
-                        out_rx.recv_high_only().await
+                        out_rx.recv_high_only().await.map(|frame| (frame, true))
                     }
                 }, if allow_high => maybe_frame,
             };
 
-            let Some(frame) = next_frame else {
+            let Some((frame, high)) = next_frame else {
                 break;
             };
             if should_skip_frame(&frame) {
                 continue;
             }
-            frame
+            (frame, high)
         };
 
         // Stamp monotonic `seq` and record in bounded replay buffer BEFORE writing to socket,
         // checking exact next-frame byte budget so a large frame cannot overshoot `max_replay_bytes`.
         let wire_frame = if raw_frame.is_reliable_business_frame() {
             let bytes = frame_accounted_bytes(&raw_frame);
-            let is_high = is_high_priority_frame(&raw_frame, priority_payload_threshold);
             let mut replay = session.replay.lock().unwrap();
             if is_high && !replay.can_fit_new_high(bytes) {
                 drop(replay);
@@ -4282,7 +4395,6 @@ async fn handle_reliable_connection(
                         let pump_session = new_session.clone();
                         let write_timeout = inner.config.write_timeout;
                         let ack_stall_timeout = inner.config.ack_stall_timeout;
-                        let priority_payload_threshold = inner.config.priority_payload_threshold;
                         tokio::spawn(async move {
                             run_reliable_session_pump(
                                 pump_inner,
@@ -4291,7 +4403,6 @@ async fn handle_reliable_connection(
                                 pipe_cmd_rx,
                                 write_timeout,
                                 ack_stall_timeout,
-                                priority_payload_threshold,
                             )
                             .await;
                         });
@@ -4533,6 +4644,10 @@ async fn handle_reliable_connection(
         transport: transport_kind.clone(),
     });
 
+    // Unregistering the last pipe and arming its grace timer must be atomic
+    // with respect to a new HELLO from the same peer.
+    let handshake = inner.handshake_for(&peer_id);
+    let _gate = handshake.gate.lock().await;
     let keep_suspended = !session.session_cancel.is_cancelled()
         && !inner.shutdown.is_cancelled()
         && !inner.config.session_resume_timeout.is_zero();
@@ -4568,10 +4683,13 @@ async fn handle_reliable_connection(
             tokio::spawn(async move {
                 tokio::select! {
                     _ = grace_token.cancelled() => return,
-                    _ = grace_session.session_cancel.cancelled() => return,
-                    _ = grace_inner.shutdown.cancelled() => return,
+                    // On shutdown there is no live reader left to clean up a suspended peer.
+                    _ = grace_session.session_cancel.cancelled() => {},
                     _ = tokio::time::sleep(grace_timeout) => {}
                 }
+                // Keep a reconnect from registering new streams while the old ones are removed.
+                let handshake = grace_inner.handshake_for(&grace_peer_id);
+                let _gate = handshake.gate.lock().await;
                 let removed = {
                     let mut sessions = grace_inner.peer_sessions.write().await;
                     let removed = grace_inner
@@ -4598,7 +4716,7 @@ async fn handle_reliable_connection(
                     grace_inner.fail_pending_for_peer(&grace_peer_id).await;
                     grace_inner.fail_streams_for_peer(&grace_peer_id).await;
                     grace_inner.emit_hub_event(HubEvent::PeerOffline {
-                        peer_id: grace_peer_id,
+                        peer_id: grace_peer_id.clone(),
                     });
                     grace_inner.broadcast_peer_list().await;
                 }
@@ -4838,7 +4956,6 @@ async fn handle_inbound_frame(
                     payload: frame.payload,
                     ts_ms: now_ms(),
                 };
-                inner.emit_hub_event(HubEvent::Request(incoming.clone()));
 
                 let handler = {
                     let map = inner.request_handlers.read().await;
@@ -4851,109 +4968,37 @@ async fn handle_inbound_frame(
 
                 match handler {
                     Some(h) => {
-                        let req_key = (src_peer_id.to_string(), orig_req_id);
+                        let mut guard = InboundPcReqGuard {
+                            inner: inner.clone(),
+                            key: (src_peer_id.to_string(), orig_req_id),
+                            target: Arc::new(reply_target.clone()),
+                            finished: false,
+                        };
                         inner
                             .inbound_pc_reqs
                             .lock()
                             .unwrap()
-                            .insert(req_key.clone(), reply_target.clone());
-
-                        struct InboundPcReqGuard {
-                            inner: Arc<HubInner>,
-                            key: (String, u32),
-                            target: ReplyTarget,
-                        }
-                        impl Drop for InboundPcReqGuard {
-                            fn drop(&mut self) {
-                                let mut map = self.inner.inbound_pc_reqs.lock().unwrap();
-                                if map
-                                    .get(&self.key)
-                                    .is_some_and(|cur| cur.same_origin(&self.target))
-                                {
-                                    map.remove(&self.key);
-                                }
-                            }
-                        }
-
-                        let inner_clone = inner.clone();
-                        let reply_to = src_peer_id.to_string();
-                        let ch = route.ch.clone();
-                        let target_clone = reply_target.clone();
+                            .insert(guard.key.clone(), guard.target.clone());
+                        // Event subscribers can reply as soon as they receive this event.
+                        inner.emit_hub_event(HubEvent::Request(incoming.clone()));
                         tokio::spawn(async move {
-                            let _req_guard = InboundPcReqGuard {
-                                inner: inner_clone.clone(),
-                                key: req_key,
-                                target: target_clone.clone(),
-                            };
-                            match h(incoming).await {
-                                Ok(resp_payload) => {
-                                    if let Err(err) = validate_payload_len(&resp_payload) {
-                                        warn!(
-                                            dst = %reply_to,
-                                            req_id = orig_req_id,
-                                            error = %err,
-                                            "PC request handler returned oversized response payload"
-                                        );
-                                        inner_clone
-                                            .send_error_resp_to_target(
-                                                &target_clone,
-                                                orig_req_id,
-                                                &ch,
-                                                ErrorCode::InvalidRequest,
-                                                err.to_string(),
-                                            )
-                                            .await;
-                                        return;
-                                    }
-                                    let resp_bytes = resp_payload.len();
-                                    let resp_hdr = RouteHeader {
-                                        src: PEER_PC.to_string(),
-                                        dst: reply_to.clone(),
-                                        dsts: Vec::new(),
-                                        ch: ch.clone(),
-                                        meta: BTreeMap::new(),
-                                        err_code: None,
-                                        err_msg: None,
-                                    };
-                                    if let Ok(resp_frame) = Frame::with_json_header(
-                                        FrameType::Resp,
-                                        &resp_hdr,
-                                        resp_payload,
-                                    ) {
-                                        if let Ok(resp_transport) = inner_clone
-                                            .send_frame_to_reply_target(
-                                                &target_clone,
-                                                resp_frame.with_req_id(orig_req_id),
-                                            )
-                                            .await
-                                        {
-                                            inner_clone.emit_traffic(
-                                                TrafficKind::Resp,
-                                                PEER_PC,
-                                                &reply_to,
-                                                &ch,
-                                                resp_bytes,
-                                                true,
-                                                Some(resp_transport),
-                                            );
-                                        }
-                                    }
-                                }
-                                Err((code, msg)) => {
-                                    inner_clone
-                                        .send_error_resp_to_target(
-                                            &target_clone,
-                                            orig_req_id,
-                                            &ch,
-                                            code,
-                                            msg,
-                                        )
-                                        .await;
+                            let mut result = h(incoming).await;
+                            if !guard.claim() {
+                                return;
+                            }
+                            if let Ok(payload) = &result {
+                                if let Err(err) = validate_payload_len(payload) {
+                                    result = Err((ErrorCode::InvalidRequest, err.to_string()));
                                 }
                             }
+                            let _ = guard
+                                .inner
+                                .send_reply(&guard.target, orig_req_id, &route.ch, result)
+                                .await;
                         });
                     }
                     None => {
+                        inner.emit_hub_event(HubEvent::Request(incoming));
                         inner
                             .send_error_resp_to_target(
                                 reply_target,
@@ -5075,7 +5120,7 @@ async fn handle_inbound_frame(
                 }
             };
 
-            // 1. Check if this RESP belongs to a PC-initiated `hub.request(...)`.
+            // 1. Check if this RESP belongs to a PC-initiated `hub.request_to(...)`.
             //    Verify `dst_peer_id == src_peer_id` BEFORE removing so another peer can never
             //    hijack or consume an in-flight request addressed to a different target.
             let pc_pending = {
@@ -5405,7 +5450,7 @@ async fn handle_stream_open(
 
         if let Some(h) = handler {
             let local_stream_id = inner.alloc_stream_id();
-            let (tx, rx) = mpsc::channel::<StreamItem>(inner.config.stream_buffer_chunks);
+            let (tx, rx) = mpsc::channel::<StreamItem>(inner.config.stream_buffer_chunks.max(1));
             let abort_state = Arc::new(InboundAbortState::new());
             let (relay_tx, relay_rx) = mpsc::channel::<StreamRelayItem>(relay_cap);
             let inbound = InboundStream::new(
@@ -5521,6 +5566,7 @@ async fn handle_stream_open(
                 upstream: UpstreamOwner::Peer {
                     peer_id: src_peer_id.to_string(),
                     link_id,
+                    tx: link_tx.clone(),
                 },
                 targets: downstream_targets,
             },

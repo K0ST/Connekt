@@ -498,9 +498,26 @@ async fn peer_snapshot(
     known
 }
 
+// A slow USB write must not hold the control socket or another stream's lock.
+// Limit read-ahead across all uploads on a socket, as well as per stream.
+const UPLOAD_BUFFER_KIB: usize = 4 * 1024;
+
+enum UploadCommand {
+    Data(Bytes, OwnedSemaphorePermit),
+    Close,
+    Abort(String),
+}
+
+struct Upload {
+    hub_id: u32,
+    tx: mpsc::Sender<UploadCommand>,
+    cancel: CancellationToken,
+}
+
 struct ControlSession {
     client_id: u64,
-    outbound_streams: Mutex<HashMap<u32, OutboundStream>>,
+    outbound_streams: Mutex<HashMap<u32, Upload>>,
+    upload_budget: Arc<Semaphore>,
     inbound_cancels: Mutex<HashMap<u32, oneshot::Sender<(ErrorCode, String)>>>,
     registered_stream_channels: Mutex<HashSet<String>>,
     inbound_stream_tx: mpsc::Sender<InboundStream>,
@@ -537,6 +554,7 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
     let session = Arc::new(ControlSession {
         client_id,
         outbound_streams: Mutex::new(HashMap::new()),
+        upload_budget: Arc::new(Semaphore::new(UPLOAD_BUFFER_KIB)),
         inbound_cancels: Mutex::new(HashMap::new()),
         registered_stream_channels: Mutex::new(HashSet::new()),
         inbound_stream_tx,
@@ -761,10 +779,15 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
             map.remove_handler(ch, client_id);
         }
     }
-    session.inbound_cancels.lock().await.clear();
-    session.outbound_streams.lock().await.clear();
-    event_task.abort();
+    // Stop producers before draining their cancellation handles. Otherwise a
+    // late incoming stream can register itself after clear() and wait forever.
     inbound_stream_task.abort();
+    let _ = inbound_stream_task.await;
+    session.inbound_cancels.lock().await.clear();
+    for (_, upload) in session.outbound_streams.lock().await.drain() {
+        upload.cancel.cancel();
+    }
+    event_task.abort();
     drop(out_tx);
     let _ = writer_task.await;
     state.control_client_count.fetch_sub(1, Ordering::Relaxed);
@@ -781,28 +804,112 @@ async fn handle_client_binary_chunk(
     let stream_id = u32::from_be_bytes([bin[0], bin[1], bin[2], bin[3]]);
     let payload = bin.slice(4..);
 
-    let write_res = {
+    if payload.is_empty() {
+        return;
+    }
+    let tx = {
         let streams = session.outbound_streams.lock().await;
-        match streams.get(&stream_id) {
-            Some(stream) => Some(stream.write(payload).await),
-            None => None,
+        let Some(upload) = streams.get(&stream_id) else {
+            return;
+        };
+        upload.tx.clone()
+    };
+    // A single legal frame larger than the budget can use the whole buffer.
+    let cost = payload.len().div_ceil(1024).min(UPLOAD_BUFFER_KIB) as u32;
+    let enqueue = async {
+        if let Ok(permit) = session.upload_budget.clone().acquire_many_owned(cost).await {
+            let _ = tx.send(UploadCommand::Data(payload, permit)).await;
         }
     };
-
-    if let Some(Err(err)) = write_res {
-        session.outbound_streams.lock().await.remove(&stream_id);
-        let (code, msg) = map_error(err);
-        send_event(
-            out_tx,
-            &ServerEvent::StreamClose {
-                stream_id,
-                ok: false,
-                err_code: Some(code),
-                err_msg: Some(msg),
-            },
-        )
-        .await;
+    tokio::select! {
+        _ = out_tx.client_cancel.cancelled() => {}
+        _ = tx.closed() => {}
+        _ = enqueue => {}
     }
+}
+
+async fn run_upload(
+    stream: OutboundStream,
+    mut rx: mpsc::Receiver<UploadCommand>,
+) -> Option<(ErrorCode, String)> {
+    let watch = stream.watch_closed();
+    tokio::pin!(watch);
+    loop {
+        let command = tokio::select! {
+            biased;
+            result = &mut watch => return result,
+            command = rx.recv() => command?,
+        };
+        match command {
+            UploadCommand::Data(bytes, _permit) => {
+                tokio::select! {
+                    biased;
+                    result = &mut watch => return result,
+                    result = stream.write(bytes) => {
+                        if let Err(err) = result {
+                            return Some(map_error(err));
+                        }
+                    }
+                }
+            }
+            UploadCommand::Close => return stream.close().await.err().map(map_error),
+            UploadCommand::Abort(reason) => {
+                let _ = stream.abort(reason).await;
+                return None;
+            }
+        }
+    }
+}
+
+async fn start_upload(
+    session: &Arc<ControlSession>,
+    out: &ControlOutTx,
+    stream_id: u32,
+    stream: OutboundStream,
+) {
+    let (tx, rx) = mpsc::channel(16);
+    let hub_id = stream.stream_id();
+    let cancel = CancellationToken::new();
+    session.outbound_streams.lock().await.insert(
+        stream_id,
+        Upload {
+            hub_id,
+            tx,
+            cancel: cancel.clone(),
+        },
+    );
+    let session = session.clone();
+    let out = out.clone();
+    tokio::spawn(async move {
+        // One owner handles writes, a remote rejection and ordered EOF. Only
+        // unfinished uploads are cancelled on disconnect. A queued EOF drains.
+        let error = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            result = run_upload(stream, rx) => result,
+        };
+        {
+            let mut streams = session.outbound_streams.lock().await;
+            if let Some(active) = streams.get(&stream_id) {
+                if active.hub_id != hub_id {
+                    return;
+                }
+                streams.remove(&stream_id);
+            }
+        }
+        if let Some((code, msg)) = error {
+            send_event(
+                &out,
+                &ServerEvent::StreamClose {
+                    stream_id,
+                    ok: false,
+                    err_code: Some(code),
+                    err_msg: Some(msg),
+                },
+            )
+            .await;
+        }
+    });
 }
 
 async fn handle_client_action(
@@ -879,7 +986,7 @@ async fn handle_client_action(
                     return;
                 }
             };
-            if let Err(err) = state.hub.send(&dst, &ch, bytes).await {
+            if let Err(err) = state.hub.send_to(&dst, &ch, bytes).await {
                 let (code, msg) = map_error(err);
                 send_event(
                     out_tx,
@@ -923,7 +1030,13 @@ async fn handle_client_action(
             let out_clone = out_tx.clone();
             tokio::spawn(async move {
                 let timeout = Duration::from_millis(timeout_ms.max(1));
-                let event = match state_clone.hub.request(&dst, &ch, bytes, timeout).await {
+                // Dropping hub.request_to also removes the pending device request.
+                let result = tokio::select! {
+                    biased;
+                    _ = out_clone.client_cancel.cancelled() => return,
+                    result = state_clone.hub.request_to(&dst, &ch, bytes, timeout) => result,
+                };
+                let event = match result {
                     Ok(resp) => {
                         let (enc, encoded) = encode_payload(&resp);
                         ServerEvent::RequestResult {
@@ -996,40 +1109,7 @@ async fn handle_client_action(
                 return;
             }
             match state.hub.open_stream(&dst, &ch, meta).await {
-                Ok(outbound) => {
-                    // Proactively notify the control client the instant a remote peer rejects/cancels/disconnects.
-                    let watch_fut = outbound.watch_closed();
-                    let hub_id = outbound.stream_id();
-                    session
-                        .outbound_streams
-                        .lock()
-                        .await
-                        .insert(stream_id, outbound);
-                    let watch_session = session.clone();
-                    let watch_out = out_tx.clone();
-                    tokio::spawn(async move {
-                        if let Some((code, msg)) = watch_fut.await {
-                            // A delayed cancellation must not evict a newer transfer reusing this ID.
-                            {
-                                let mut active = watch_session.outbound_streams.lock().await;
-                                if active.get(&stream_id).is_some_and(|s| s.stream_id() != hub_id) {
-                                    return;
-                                }
-                                active.remove(&stream_id);
-                            }
-                            send_event(
-                                &watch_out,
-                                &ServerEvent::StreamClose {
-                                    stream_id,
-                                    ok: false,
-                                    err_code: Some(code),
-                                    err_msg: Some(msg),
-                                },
-                            )
-                            .await;
-                        }
-                    });
-                }
+                Ok(outbound) => start_upload(session, out_tx, stream_id, outbound).await,
                 Err(err) => {
                     let (code, msg) = map_error(err);
                     send_event(
@@ -1051,41 +1131,27 @@ async fn handle_client_action(
             err_code,
             err_msg,
         } => {
-            if ok {
-                if !connekt_core::protocol::is_hub_stream_id(stream_id) {
-                    let outbound = session.outbound_streams.lock().await.remove(&stream_id);
-                    if let Some(outbound) = outbound {
-                        if let Err(err) = outbound.close().await {
-                            let (code, msg) = map_error(err);
-                            send_event(
-                                out_tx,
-                                &ServerEvent::StreamClose {
-                                    stream_id,
-                                    ok: false,
-                                    err_code: Some(code),
-                                    err_msg: Some(msg),
-                                },
-                            )
-                            .await;
-                        }
+            if connekt_core::protocol::is_hub_stream_id(stream_id) {
+                if !ok {
+                    let cancel_tx = session.inbound_cancels.lock().await.remove(&stream_id);
+                    if let Some(cancel_tx) = cancel_tx {
+                        let code = err_code.unwrap_or(ErrorCode::StreamCancelled);
+                        let msg =
+                            err_msg.unwrap_or_else(|| "cancelled by control client".to_string());
+                        let _ = cancel_tx.send((code, msg));
                     }
                 }
-                return;
-            }
-
-            if connekt_core::protocol::is_hub_stream_id(stream_id) {
-                let cancel_tx = session.inbound_cancels.lock().await.remove(&stream_id);
-                if let Some(cancel_tx) = cancel_tx {
-                    let code = err_code.unwrap_or(ErrorCode::StreamCancelled);
-                    let msg = err_msg.unwrap_or_else(|| "cancelled by control client".to_string());
-                    let _ = cancel_tx.send((code, msg));
-                }
             } else {
-                let outbound = session.outbound_streams.lock().await.remove(&stream_id);
-                if let Some(outbound) = outbound {
-                    let _ = outbound
-                        .abort(err_msg.unwrap_or_else(|| "aborted by control client".to_string()))
-                        .await;
+                let upload = session.outbound_streams.lock().await.remove(&stream_id);
+                if let Some(upload) = upload {
+                    let command = if ok {
+                        UploadCommand::Close
+                    } else {
+                        UploadCommand::Abort(
+                            err_msg.unwrap_or_else(|| "aborted by control client".into()),
+                        )
+                    };
+                    let _ = upload.tx.send(command).await;
                 }
             }
         }

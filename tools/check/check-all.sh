@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset PYTHONOPTIMIZE  # The verification scripts use Python assertions.
 
 [ -d /opt/homebrew/bin ] && export PATH="/opt/homebrew/bin:$PATH"
 [ -d "$HOME/.cargo/bin" ] && export PATH="$HOME/.cargo/bin:$PATH"
@@ -9,6 +10,7 @@ cd "$ROOT_DIR"
 
 echo "==> [1/7] Building the browser SDK and checking source files and Web Demo syntax..."
 node tools/release/build-js.mjs
+node tools/check/sync-demo-api.mjs
 if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
   git diff --exit-code -- server/connekt-hub/assets/connekt-peer.js
 fi
@@ -65,8 +67,12 @@ cargo build --manifest-path server/Cargo.toml -p connekt-hub
 
 echo "==> [4/7] Running JS/TS SDK (Control, Peer, Protocol, Streams & Security) tests..."
 (cd clients/js && npm test)
+node --check tools/check/e2e-browser.mjs
+node --check tools/check/device-matrix.mjs
+node --test tools/check/test_device_lab.mjs
 
-echo "==> [5/7] Running Python SDK Sidecar integration tests..."
+echo "==> [5/7] Running Python SDK and Android device discovery tests..."
+python3 -B tools/check/test_e2e_device.py -v
 (cd clients/python && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m unittest discover -s tests -v)
 
 echo "==> [6/7] Running Android SDK unit tests, Lint (API 21 check), No-Op parity/lint/compile, and standalone Demo APKs..."
@@ -78,6 +84,10 @@ echo "==> [6/7] Running Android SDK unit tests, Lint (API 21 check), No-Op parit
   :connekt-sdk-no-op:compileReleaseKotlin \
   --no-daemon
 ./examples/android-demo/gradlew -p examples/android-demo \
+  :demo-app:testAppADebugUnitTest \
+  :demo-app:testAppBDebugUnitTest \
+  :demo-app:lintAppADebug \
+  :demo-app:lintAppBDebug \
   :demo-app:assembleAppADebug \
   :demo-app:assembleAppBDebug \
   :demo-app:assembleAppARelease \

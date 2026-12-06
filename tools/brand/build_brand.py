@@ -357,10 +357,13 @@ def load_lucide(name: str):
 
 
 def lucide_vector_drawable(paths) -> str:
+    # normalize_path has split compact SVG numbers like ".25.25". Some Android
+    # versions need a leading zero for both ".25" and "-.25" in pathData.
+    android_paths = (re.sub(r"(?<!\d)\.(?=\d)", "0.", d) for d in paths)
     body = "".join(
         f'<path android:pathData="{d}" android:strokeColor="#FF000000" android:strokeWidth="{ICON_STROKE}" '
         'android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>'
-        for d in paths
+        for d in android_paths
     )
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'

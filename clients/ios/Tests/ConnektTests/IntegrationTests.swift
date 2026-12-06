@@ -223,16 +223,16 @@ final class IntegrationTests: XCTestCase {
         try await waitUntil(timeoutSec: 5) { next.peers.count == 2 && remote.peers.count == 2 }
         XCTAssertFalse(previous === next)
         XCTAssertEqual(previous.state, .disconnected)
-        XCTAssertFalse(oldChannel.post("stale", to: remote.peerId))
+        XCTAssertFalse(oldChannel.postTo(remote.peerId, "stale"))
         do {
-            _ = try await remote.channel("same").request("new data", to: next.peerId)
+            _ = try await remote.channel("same").requestTo(next.peerId, "new data")
             XCTFail("Request reached an old app handler")
         } catch let error as ConnektError {
             XCTAssertEqual(error.code, .noHandler)
         }
         let newSubscription = Connekt.channel("same").onRequest { _ in .of("new app") }
         defer { newSubscription.cancel() }
-        let reply = try await remote.channel("same").request("hello", to: next.peerId)
+        let reply = try await remote.channel("same").requestTo(next.peerId, "hello")
         XCTAssertEqual(reply.text, "new app")
     }
 
@@ -287,8 +287,8 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(Set(b1.peers.map(\.peerId)), [b1.peerId, b2.peerId])
         XCTAssertFalse(a1.transports.cachedLanUrls().contains(urlB))
         XCTAssertFalse(b1.transports.cachedLanUrls().contains(urlA))
-        let responseA = try await a1.channel("same").request("ping", to: a2.peerId)
-        let responseB = try await b1.channel("same").request("ping", to: b2.peerId)
+        let responseA = try await a1.channel("same").requestTo(a2.peerId, "ping")
+        let responseB = try await b1.channel("same").requestTo(b2.peerId, "ping")
         XCTAssertEqual(responseA.text, "A")
         XCTAssertEqual(responseB.text, "B")
     }
@@ -394,27 +394,29 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(Set(clientA.peers.map(\.peerId)), [clientA.peerId, clientB.peerId])
 
         // 2. Peer B -> Peer A DATA (send + post)
-        try await clientB.channel("chat").send("hello-swift-p2p", to: clientA.peerId)
-        XCTAssertTrue(clientB.channel("chat").post("broadcast-hi", to: Target.all))
+        try await clientB.channel("chat").sendTo(clientA.peerId, "hello-swift-p2p")
+        try await clientB.channel("chat").broadcast("broadcast-hi")
+        XCTAssertTrue(clientB.channel("chat").postTo(clientA.peerId, Data("queued".utf8)))
         try await waitUntil(timeoutSec: 3.0) {
-            col.getMsgs().count >= 2
+            col.getMsgs().count >= 3
         }
         let msgs = col.getMsgs()
         XCTAssertTrue(msgs.contains { $0.src == clientB.peerId && $0.text == "hello-swift-p2p" })
         XCTAssertTrue(msgs.contains { $0.src == clientB.peerId && $0.text == "broadcast-hi" })
+        XCTAssertTrue(msgs.contains { $0.src == clientB.peerId && $0.text == "queued" })
 
         // 3. Peer B -> Peer A RPC + error propagation
-        let sumPayload = try await clientB.channel("math").request(
-            try Payload.json(MathReq(a: 18, b: 24)),
-            to: clientA.peerId
+        let sumPayload = try await clientB.channel("math").requestTo(
+            clientA.peerId,
+            try Payload.json(MathReq(a: 18, b: 24))
         )
         let sumResp = try sumPayload.json(MathResp.self)
         XCTAssertEqual(sumResp, MathResp(sum: 42))
 
         do {
-            _ = try await clientB.channel("math").request(
-                try Payload.json(MathReq(a: 1, b: 0)),
-                to: clientA.peerId
+            _ = try await clientB.channel("math").requestTo(
+                clientA.peerId,
+                try Payload.json(MathReq(a: 1, b: 0))
             )
             XCTFail("Expected invalidRequest error")
         } catch let err as ConnektError {

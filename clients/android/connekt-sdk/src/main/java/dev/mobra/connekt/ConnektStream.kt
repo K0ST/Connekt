@@ -2,8 +2,13 @@ package dev.mobra.connekt
 
 import dev.mobra.connekt.protocol.ProtocolConstants
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
@@ -36,36 +41,67 @@ class OutboundStream internal constructor(
     private val closeFn: (Int, ErrorCode?, String?) -> Unit,
 ) : Closeable {
     private val effectiveChunkSize: Int = chunkSize.coerceIn(1, ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN)
-    private val terminated = AtomicBoolean(false)
-    private val tryWriteLock = Any()
+    private val stateLock = Any()
+    private val writeMutex = Mutex()
+    private var closePending = false
+    @Volatile private var pendingWrites = 0
+    @Volatile private var terminalError: ConnektException? = null
 
-    @Volatile
-    private var remoteError: ConnektException? = null
+    @Volatile private var closed = false
 
-    /** Returns `true` if this stream has been closed locally or rejected/cancelled by the receiver. */
+    /** Closed for new writes. A clean close lets previously accepted writes finish. */
     val isClosed: Boolean
-        get() = terminated.get()
+        get() = closed
 
     internal fun onRemoteTerminated(code: ErrorCode, message: String) {
-        if (remoteError == null) {
-            remoteError = ConnektException(code, message)
+        synchronized(stateLock) {
+            if (terminalError == null) terminalError = ConnektException(code, message)
+            closePending = false
+            closed = true
         }
-        terminated.set(true)
     }
 
-    private fun checkOpen() {
-        if (terminated.get()) {
-            throw remoteError ?: ConnektException(ErrorCode.STREAM_CANCELLED, "Stream is already closed")
+    // Register before suspending so a concurrent close cannot jump ahead of a waiting writer.
+    // The mutex spans the entire write, but belongs only to this stream.
+    private suspend inline fun <T> serializedWrite(block: () -> T): T {
+        synchronized(stateLock) {
+            if (isClosed) {
+                throw terminalError ?: ConnektException(ErrorCode.STREAM_CANCELLED, "Stream is already closed")
+            }
+            pendingWrites++
         }
+        var succeeded = false
+        try {
+            return writeMutex.withLock {
+                terminalError?.let { throw it }
+                block().also { succeeded = true }
+            }
+        } finally {
+            finishWrite(succeeded)
+        }
+    }
+
+    private fun finishWrite(succeeded: Boolean) {
+        synchronized(stateLock) {
+            pendingWrites--
+            if (!closePending || (succeeded && pendingWrites > 0)) return
+            closePending = false
+            if (!succeeded) {
+                terminalError = ConnektException(ErrorCode.STREAM_CANCELLED, "Write failed while closing")
+            }
+        }
+        if (succeeded) closeFn(streamId, null, null)
+        else closeFn(streamId, ErrorCode.HANDLER_ERROR, "Write failed while closing")
     }
 
     private suspend fun writeChunk(data: ByteArray) {
+        terminalError?.let { throw it }
         try {
             writeChunkFn(streamId, data)
         } catch (e: ConnektException) {
             // A queued chunk may become ineligible while the receiver rejects the stream.
             // Preserve the receiver's reason instead of reporting a generic offline error.
-            throw remoteError ?: e
+            throw terminalError ?: e
         }
     }
 
@@ -73,17 +109,10 @@ class OutboundStream internal constructor(
      * Reliably writes [data] to the stream, automatically slicing buffers larger than [chunkSize]
      * (64 KiB) into zero-JSON-header `STREAM_CHUNK` frames.
      */
-    suspend fun write(data: ByteArray) {
-        checkOpen()
-        if (data.isEmpty()) return
-        if (data.size <= effectiveChunkSize) {
-            writeChunk(data.copyOf())
-            return
-        }
+    suspend fun write(data: ByteArray) = serializedWrite {
         var offset = 0
         while (offset < data.size) {
-            checkOpen()
-            val end = (offset + effectiveChunkSize).coerceAtMost(data.size)
+            val end = offset + minOf(effectiveChunkSize, data.size - offset)
             writeChunk(data.copyOfRange(offset, end))
             offset = end
         }
@@ -99,30 +128,30 @@ class OutboundStream internal constructor(
      * Non-blocking all-or-nothing write mirroring [ConnektChannel.post].
      *
      * Atomically reserves capacity for all chunks of [data] before enqueuing any of them.
-     * Returns `false` immediately without sending partial data if the stream is closed/rejected,
+     * Returns `false` immediately without sending partial data if the stream is closed or busy,
      * if the outbound bulk queue lacks space for the entire write, or if [data] exceeds the total
      * bulk queue capacity (32 x 64 KiB = 2 MiB at default chunk size). Use suspending [write] or
      * [writeFrom] for payloads larger than 2 MiB.
      */
     fun tryWrite(data: ByteArray): Boolean {
-        if (terminated.get()) return false
+        if (isClosed || pendingWrites > 0) return false
         if (data.isEmpty()) return true
         val chunks = if (data.size <= effectiveChunkSize) {
             listOf(data.copyOf())
         } else {
-            val count = (data.size + effectiveChunkSize - 1) / effectiveChunkSize
+            val count = 1 + (data.size - 1) / effectiveChunkSize
             if (count > maxTryWriteChunks) return false
             val list = ArrayList<ByteArray>(count)
             var offset = 0
             while (offset < data.size) {
-                val end = (offset + effectiveChunkSize).coerceAtMost(data.size)
+                val end = offset + minOf(effectiveChunkSize, data.size - offset)
                 list.add(data.copyOfRange(offset, end))
                 offset = end
             }
             list
         }
-        synchronized(tryWriteLock) {
-            if (terminated.get()) return false
+        synchronized(stateLock) {
+            if (isClosed || pendingWrites > 0) return false
             return tryWriteChunksFn(streamId, chunks)
         }
     }
@@ -136,40 +165,48 @@ class OutboundStream internal constructor(
     /**
      * Streams all bytes from [input] in constant O(1) memory (`chunkSize` buffer, default 64 KiB).
      * Returns total bytes written. Does not close [input] or this stream.
+     * Reads run in the caller's context. Use Dispatchers.IO for blocking file reads.
      */
-    suspend fun writeFrom(input: InputStream, chunkSize: Int = this.effectiveChunkSize): Long {
-        val bufSize = chunkSize.coerceIn(1024, ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN)
+    suspend fun writeFrom(input: InputStream, chunkSize: Int = this.effectiveChunkSize): Long = serializedWrite {
+        val bufSize = chunkSize.coerceIn(1, ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN)
         val buffer = ByteArray(bufSize)
         var total = 0L
         while (true) {
-            checkOpen()
+            currentCoroutineContext().ensureActive()
+            terminalError?.let { throw it }
             val n = input.read(buffer)
+            currentCoroutineContext().ensureActive()
             if (n < 0) break
             if (n == 0) continue
-            val slice = if (n == buffer.size) buffer.copyOf() else buffer.copyOf(n)
-            writeChunk(slice)
+            writeChunk(buffer.copyOf(n))
             total += n
         }
-        return total
+        total
     }
 
-    /** Cleanly closes the stream, sending EOF (`STREAM_CLOSE`) to receivers. */
+    /** Stops accepting writes and sends EOF after all previously accepted writes finish. */
     override fun close() {
-        synchronized(tryWriteLock) {
-            if (terminated.compareAndSet(false, true)) {
-                closeFn(streamId, null, null)
+        synchronized(stateLock) {
+            if (isClosed) return
+            closed = true
+            if (pendingWrites > 0) {
+                closePending = true
+                return
             }
         }
+        closeFn(streamId, null, null)
     }
 
     /** Aborts the stream with an error so receivers fail instead of observing a clean EOF. */
     @JvmOverloads
     fun abort(reason: String = "aborted") {
-        synchronized(tryWriteLock) {
-            if (terminated.compareAndSet(false, true)) {
-                closeFn(streamId, ErrorCode.HANDLER_ERROR, reason)
-            }
+        synchronized(stateLock) {
+            if (isClosed && !closePending) return
+            closed = true
+            closePending = false
+            terminalError = ConnektException(ErrorCode.STREAM_CANCELLED, reason)
         }
+        closeFn(streamId, ErrorCode.HANDLER_ERROR, reason)
     }
 }
 
@@ -185,10 +222,11 @@ class InboundStream internal constructor(
     val channel: String,
     val meta: Map<String, String>,
     internal val itemChannel: Channel<InboundStreamItem>,
-    private val terminateUpstreamFn: (Int, ErrorCode, String) -> Unit,
+    private val terminateUpstreamFn: (InboundStream, ErrorCode, String) -> Unit,
     private val maxBufferBytes: Long = DEFAULT_INBOUND_MAX_BUFFER_BYTES,
 ) {
     private val finished = AtomicBoolean(false)
+    private val readerClaimed = AtomicBoolean(false)
     private val remoteTerminated = AtomicBoolean(false)
     private val localAborted = AtomicBoolean(false)
     private val terminalError = AtomicReference<ConnektException?>(null)
@@ -263,7 +301,7 @@ class InboundStream internal constructor(
             localAborted.set(true)
             itemChannel.close(err)
             drainBufferedChunks()
-            terminateUpstreamFn(streamId, ErrorCode.STREAM_CANCELLED, reason)
+            terminateUpstreamFn(this, ErrorCode.STREAM_CANCELLED, reason)
         }
     }
 
@@ -280,14 +318,11 @@ class InboundStream internal constructor(
         bufferedBytes.addAndGet(-size.toLong())
     }
 
-    /**
-     * Cold [Flow] emitting each incoming chunk as a [Payload].
-     *
-     * Completes normally on clean EOF, throws [ConnektException] if the sender aborted,
-     * disconnected mid-stream, overflowed, or if the receiver called [cancel] / [reject],
-     * and automatically cancels upstream if collection stops early.
-     */
-    val chunks: Flow<Payload> = flow {
+    private val rawChunks: Flow<ByteArray> = flow {
+        // Fail before entering the cleanup block so a second reader cannot cancel the first.
+        if (!readerClaimed.compareAndSet(false, true)) {
+            throw ConnektException(ErrorCode.INVALID_REQUEST, "An inbound stream can only be read once")
+        }
         try {
             if (localAborted.get()) {
                 finished.set(true)
@@ -302,7 +337,7 @@ class InboundStream internal constructor(
                             throw terminalError.get()
                                 ?: ConnektException(ErrorCode.STREAM_CANCELLED, "Stream cancelled")
                         }
-                        emit(Payload(item.bytes))
+                        emit(item.bytes)
                     }
                     is InboundStreamItem.Closed -> {
                         finished.set(true)
@@ -331,14 +366,24 @@ class InboundStream internal constructor(
     }
 
     /**
+     * Single-use [Flow] emitting each incoming chunk as a [Payload].
+     * Collect once or call [readTo]. A second reader fails with [ErrorCode.INVALID_REQUEST].
+     *
+     * Completes normally on clean EOF, throws [ConnektException] if the sender aborted,
+     * disconnected mid-stream, overflowed, or if the receiver called [cancel] / [reject],
+     * and automatically cancels upstream if collection stops early.
+     */
+    val chunks: Flow<Payload> = rawChunks.map { Payload(it) }
+
+    /**
      * Streams all incoming chunks directly into [output] in constant O(1) memory.
-     * Returns total bytes received.
+     * Returns total bytes received. This consumes the same single-use stream as [chunks].
      */
     suspend fun readTo(output: OutputStream): Long {
         var total = 0L
-        chunks.collect { payload ->
-            output.write(payload.bytes)
-            total += payload.size
+        rawChunks.collect { bytes ->
+            output.write(bytes)
+            total += bytes.size
         }
         output.flush()
         return total
@@ -358,7 +403,7 @@ class InboundStream internal constructor(
             localAborted.set(true)
             itemChannel.close(err)
             drainBufferedChunks()
-            terminateUpstreamFn(streamId, ErrorCode.STREAM_REJECTED, reason)
+            terminateUpstreamFn(this, ErrorCode.STREAM_REJECTED, reason)
         }
     }
 
@@ -375,7 +420,7 @@ class InboundStream internal constructor(
             localAborted.set(true)
             itemChannel.close(err)
             drainBufferedChunks()
-            terminateUpstreamFn(streamId, ErrorCode.STREAM_CANCELLED, reason)
+            terminateUpstreamFn(this, ErrorCode.STREAM_CANCELLED, reason)
         }
     }
 

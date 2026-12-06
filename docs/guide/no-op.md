@@ -6,16 +6,16 @@ Both mobile SDKs ship an official **No-Op companion artifact** with the **exact 
 
 ## Android (`connekt-sdk-no-op`)
 
-Swap implementations purely in `build.gradle.kts`:
+Include the [local Android SDK](../sdks/android.md) in `settings.gradle.kts`. Choose the implementation in your app build file.
 
 ```kotlin
 dependencies {
-    debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
-    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:0.1.0")
+    debugImplementation("dev.mobra.connekt:connekt-sdk:local")
+    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:local")
 }
 ```
 
-The exact same `ConnektConfig` initialization code — including reliable failover options (`sessionResumeTimeoutMs`, `replayMaxBytes`, `ackStallTimeoutMs`) — compiles unchanged in both Debug and Release builds (in Release, all calls are zero-overhead no-ops):
+The same configuration compiles in both builds. With the stub, `post` and `postTo` return `false`, sends and broadcasts do nothing, and requests and stream opens report `PEER_OFFLINE`.
 
 ```kotlin
 Connekt.init(

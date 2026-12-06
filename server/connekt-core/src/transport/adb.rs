@@ -2,6 +2,7 @@ use crate::error::{ConnektError, Result};
 use crate::protocol::TransportKind;
 use crate::transport::{into_tcp_frame_connection, ConnectionMeta, InboundConnection, Transport};
 use async_trait::async_trait;
+use futures_util::future::join_all;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -25,7 +26,8 @@ pub struct AdbConfig {
     pub auto_start_server: bool,
     /// Path or executable name of the `adb` binary used when `auto_start_server` is enabled.
     pub adb_binary: String,
-    /// Backoff interval before reconnecting if the ADB server restarts or disconnects.
+    /// Retry interval for an unavailable ADB server or device reverse mapping.
+    /// Checking live mappings uses a minimum interval of 250 ms.
     pub reconnect_interval: Duration,
 }
 
@@ -380,25 +382,16 @@ impl AdbTransport {
     async fn sync_devices(
         &self,
         client: &AdbClient,
-        devices: Vec<AdbDevice>,
+        online_serials: &HashSet<String>,
         active: &mut HashMap<String, DeviceBridge>,
+        unavailable: &mut HashSet<String>,
         inbound_tx: &mpsc::Sender<InboundConnection>,
         shutdown: &CancellationToken,
     ) {
-        let online_serials: HashSet<String> = devices
-            .into_iter()
-            .filter(|d| d.state == "device")
-            .map(|d| d.serial)
-            .collect();
-
-        // 1. Tear down bridges for unplugged or offline devices.
-        let removed: Vec<String> = active
-            .keys()
-            .filter(|serial| !online_serials.contains(*serial))
-            .cloned()
-            .collect();
-        for serial in removed {
-            if let Some(bridge) = active.remove(&serial) {
+        unavailable.retain(|serial| online_serials.contains(serial));
+        active.retain(|serial, bridge| {
+            let online = online_serials.contains(serial);
+            if !online {
                 info!(
                     serial = %serial,
                     local_port = bridge.local_port,
@@ -406,35 +399,73 @@ impl AdbTransport {
                 );
                 bridge.cancel.cancel();
             }
-        }
+            online
+        });
 
-        // 2. Provision per-device ephemeral listeners + reverse tunnels for newly online devices.
-        for serial in online_serials {
-            if active.contains_key(&serial) {
-                continue;
+        // A stalled adbd must not delay other devices. Keep a working listener on
+        // transient errors: existing app sockets can outlive the reverse mapping.
+        let checks = online_serials.iter().map(|serial| {
+            let port = active
+                .get(serial)
+                .filter(|bridge| !bridge.cancel.is_cancelled())
+                .map(|bridge| bridge.local_port);
+            async move {
+                let check = async {
+                    if let Some(local_port) = port {
+                        self.check_reverse(client, serial, local_port).await?;
+                        Ok(None)
+                    } else {
+                        self.provision_device_bridge(client, serial, inbound_tx.clone(), shutdown)
+                            .await
+                            .map(Some)
+                    }
+                };
+                let timeout = Duration::from_secs(1);
+                let result = tokio::time::timeout(timeout, check)
+                    .await
+                    .unwrap_or(Err(ConnektError::Timeout(timeout)));
+                (serial, result)
             }
-            match self
-                .provision_device_bridge(client, &serial, inbound_tx.clone(), shutdown)
-                .await
-            {
-                Ok(bridge) => {
+        });
+        for (serial, result) in join_all(checks).await {
+            if result.is_ok() {
+                unavailable.remove(serial);
+            }
+            match result {
+                Ok(Some(bridge)) => {
                     info!(
                         serial = %serial,
                         device_port = self.config.device_reverse_port,
                         local_port = bridge.local_port,
                         "ADB reverse bridge ready"
                     );
-                    active.insert(serial, bridge);
+                    active.insert(serial.clone(), bridge);
                 }
-                Err(err) => {
-                    warn!(
-                        serial = %serial,
-                        error = %err,
-                        "failed to provision ADB reverse bridge"
-                    );
+                Ok(None) => {}
+                Err(err) if !unavailable.contains(serial) => {
+                    unavailable.insert(serial.clone());
+                    warn!(serial = %serial, error = %err, "ADB reverse bridge unavailable; will retry");
                 }
+                Err(err) => debug!(serial = %serial, error = %err, "retrying ADB reverse bridge"),
             }
         }
+    }
+
+    async fn check_reverse(&self, client: &AdbClient, serial: &str, local_port: u16) -> Result<()> {
+        let remote = format!("tcp:{}", self.config.device_reverse_port);
+        let local = format!("tcp:{local_port}");
+        if client
+            .list_reverses(serial)
+            .await?
+            .iter()
+            .any(|(r, l)| r == &remote && l == &local)
+        {
+            return Ok(());
+        }
+        // Reuse the same port, including any still-connected applications.
+        self.install_reverse(client, serial, local_port).await?;
+        info!(serial, local_port, "restored ADB reverse bridge");
+        Ok(())
     }
 
     async fn provision_device_bridge(
@@ -446,6 +477,54 @@ impl AdbTransport {
     ) -> Result<DeviceBridge> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local_port = listener.local_addr()?.port();
+        self.install_reverse(client, serial, local_port).await?;
+
+        let cancel = shutdown.child_token();
+        let task_cancel = cancel.clone();
+        let serial_owned = serial.to_string();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = task_cancel.cancelled() => {
+                        debug!(serial = %serial_owned, local_port, "ADB device accept loop stopped");
+                        break;
+                    }
+                    accept_res = listener.accept() => {
+                        match accept_res {
+                            Ok((stream, addr)) => {
+                                let meta = ConnectionMeta {
+                                    transport: TransportKind::Adb,
+                                    serial: Some(serial_owned.clone()),
+                                    remote_addr: Some(addr.to_string()),
+                                };
+                                let conn = into_tcp_frame_connection(stream, meta, task_cancel.clone());
+                                tokio::select! {
+                                    _ = task_cancel.cancelled() => break,
+                                    result = inbound_tx.send(conn) => if result.is_err() { break; },
+                                }
+                            }
+                            Err(err) => {
+                                warn!(serial = %serial_owned, error = %err, "ADB bridge accept failed");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            // An accept error must not leave a dead listener in the active map.
+            task_cancel.cancel();
+        });
+
+        Ok(DeviceBridge { local_port, cancel })
+    }
+
+    async fn install_reverse(
+        &self,
+        client: &AdbClient,
+        serial: &str,
+        local_port: u16,
+    ) -> Result<()> {
         let device_port = self.config.device_reverse_port;
         let _mapping_guard = lock_reverse_mapping(serial, device_port).await?;
 
@@ -504,41 +583,7 @@ impl AdbTransport {
             }
         }
 
-        let cancel = shutdown.child_token();
-        let task_cancel = cancel.clone();
-        let serial_owned = serial.to_string();
-
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = task_cancel.cancelled() => {
-                        debug!(serial = %serial_owned, local_port, "ADB device accept loop stopped");
-                        break;
-                    }
-                    accept_res = listener.accept() => {
-                        match accept_res {
-                            Ok((stream, addr)) => {
-                                let meta = ConnectionMeta {
-                                    transport: TransportKind::Adb,
-                                    serial: Some(serial_owned.clone()),
-                                    remote_addr: Some(addr.to_string()),
-                                };
-                                let conn = into_tcp_frame_connection(stream, meta, task_cancel.clone());
-                                if inbound_tx.send(conn).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(err) => {
-                                warn!(serial = %serial_owned, error = %err, "ADB bridge accept failed");
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        Ok(DeviceBridge { local_port, cancel })
+        Ok(())
     }
 
     async fn cleanup_all_bridges(
@@ -547,33 +592,31 @@ impl AdbTransport {
         active: &mut HashMap<String, DeviceBridge>,
         remove_remote_reverse: bool,
     ) {
-        let bridges: Vec<(String, DeviceBridge)> = active.drain().collect();
         let remote_spec = format!("tcp:{}", self.config.device_reverse_port);
-        for (serial, bridge) in bridges {
-            bridge.cancel.cancel();
-            if remove_remote_reverse {
+        let cleanup = active.drain().map(|(serial, bridge)| {
+            let remote_spec = &remote_spec;
+            async move {
+                bridge.cancel.cancel();
+                if !remove_remote_reverse {
+                    return;
+                }
                 let Ok(_mapping_guard) =
                     lock_reverse_mapping(&serial, self.config.device_reverse_port).await
                 else {
-                    // Leave the mapping for a later stale-owner check if we
-                    // cannot safely verify and delete it as one operation.
-                    continue;
+                    return;
                 };
                 let expected_local = format!("tcp:{}", bridge.local_port);
-                // Only remove the device-side reverse mapping if it still points to OUR local_port,
-                // preventing one Hub shutdown from tearing down another instance's live bridge.
-                let still_owned = tokio::time::timeout(
-                    Duration::from_millis(500),
-                    client.list_reverses(&serial),
-                )
-                .await
-                .ok()
-                .and_then(|res| res.ok())
-                .map(|list| {
-                    list.iter()
-                        .any(|(remote, local)| remote == &remote_spec && local == &expected_local)
-                })
-                .unwrap_or(false);
+                // Only remove the reverse mapping if it still points to this Hub.
+                let still_owned =
+                    tokio::time::timeout(Duration::from_millis(500), client.list_reverses(&serial))
+                        .await
+                        .ok()
+                        .and_then(|res| res.ok())
+                        .is_some_and(|list| {
+                            list.iter().any(|(remote, local)| {
+                                remote == remote_spec && local == &expected_local
+                            })
+                        });
                 if still_owned {
                     let _ = tokio::time::timeout(
                         Duration::from_millis(500),
@@ -582,7 +625,8 @@ impl AdbTransport {
                     .await;
                 }
             }
-        }
+        });
+        join_all(cleanup).await;
     }
 }
 
@@ -620,7 +664,14 @@ impl Transport for AdbTransport {
                 break;
             }
 
-            let mut track_stream = match client.open_track_devices().await {
+            let connect_timeout = Duration::from_secs(3);
+            let opened = tokio::select! {
+                _ = shutdown.cancelled() => break,
+                result = tokio::time::timeout(connect_timeout, client.open_track_devices()) => {
+                    result.unwrap_or(Err(ConnektError::Timeout(connect_timeout)))
+                }
+            };
+            let mut track_stream = match opened {
                 Ok(s) => {
                     tried_auto_start = false;
                     info!(addr = %self.config.adb_server_addr, "connected to ADB server");
@@ -651,32 +702,60 @@ impl Transport for AdbTransport {
                 }
             };
 
+            let mut online = HashSet::new();
+            let mut unavailable = HashSet::new();
+            let retry = self
+                .config
+                .reconnect_interval
+                .max(Duration::from_millis(250));
             loop {
-                tokio::select! {
-                    _ = shutdown.cancelled() => {
-                        self.cleanup_all_bridges(&client, &mut active, true).await;
-                        return Ok(());
-                    }
-                    read_res = AdbClient::read_length_prefixed(&mut track_stream) => {
-                        match read_res {
-                            Ok(Some(payload)) => {
-                                let devices = AdbClient::parse_track_devices(&payload);
-                                self.sync_devices(&client, devices, &mut active, &inbound_tx, &shutdown).await;
-                            }
-                            Ok(None) => {
-                                warn!("ADB server closed track-devices stream; reconnecting");
-                                self.cleanup_all_bridges(&client, &mut active, false).await;
-                                break;
-                            }
-                            Err(err) => {
-                                warn!(error = %err, "ADB track-devices read error; reconnecting");
-                                self.cleanup_all_bridges(&client, &mut active, false).await;
-                                break;
-                            }
+                // track-devices does not report changes to reverse mappings. Keep
+                // the same read across checks: it may have consumed part of a frame.
+                let next = AdbClient::read_length_prefixed(&mut track_stream);
+                tokio::pin!(next);
+                let update = loop {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.cancelled() => {
+                            self.cleanup_all_bridges(&client, &mut active, true).await;
+                            return Ok(());
                         }
+                        result = &mut next => break result,
+                        _ = tokio::time::sleep(retry), if !online.is_empty() => {
+                            self.sync_devices(
+                                &client, &online, &mut active, &mut unavailable, &inbound_tx, &shutdown,
+                            ).await;
+                        }
+                    }
+                };
+                match update {
+                    Ok(Some(payload)) => {
+                        online = AdbClient::parse_track_devices(&payload)
+                            .into_iter()
+                            .filter(|device| device.state == "device")
+                            .map(|device| device.serial)
+                            .collect();
+                        self.sync_devices(
+                            &client,
+                            &online,
+                            &mut active,
+                            &mut unavailable,
+                            &inbound_tx,
+                            &shutdown,
+                        )
+                        .await;
+                    }
+                    Ok(None) => {
+                        warn!("ADB server closed track-devices stream; reconnecting");
+                        break;
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "ADB track-devices read error; reconnecting");
+                        break;
                     }
                 }
             }
+            self.cleanup_all_bridges(&client, &mut active, false).await;
 
             tokio::select! {
                 _ = shutdown.cancelled() => break,

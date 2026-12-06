@@ -108,6 +108,33 @@ impl MockPeerClient {
 }
 
 #[tokio::test]
+async fn channel_targets_one_device_a_subset_or_everyone() {
+    let hub = ConnektHub::builder().start().await.unwrap();
+    let chat = hub.channel("chat");
+    assert_eq!(chat.broadcast("empty").await.unwrap(), 0);
+
+    let mut a = MockPeerClient::connect(&hub, "a", "chat", TransportKind::Lan, None).await;
+    let mut b = MockPeerClient::connect(&hub, "b", "chat", TransportKind::Lan, None).await;
+    assert_eq!(chat.send_to("a", "one").await.unwrap(), 1);
+    assert_eq!(chat.send_to(["a", "b", "a"], "two").await.unwrap(), 2);
+    assert_eq!(chat.broadcast("all").await.unwrap(), 2);
+    assert_eq!(a.recv_non_peer_list().await.payload, "one");
+    for peer in [&mut a, &mut b] {
+        assert_eq!(peer.recv_non_peer_list().await.payload, "two");
+        let all = peer.recv_non_peer_list().await;
+        assert_eq!(all.payload, "all");
+        let route: RouteHeader = all.parse_header().unwrap();
+        assert_eq!(route.ch, "chat");
+        assert_eq!(route.dst, PEER_BROADCAST);
+    }
+    assert!(matches!(
+        chat.request_to(PEER_BROADCAST, "ping", Duration::from_secs(1)).await,
+        Err(ConnektError::InvalidArgument(_))
+    ));
+    hub.shutdown();
+}
+
+#[tokio::test]
 async fn multi_app_bidirectional_send_request_and_heartbeat() {
     let hub = ConnektHub::builder()
         .with_config(HubConfig::default())
@@ -227,7 +254,7 @@ async fn multi_app_bidirectional_send_request_and_heartbeat() {
     let hub_clone = hub.clone();
     let req_task = tokio::spawn(async move {
         hub_clone
-            .request(
+            .request_to(
                 "p1/com.demo.chat",
                 "layout",
                 Bytes::from_static(b"dump"),
@@ -461,7 +488,7 @@ async fn multi_link_merge_prefers_adb_and_fails_over_to_lan() {
     assert_eq!(merged_peers.peers[0].serial.as_deref(), Some("USB-999"));
 
     // Send from PC -> must travel over ADB (higher priority).
-    hub.send("p1/com.demo.app", "test", Bytes::from_static(b"via-adb"))
+    hub.send_to("p1/com.demo.app", "test", Bytes::from_static(b"via-adb"))
         .await
         .unwrap();
     let on_adb = adb_link.recv_non_peer_list().await;
@@ -480,7 +507,7 @@ async fn multi_link_merge_prefers_adb_and_fails_over_to_lan() {
     assert_eq!(failover_peers.peers[0].serial.as_deref(), Some("USB-999"));
 
     // Subsequent PC send seamlessly travels over LAN.
-    hub.send("p1/com.demo.app", "test", Bytes::from_static(b"via-lan"))
+    hub.send_to("p1/com.demo.app", "test", Bytes::from_static(b"via-lan"))
         .await
         .unwrap();
     let on_lan = lan_link.recv_non_peer_list().await;
@@ -488,7 +515,7 @@ async fn multi_link_merge_prefers_adb_and_fails_over_to_lan() {
 
     // Request to offline peer returns PeerOffline error.
     let err = hub
-        .request("missing", "ch", Bytes::new(), Duration::from_millis(200))
+        .request_to("missing", "ch", Bytes::new(), Duration::from_millis(200))
         .await
         .unwrap_err();
     assert!(matches!(err, ConnektError::PeerOffline(_)));
@@ -639,7 +666,7 @@ async fn handshake_validation_timeouts_and_same_transport_replacement() {
     .await;
 
     assert_eq!(hub.peer_count().await, 1);
-    hub.send("p1/app", "ch", Bytes::from_static(b"to-new-link"))
+    hub.send_to("p1/app", "ch", Bytes::from_static(b"to-new-link"))
         .await
         .unwrap();
     let got = new_link.recv_non_peer_list().await;
@@ -734,7 +761,7 @@ async fn in_flight_requests_fail_fast_on_disconnect_timeout_and_invalid_req() {
 
     // PC -> Peer request timeout returns ConnektError::Timeout.
     let timeout_err = hub
-        .request("b/app", "slow", Bytes::new(), Duration::from_millis(80))
+        .request_to("b/app", "slow", Bytes::new(), Duration::from_millis(80))
         .await
         .unwrap_err();
     assert!(matches!(timeout_err, ConnektError::Timeout(_)));
@@ -744,7 +771,7 @@ async fn in_flight_requests_fail_fast_on_disconnect_timeout_and_invalid_req() {
     let hub_clone = hub.clone();
     let pc_req_task = tokio::spawn(async move {
         hub_clone
-            .request("b/app", "hang", Bytes::new(), Duration::from_secs(15))
+            .request_to("b/app", "hang", Bytes::new(), Duration::from_secs(15))
             .await
     });
 

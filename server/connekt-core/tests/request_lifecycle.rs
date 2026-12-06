@@ -9,7 +9,7 @@ use connekt_core::protocol::{write_frame, Frame, FrameType, TransportKind, PEER_
 use connekt_core::{ConnektHub, HubConfig};
 use std::time::{Duration, Instant};
 
-/// Bug 04: A `hub.request` that times out while the peer is offline (suspended in grace window)
+/// Bug 04: A `hub.request_to` that times out while the peer is offline (suspended in grace window)
 /// MUST NOT be delivered after the peer reconnects, and skipping it before sequencing MUST NOT
 /// leave a sequence number gap for subsequent frames.
 #[tokio::test]
@@ -20,7 +20,7 @@ async fn timed_out_pc_request_while_offline_is_never_delivered_after_reconnect()
     wait_suspended(&hub, "p").await;
 
     let result = hub
-        .request("p", "sample", "expired", Duration::from_millis(40))
+        .request_to("p", "sample", "expired", Duration::from_millis(40))
         .await;
     assert!(matches!(result, Err(ConnektError::Timeout(_))));
 
@@ -35,7 +35,7 @@ async fn timed_out_pc_request_while_offline_is_never_delivered_after_reconnect()
     );
 
     // Next fresh message must receive seq=1 (zero sequence gap left by the skipped expired REQ).
-    hub.send("p", "sample", "fresh-after-timeout")
+    hub.send_to("p", "sample", "fresh-after-timeout")
         .await
         .unwrap();
     let fresh = next_business(&mut new)
@@ -47,7 +47,7 @@ async fn timed_out_pc_request_while_offline_is_never_delivered_after_reconnect()
     hub.shutdown();
 }
 
-/// Bug 04 edge case: When the peer's outbound queue is completely full, `hub.request` MUST share
+/// Bug 04 edge case: When the peer's outbound queue is completely full, `hub.request_to` MUST share
 /// a single end-to-end deadline covering queueing + sending + reply wait, return `Timeout`
 /// promptly instead of hanging, and never deliver the timed-out request once the queue drains.
 #[tokio::test]
@@ -67,13 +67,13 @@ async fn pc_request_shares_single_deadline_across_full_queue_and_reply_wait() {
     wait_suspended(&hub, "p").await;
 
     // Fill all 2 slots of the high-priority outbound queue deterministically.
-    hub.send("p", "fill", "f1").await.unwrap();
-    hub.send("p", "fill", "f2").await.unwrap();
+    hub.send_to("p", "fill", "f1").await.unwrap();
+    hub.send_to("p", "fill", "f2").await.unwrap();
 
     // Queue is now full; a 60 ms request MUST time out around 60 ms rather than blocking forever.
     let t0 = Instant::now();
     let res = hub
-        .request("p", "rpc", "must-timeout", Duration::from_millis(60))
+        .request_to("p", "rpc", "must-timeout", Duration::from_millis(60))
         .await;
     let elapsed = t0.elapsed();
     assert!(matches!(res, Err(ConnektError::Timeout(_))));
@@ -105,7 +105,7 @@ async fn pc_request_shares_single_deadline_across_full_queue_and_reply_wait() {
 }
 
 /// Bug 05: A `RESP` from a different connected peer (even if it spoofs `route.src` in the JSON
-/// header) MUST be ignored and MUST NOT consume or complete a pending PC `hub.request`.
+/// header) MUST be ignored and MUST NOT consume or complete a pending PC `hub.request_to`.
 #[tokio::test]
 async fn wrong_responder_cannot_complete_pc_request() {
     let hub = ConnektHub::builder().start().await.unwrap();
@@ -120,7 +120,7 @@ async fn wrong_responder_cannot_complete_pc_request() {
     )
     .await;
 
-    let request = hub.request("target", "sample", "query", Duration::from_millis(750));
+    let request = hub.request_to("target", "sample", "query", Duration::from_millis(750));
     tokio::pin!(request);
     let req = tokio::select! {
         r = &mut request => panic!("request completed too early: {r:?}"),
@@ -291,7 +291,7 @@ async fn late_handler_and_reply_to_request_responses_stay_isolated_in_original_s
     let mut new_lan =
         connect_pipe(&hub, ConnectOpts::reliable("p-lan", "new", TransportKind::Lan)).await;
     assert!(!new_lan.ack.resumed);
-    hub.send("p-lan", "probe", "ready").await.unwrap();
+    hub.send_to("p-lan", "probe", "ready").await.unwrap();
     assert_eq!(
         next_business(&mut new_lan).await.unwrap().payload,
         Bytes::from_static(b"ready")
@@ -626,7 +626,7 @@ async fn queued_p2p_reply_in_forward_backlog_never_leaks_across_legacy_epoch_rep
     caller_v1.resume_writes();
 
     // Send a probe to epoch 2 to prove epoch 2 is live and ordered; stale RESP must NEVER appear!
-    hub.send("leg-caller", "probe", "epoch2-ok").await.unwrap();
+    hub.send_to("leg-caller", "probe", "epoch2-ok").await.unwrap();
     let mut saw_probe = false;
     for _ in 0..4 {
         let Some(f) = next_business_timeout(&mut caller_v2, Duration::from_millis(180)).await else {
@@ -642,5 +642,46 @@ async fn queued_p2p_reply_in_forward_backlog_never_leaks_across_legacy_epoch_rep
         }
     }
     assert!(saw_probe, "epoch-2 replacement connection must stay healthy");
+    hub.shutdown();
+}
+
+#[tokio::test]
+async fn explicit_reply_and_async_handler_share_one_response() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let hub = ConnektHub::builder().start().await.unwrap();
+    let mut peer = connect_pipe(&hub, ConnectOpts::legacy("p", TransportKind::Lan)).await;
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let (ready, release) = (started.clone(), finish.clone());
+    hub.on_request("work", move |_| {
+        let (ready, release) = (ready.clone(), release.clone());
+        async move {
+            ready.notify_one();
+            release.notified().await;
+            Ok(Bytes::from_static(b"late handler reply"))
+        }
+    })
+    .await;
+    let request = Frame::with_json_header(
+        FrameType::Req,
+        &route_header("p", PEER_PC, "work"),
+        Bytes::new(),
+    )
+    .unwrap()
+    .with_req_id(55);
+    write_frame(&mut peer.stream, &request).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .unwrap();
+    hub.reply_to_request("p", 55, "work", Ok(Bytes::from_static(b"first")))
+        .await
+        .unwrap();
+    assert_eq!(next_business(&mut peer).await.unwrap().payload, "first");
+    finish.notify_one();
+    assert!(next_business_timeout(&mut peer, Duration::from_millis(100))
+        .await
+        .is_none());
     hub.shutdown();
 }

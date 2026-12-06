@@ -11,6 +11,7 @@
 #   6. Python: connekt .whl + .tar.gz + clean external venv install + E2E smoke test
 
 set -euo pipefail
+unset PYTHONOPTIMIZE  # The verification scripts use Python assertions.
 
 [ -d /opt/homebrew/bin ] && export PATH="/opt/homebrew/bin:$PATH"
 [ -d "$HOME/.cargo/bin" ] && export PATH="$HOME/.cargo/bin:$PATH"
@@ -33,6 +34,16 @@ cleanup() {
   rm -rf "$TMP_VERIFY_DIR"
 }
 trap cleanup EXIT
+
+MAVEN_REPO="$HOME/.m2/repository"
+if [[ $# -eq 1 && "${1:-}" == "--verify-only" ]]; then
+  # A preflight must not replace artifacts already staged for this version.
+  STAGE_DIR="$TMP_VERIFY_DIR/stage"
+  MAVEN_REPO="$TMP_VERIFY_DIR/m2"
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: $0 [--verify-only]" >&2
+  exit 2
+fi
 
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"/{rust,maven,ios,npm,python}
@@ -59,6 +70,9 @@ checks = [
     ("clients/android/gradle.properties", r'^CONNEKT_VERSION\s*=\s*([^\s]+)'),
     ("clients/python/pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
     ("clients/python/connekt/__init__.py", r'^__version__\s*=\s*"([^"]+)"'),
+    ("clients/ios/Sources/Connekt/Internal/Frame.swift", r'static let sdkVersion:\s*String\s*=\s*"([^"]+)"'),
+    ("clients/android/connekt-sdk/src/main/java/dev/mobra/connekt/protocol/Messages.kt", r'val sdkVersion:\s*String\s*=\s*"([^"]+)"'),
+    ("clients/js/src/peer.ts", r'^const SDK_VERSION\s*=\s*"([^"]+)"'),
 ]
 
 for rel, pat in checks:
@@ -96,7 +110,7 @@ if violations:
     print("SDK PURITY VIOLATION:\n" + "\n".join(violations), file=sys.stderr)
     sys.exit(1)
 
-print(f"OK: All 5 manifests match v{expected}; 0 Demo references in 6 core SDK trees.")
+print(f"OK: All {len(checks) + 1} package and SDK versions match v{expected}; 0 Demo references in 6 core SDK trees.")
 PY
 
 # ------------------------------------------------------------------
@@ -191,6 +205,7 @@ echo ""
 echo "==> [3/6] Publishing Android SDKs to MavenLocal & local staging repo and verifying AAR/POM..."
 
 "$ROOT_DIR/clients/android/gradlew" -p "$ROOT_DIR/clients/android" \
+  "-Dmaven.repo.local=$MAVEN_REPO" \
   :connekt-sdk:publishToMavenLocal \
   :connekt-sdk-no-op:publishToMavenLocal \
   :connekt-sdk:publishMavenPublicationToLocalStagingRepository \
@@ -199,7 +214,7 @@ echo "==> [3/6] Publishing Android SDKs to MavenLocal & local staging repo and v
   "-PconnektStagingDir=$STAGE_DIR/maven" \
   --no-daemon
 
-python3 - "$HOME/.m2/repository" "$STAGE_DIR/maven" "$VERSION" <<'PY'
+python3 - "$MAVEN_REPO" "$STAGE_DIR/maven" "$VERSION" <<'PY'
 import pathlib, sys, xml.etree.ElementTree as ET, zipfile
 
 m2 = pathlib.Path(sys.argv[1])
@@ -241,7 +256,7 @@ for repo_name, repo in (("mavenLocal", m2), ("localStaging", staged)):
                 assert "ConnektInitProvider" not in manifest
                 assert "uses-permission" not in manifest
 
-print(f"OK: Verified dev.mobra.connekt:connekt-sdk & connekt-sdk-no-op v{ver} in ~/.m2 and local staging (AAR + sources + javadoc + POM).")
+print(f"OK: Verified dev.mobra.connekt:connekt-sdk & connekt-sdk-no-op v{ver} in {m2} and local staging (AAR + sources + javadoc + POM).")
 PY
 
 # ------------------------------------------------------------------

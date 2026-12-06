@@ -85,20 +85,12 @@ fun DataStreamTab(
     var continuousMode by rememberSaveable { mutableIntStateOf(1) } // 0 = Single, 1 = Continuous
     var dirIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = Upload, 1 = Round-trip
 
-    val effectiveBenchTarget = if (target == Target.PC || otherPeers.any { it.peerId == target }) target else Target.PC
-    val effectiveEventTarget = if (
-        streamTarget == Target.PC ||
-        streamTarget == Target.ALL ||
-        otherPeers.any { it.peerId == streamTarget }
-    ) {
-        streamTarget
-    } else {
-        Target.PC
-    }
-    val eventTargetLabel = when (effectiveEventTarget) {
+    val benchAvailable = deliveryTarget(target, otherPeers) != null
+    val eventAvailable = deliveryTarget(streamTarget, otherPeers) != null
+    val eventTargetLabel = when (streamTarget) {
         Target.PC -> "PC Hub"
         Target.ALL -> "All (${otherPeers.size + 1})"
-        else -> app.displayNameFor(effectiveEventTarget)
+        else -> app.displayNameFor(streamTarget)
     }
 
     val mode = BenchmarkMode.entries[dirIndex]
@@ -202,14 +194,14 @@ fun DataStreamTab(
                                 Chip(
                                     label = "PC Hub",
                                     icon = Icons.Monitor,
-                                    selected = effectiveBenchTarget == Target.PC,
+                                    selected = target == Target.PC,
                                     onClick = { target = Target.PC },
                                 )
                                 otherPeers.forEach { p ->
                                     Chip(
                                         label = app.displayNameFor(p.peerId, p.appName),
                                         icon = platformIcon(p.platform),
-                                        selected = effectiveBenchTarget == p.peerId,
+                                        selected = target == p.peerId,
                                         onClick = { target = p.peerId },
                                     )
                                 }
@@ -256,21 +248,21 @@ fun DataStreamTab(
                                 PrimaryButton(
                                     text = "Start Continuous (${SIZE_TABS[sizeIndex]})",
                                     icon = Icons.Zap,
-                                    enabled = !benchRunning,
+                                    enabled = !benchRunning && benchAvailable,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
-                                        app.startContinuousBenchmark(effectiveBenchTarget, SIZES_KB[sizeIndex], mode)
+                                        app.startContinuousBenchmark(target, SIZES_KB[sizeIndex], mode)
                                     },
                                 )
                             } else {
                                 PrimaryButton(
                                     text = if (benchRunning) "Transferring..." else "Run ${SIZE_TABS[sizeIndex]} Once",
                                     icon = Icons.Zap,
-                                    enabled = !benchRunning,
+                                    enabled = !benchRunning && benchAvailable,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
                                         scope.launch {
-                                            val res = app.runBenchmark(effectiveBenchTarget, SIZES_KB[sizeIndex], mode)
+                                            val res = app.runBenchmark(target, SIZES_KB[sizeIndex], mode)
                                             if (res.error != null) onNotify("Failed: ${res.error}")
                                         }
                                     },
@@ -487,21 +479,21 @@ fun DataStreamTab(
                             Chip(
                                 label = "PC Hub",
                                 icon = Icons.Monitor,
-                                selected = effectiveEventTarget == Target.PC,
+                                selected = streamTarget == Target.PC,
                                 onClick = { app.setStreamTarget(Target.PC) },
                             )
                             otherPeers.forEach { p ->
                                 Chip(
                                     label = app.displayNameFor(p.peerId, p.appName),
                                     icon = platformIcon(p.platform),
-                                    selected = effectiveEventTarget == p.peerId,
+                                    selected = streamTarget == p.peerId,
                                     onClick = { app.setStreamTarget(p.peerId) },
                                 )
                             }
                             Chip(
                                 label = "All (${otherPeers.size + 1})",
                                 icon = Icons.Radio,
-                                selected = effectiveEventTarget == Target.ALL,
+                                selected = streamTarget == Target.ALL,
                                 onClick = { app.setStreamTarget(Target.ALL) },
                             )
                         }
@@ -535,9 +527,10 @@ fun DataStreamTab(
                         } else {
                             PrimaryButton(
                                 text = "Start Stream -> $eventTargetLabel",
+                                enabled = eventAvailable,
                                 icon = Icons.Play,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { app.startLiveStream(streamRateHz, effectiveEventTarget) },
+                                onClick = { app.startLiveStream(streamRateHz, streamTarget) },
                             )
                         }
 

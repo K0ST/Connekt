@@ -48,6 +48,26 @@ import java.io.OutputStream
 class PublicApiParityContractTest {
 
     @Test
+    fun onlyTargetFirstMethodsAcceptADestination() {
+        val methods = ConnektChannel::class.java.declaredMethods.filterNot { it.isSynthetic }
+        val destinations = setOf(String::class.java, Collection::class.java)
+        for (method in methods) {
+            when (method.name) {
+                "send", "post", "request", "requestAsync", "broadcast" ->
+                    assertFalse(method.toString(), method.parameterTypes.drop(1).any { it in destinations })
+                "sendTo", "postTo" ->
+                    assertTrue(method.toString(), method.parameterTypes.first() in destinations)
+                "requestTo", "requestToAsync" ->
+                    assertEquals(method.toString(), String::class.java, method.parameterTypes.first())
+            }
+        }
+        // Java callers can omit both the payload and the timeout.
+        val callback = Function1::class.java
+        ConnektChannel::class.java.getMethod("requestAsync", callback, callback)
+        ConnektChannel::class.java.getMethod("requestToAsync", String::class.java, callback, callback)
+    }
+
+    @Test
     fun optionalAppIdDerivesTheSameDevicePortAsTheHubUnlessOverridden() {
         assertEquals(19527, ConnektConfig().adbReversePort)
         assertEquals(19527, ConnektConfig(appId = "  ").adbReversePort)
@@ -299,25 +319,49 @@ class PublicApiParityContractTest {
         Connekt.stop()
 
         val ch: ConnektChannel = Connekt.channel("demo")
-        val p1: Boolean = ch.post(ByteArray(0))
-        val p2: Boolean = ch.post("text", Target.ALL)
-        val p3: Boolean = ch.post(Payload.EMPTY, Target.PC)
-        val p4: Boolean = ch.post(ByteArray(0), listOf("a", "b"))
-        val p5: Boolean = ch.post("text", listOf("a", "b"))
-        val p6: Boolean = ch.post(Payload.EMPTY, listOf("a", "b"))
+        val peers = listOf("a", "b")
+        val bytes = byteArrayOf(1)
+        val payload = Payload.of("text")
+        val p1: Boolean = ch.post(data = bytes)
+        val p2: Boolean = ch.post("text")
+        val p3: Boolean = ch.post(payload)
+        val p4: Boolean = ch.postTo(to = "a", data = bytes)
+        val p5: Boolean = ch.postTo(Target.ALL, "text")
+        val p6: Boolean = ch.postTo("a", payload)
+        val p7: Boolean = ch.postTo(peers, bytes)
+        val p8: Boolean = ch.postTo(peers, "text")
+        val p9: Boolean = ch.postTo(peers, payload)
 
-        ch.send(ByteArray(0))
-        ch.send("text", Target.PC)
-        ch.send(Payload.EMPTY, Target.ALL)
-        ch.send(ByteArray(0), listOf("a", "b"))
-        ch.send("text", listOf("a", "b"))
-        ch.send(Payload.EMPTY, listOf("a", "b"))
+        ch.send(bytes)
+        ch.send(data = "text")
+        ch.send(payload)
+        ch.sendTo("a", bytes)
+        ch.sendTo(to = "a", data = "text")
+        ch.sendTo(Target.ALL, payload)
+        ch.sendTo(peers, bytes)
+        ch.sendTo(peers, "text")
+        ch.sendTo(peers, payload)
+        ch.broadcast(bytes)
+        ch.broadcast("text")
+        ch.broadcast(data = payload)
 
         val r1: Payload = ch.request()
-        val r2: Payload = ch.request("ping", Target.PC, 1_000L)
-        val r3: Payload = ch.request(Payload.EMPTY, Target.PC, 1_000L)
-        ch.requestAsync(ByteArray(0), Target.PC, 1_000L, onSuccess = {}, onError = {})
-        ch.requestAsync("ping", onSuccess = {}, onError = {})
+        val r2: Payload = ch.request(data = "ping", timeoutMs = 1_000L)
+        val r3: Payload = ch.request(payload)
+        val r4: Payload = ch.request(bytes)
+        val r5: Payload = ch.requestTo("a")
+        val r6: Payload = ch.requestTo(to = "a", data = "ping", timeoutMs = 1_000L)
+        val r7: Payload = ch.requestTo("a", payload)
+        val r8: Payload = ch.requestTo("a", bytes)
+
+        ch.requestAsync(onSuccess = {}, onError = {})
+        ch.requestAsync(bytes, 1_000L, onSuccess = {}, onError = {})
+        ch.requestAsync(data = "ping", onSuccess = {}, onError = {})
+        ch.requestAsync(payload, onSuccess = {}, onError = {})
+        ch.requestToAsync("a", onSuccess = {}, onError = {})
+        ch.requestToAsync("a", bytes, 1_000L, onSuccess = {}, onError = {})
+        ch.requestToAsync(to = "a", data = "ping", onSuccess = {}, onError = {})
+        ch.requestToAsync("a", payload, onSuccess = {}, onError = {})
 
         val s1: Subscription = ch.onMessage {}
         val s2: Subscription = ch.onRequest { Payload.EMPTY }

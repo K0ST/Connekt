@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import zlib
 
 // MARK: - Friendly Random English Names (Parity with Android PeerNames)
 
@@ -38,23 +39,10 @@ enum PeerNames {
 // MARK: - IEEE 802.3 CRC32 & Byte Formatting
 
 enum CRC32 {
-    private static let table: [UInt32] = {
-        (0..<256).map { i -> UInt32 in
-            var c = UInt32(i)
-            for _ in 0..<8 {
-                c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
-            }
-            return c
-        }
-    }()
-
     static func compute(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFFFFFF
-        for byte in data {
-            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
-            crc = table[idx] ^ (crc >> 8)
+        data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            UInt32(zlib.crc32_z(0, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count))
         }
-        return crc ^ 0xFFFFFFFF
     }
 
     static func hex(_ data: Data) -> String {
@@ -641,6 +629,16 @@ enum BenchmarkMode: Int, CaseIterable {
         case .upload: return "Upload"
         case .roundTrip: return "Round-trip"
         }
+    }
+
+    func verify(reply: Data, payload: Data, expectedCRC: String) -> Bool {
+        if self == .roundTrip { return reply == payload }
+        struct Receipt: Decodable {
+            let bytes: Int
+            let crc32: String
+        }
+        guard let receipt = try? JSONDecoder().decode(Receipt.self, from: reply) else { return false }
+        return receipt.bytes == payload.count && receipt.crc32.lowercased() == expectedCRC.lowercased()
     }
 
     var channel: String {

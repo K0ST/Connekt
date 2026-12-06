@@ -164,13 +164,11 @@ internal class WebSocketFrameConnection private constructor(
             random.nextBytes(mask)
             output.write(mask)
 
-            val maskedPayload = ByteArray(len)
-            for (i in 0 until len) {
-                maskedPayload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+            // This is a fresh encoding or a consumed control frame, never the replay buffer.
+            for (i in payload.indices) {
+                payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
             }
-            if (len > 0) {
-                output.write(maskedPayload)
-            }
+            if (len > 0) output.write(payload)
             output.flush()
         }
     }

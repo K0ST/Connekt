@@ -62,6 +62,7 @@ final class DemoStore: ObservableObject {
     private var rxWindowCount: Int64 = 0
     private var videoBroadcastTask: Task<Void, Never>? = nil
     private var videoFrameQueue: ConflatedVideoFrameQueue? = nil
+    private var incomingVideoStream: InboundStream?
     private let demoLabel = "ConnektIOS"
 
     static let apiLangWires = ["swift", "kotlin", "ts", "python", "rust"]
@@ -90,6 +91,15 @@ final class DemoStore: ObservableObject {
             return peer.appName
         }
         return fallback.isEmpty ? peerId : fallback
+    }
+
+    // A disappearing peer must never redirect a transfer to the PC or a broadcast.
+    func canSend(to target: String) -> Bool {
+        if target == Target.pc || target == Target.all || peers.contains(where: { $0.peerId == target }) {
+            return true
+        }
+        showToast("Selected device is offline. Choose another target.")
+        return false
     }
 
     func showToast(_ message: String) {
@@ -182,11 +192,11 @@ final class DemoStore: ObservableObject {
             myName = fresh
             peerAliases[Connekt.peerId] = fresh
             if let data = try? JSONSerialization.data(withJSONObject: ["peer_id": Connekt.peerId, "name": fresh]) {
-                Connekt.channel("peer_alias").post(data, to: Target.all)
+                Connekt.channel("peer_alias").postTo(Target.all, data)
             }
         } else if peerAliases[Connekt.peerId] == mine {
             if let data = try? JSONSerialization.data(withJSONObject: ["peer_id": Connekt.peerId, "name": mine]) {
-                Connekt.channel("peer_alias").post(data, to: Target.all)
+                Connekt.channel("peer_alias").postTo(Target.all, data)
             }
         }
     }
@@ -379,11 +389,11 @@ final class DemoStore: ObservableObject {
             Task { @MainActor [weak self] in
                 self?.recordLog(.inReq, channel: "relay_test", peer: req.src, summary: "Relaying echo to \(target): '\(text)'")
             }
-            return try await Connekt.channel("echo").request(text, to: target, timeoutMs: 4_000)
+            return try await Connekt.channel("echo").requestTo(target, text, timeoutMs: 4_000)
         }
 
         Connekt.channel("trigger_log").onRequest { [weak self] req in
-            try await Connekt.channel("log").send("ConnektIOS:\(req.text)", to: Target.pc)
+            try await Connekt.channel("log").send("ConnektIOS:\(req.text)")
             Task { @MainActor [weak self] in
                 self?.recordLog(.outData, channel: "log", peer: Target.pc, summary: "Triggered log: ConnektIOS:\(req.text)")
             }
@@ -421,6 +431,9 @@ final class DemoStore: ObservableObject {
 
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("connekt_file_drop", isDirectory: true)
             let dstUrl = dir.appendingPathComponent("\(UUID().uuidString)_\(safeName)")
+            // A full byte count can arrive before the sender finishes or cancels.
+            let incoming = dir.appendingPathComponent("incoming", isDirectory: true)
+            let partialUrl = incoming.appendingPathComponent(dstUrl.lastPathComponent)
 
             let startNs = DispatchTime.now().uptimeNanoseconds
             var totalBytes: Int64 = 0
@@ -428,10 +441,10 @@ final class DemoStore: ObservableObject {
             var created = false
 
             do {
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                try Data().write(to: dstUrl, options: .withoutOverwriting)
+                try FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
+                try Data().write(to: partialUrl, options: .withoutOverwriting)
                 created = true
-                let handle = try FileHandle(forWritingTo: dstUrl)
+                let handle = try FileHandle(forWritingTo: partialUrl)
                 var closed = false
                 defer { if !closed { try? handle.close() } }
                 for try await chunk in stream.chunks {
@@ -457,6 +470,7 @@ final class DemoStore: ObservableObject {
                 if let expectedSize, expectedSize >= 0, totalBytes != expectedSize {
                     throw ConnektError(.invalidRequest, "Expected \(expectedSize) bytes, received \(totalBytes)")
                 }
+                try FileManager.default.moveItem(at: partialUrl, to: dstUrl)
                 let elapsedS = max(Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000_000.0, 0.001)
                 let mbps = (Double(totalBytes) / (1024.0 * 1024.0)) / elapsedS
                 await MainActor.run { [weak self, totalBytes] in
@@ -479,7 +493,7 @@ final class DemoStore: ObservableObject {
                 }
             } catch {
                 stream.cancel(reason: "File transfer failed")
-                if created { try? FileManager.default.removeItem(at: dstUrl) }
+                if created { try? FileManager.default.removeItem(at: partialUrl) }
                 await MainActor.run { [weak self] in
                     self?.fileDropProgress = nil
                     self?.recordLog(.error, channel: "file_drop", peer: stream.src, summary: "File drop failed: \(error.localizedDescription)")
@@ -496,6 +510,7 @@ final class DemoStore: ObservableObject {
             let sid: Int64 = await MainActor.run { [weak self] in
                 guard let self else { return 0 }
                 self.clearVideoStream()
+                self.incomingVideoStream = stream
                 let id = self.nextId()
                 self.videoStreamState = VideoStreamState(
                     sessionId: id,
@@ -510,6 +525,10 @@ final class DemoStore: ObservableObject {
                 return id
             }
 
+            guard sid != 0 else {
+                stream.cancel(reason: "Video receiver closed")
+                return
+            }
             let parser = LiveFrameParser()
             var windowStartNs = DispatchTime.now().uptimeNanoseconds
             var windowBytes: Int64 = 0
@@ -560,6 +579,7 @@ final class DemoStore: ObservableObject {
             }
             await MainActor.run { [weak self] in
                 guard let self, self.videoStreamState.sessionId == sid else { return }
+                self.incomingVideoStream = nil
                 self.videoStreamState = VideoStreamState()
                 self.showToast("Video stream ended")
             }
@@ -571,7 +591,7 @@ final class DemoStore: ObservableObject {
     func broadcastTheme(_ dark: Bool) {
         darkTheme = dark
         let body = "{\"theme\":\"\(dark ? "dark" : "light")\"}"
-        Connekt.channel("theme_sync").post(body, to: Target.all)
+        Connekt.channel("theme_sync").postTo(Target.all, body)
         recordPulse(.outData, peer: Target.all, channel: "theme_sync", sizeBytes: body.utf8.count)
     }
 
@@ -587,7 +607,7 @@ final class DemoStore: ObservableObject {
             "api_lang": Self.apiLangWires[min(a, Self.apiLangWires.count - 1)],
         ]
         if let data = try? JSONSerialization.data(withJSONObject: obj) {
-            Connekt.channel("scene_sync").post(data, to: Target.all)
+            Connekt.channel("scene_sync").postTo(Target.all, data)
         }
     }
 
@@ -642,7 +662,7 @@ final class DemoStore: ObservableObject {
         let ch = channel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "chat" : channel.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = displayName(for: target)
         do {
-            try await Connekt.channel(ch).send(text, to: target)
+            try await Connekt.channel(ch).sendTo(target, text)
             recordLog(.outData, channel: ch, peer: target, summary: String(text.prefix(160)), sizeBytes: text.utf8.count)
             let item = HubFeedItem(
                 id: nextId(),
@@ -669,6 +689,7 @@ final class DemoStore: ObservableObject {
                 isError: true
             )
             hubFeed.insert(item, at: 0)
+            if hubFeed.count > 30 { hubFeed.removeLast() }
             return false
         }
     }
@@ -680,7 +701,7 @@ final class DemoStore: ObservableObject {
         // Emit outbound request pulse immediately so user sees iOS -> Hub (-> peer) on tap
         recordPulse(.outReq, peer: target, channel: ch, sizeBytes: max(1, text.utf8.count))
         do {
-            let resp = try await Connekt.channel(ch).request(text, to: target, timeoutMs: 6_000)
+            let resp = try await Connekt.channel(ch).requestTo(target, text, timeoutMs: 6_000)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
             recordLog(.outReq, channel: ch, peer: target, summary: String(format: "Reply (%.1fms): %@", ms, String(resp.text.prefix(140))), sizeBytes: resp.size, emitPulse: false)
             // Stagger inbound reply pulse so round-trip visibly bounces back from target -> Hub -> iOS
@@ -713,55 +734,45 @@ final class DemoStore: ObservableObject {
                 isError: true
             )
             hubFeed.insert(item, at: 0)
+            if hubFeed.count > 30 { hubFeed.removeLast() }
             return item
         }
     }
 
     // MARK: - File Drop Outbound
 
-    func sendFileDrop(data: Data, filename: String, mime: String, target: String) async {
+    func sendFileDrop(_ source: FileDropSource, filename: String, mime: String, target: String) async {
+        guard canSend(to: target) else { return }
         let label = displayName(for: target)
-        let meta: [String: String] = [
-            "filename": filename,
-            "mime": mime,
-            "size": "\(data.count)",
-            "source": demoLabel,
-        ]
+        let meta = ["filename": filename, "mime": mime, "source": demoLabel]
         let startNs = DispatchTime.now().uptimeNanoseconds
-        fileDropProgress = FileDropProgress(title: "Sending \(filename)...", fraction: 0.05, rateLabel: "...")
+        fileDropProgress = FileDropProgress(title: "Sending \(filename)...", fraction: 0, rateLabel: "...")
         do {
-            let out = try await Connekt.channel("file_drop").openStream(to: target, meta: meta)
-            let step = 64 * 1024
-            var offset = 0
-            while offset < data.count {
-                let end = min(data.count, offset + step)
-                try await out.write(data.subdata(in: offset..<end))
-                offset = end
+            let bytes = try await source.send(to: target, meta: meta) { [weak self] offset, size in
                 let elapsedS = max(Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000_000.0, 0.001)
                 let mbps = (Double(offset) / (1024.0 * 1024.0)) / elapsedS
-                fileDropProgress = FileDropProgress(
+                self?.fileDropProgress = FileDropProgress(
                     title: "Sending \(filename)...",
-                    fraction: Double(offset) / Double(max(1, data.count)),
+                    fraction: Double(offset) / Double(max(1, size)),
                     rateLabel: String(format: "%.1f MB/s", mbps)
                 )
             }
-            out.close()
             let elapsedS = max(Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000_000.0, 0.001)
-            let mbps = (Double(data.count) / (1024.0 * 1024.0)) / elapsedS
+            let mbps = (Double(bytes) / (1024.0 * 1024.0)) / elapsedS
             fileDropProgress = nil
             let item = FileDropItem(
                 id: nextId(),
                 direction: "OUT",
                 filename: filename,
                 mime: mime,
-                bytes: Int64(data.count),
+                bytes: bytes,
                 mbps: mbps,
                 peerLabel: label,
                 fileURL: nil
             )
             fileDropItems.insert(item, at: 0)
             if fileDropItems.count > 20 { fileDropItems.removeLast() }
-            recordLog(.outData, channel: "file_drop", peer: target, summary: "Sent \(filename) (\(formatBytes(Int64(data.count))), \(String(format: "%.1f", mbps)) MB/s)", sizeBytes: data.count)
+            recordLog(.outData, channel: "file_drop", peer: target, summary: "Sent \(filename) (\(formatBytes(bytes)), \(String(format: "%.1f", mbps)) MB/s)", sizeBytes: Int(clamping: bytes))
             showToast("Sent \(filename) to \(label)")
         } catch {
             fileDropProgress = nil
@@ -790,12 +801,14 @@ final class DemoStore: ObservableObject {
             NSString(string: "0-RTT 64 KiB Binary Stream").draw(at: CGPoint(x: 70, y: 195), withAttributes: subAttrs)
         }
         guard let png = img.pngData() else { return }
-        await sendFileDrop(data: png, filename: "connekt-ios-\(Int(Date().timeIntervalSince1970) % 10000).png", mime: "image/png", target: target)
+        await sendFileDrop(.data(png), filename: "connekt-ios-\(Int(Date().timeIntervalSince1970) % 10000).png", mime: "image/png", target: target)
     }
 
     // MARK: - Video Stream Broadcast (Real Local Video Live Frame Mirror over ADBF)
 
     func clearVideoStream() {
+        incomingVideoStream?.cancel(reason: "Video receiver closed")
+        incomingVideoStream = nil
         videoFrameQueue?.finish()
         videoFrameQueue = nil
         videoBroadcastTask?.cancel()
@@ -804,6 +817,7 @@ final class DemoStore: ObservableObject {
     }
 
     func startVideoBroadcast(fileURL: URL, filename: String, target: String, targetLabel: String) {
+        guard canSend(to: target) else { return }
         clearVideoStream()
         let sid = nextId()
         let cleanName = filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "video.mp4" : filename
@@ -902,25 +916,25 @@ final class DemoStore: ObservableObject {
     func sendArenaVel(vx: Double, vy: Double) {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
         let body = String(format: "{\"k\":\"vel\",\"vx\":%.4f,\"vy\":%.4f,\"ts\":%lld}", locale: Self.posixLocale, vx, vy, ts)
-        Connekt.channel("game_in").post(body, to: Target.pc)
+        Connekt.channel("game_in").post(body)
     }
 
     func sendArenaCharge(_ value: Double) {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
         let clamped = max(0, min(1, value))
         let body = String(format: "{\"k\":\"chg\",\"v\":%.2f,\"ts\":%lld}", locale: Self.posixLocale, clamped, ts)
-        Connekt.channel("game_in").post(body, to: Target.pc)
+        Connekt.channel("game_in").post(body)
     }
 
     func sendArenaFire(power: Double) {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
         let clamped = max(0, min(1, power))
         let body = String(format: "{\"k\":\"fire\",\"p\":%.2f,\"ts\":%lld}", locale: Self.posixLocale, clamped, ts)
-        Connekt.channel("game_in").post(body, to: Target.pc)
+        Connekt.channel("game_in").post(body)
     }
 
     func sendArenaCtl(_ action: String) {
-        Connekt.channel("game_in").post("{\"k\":\"ctl\",\"a\":\"\(action)\"}", to: Target.pc)
+        Connekt.channel("game_in").post("{\"k\":\"ctl\",\"a\":\"\(action)\"}")
     }
 
     func resetArenaState() {
@@ -933,31 +947,30 @@ final class DemoStore: ObservableObject {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
         let clamped = max(0.05, min(0.95, pos))
         let body = String(format: "{\"k\":\"pad\",\"p\":%.4f,\"ts\":%lld}", locale: Self.posixLocale, clamped, ts)
-        Connekt.channel("pong_in").post(body, to: Target.pc)
+        Connekt.channel("pong_in").post(body)
     }
 
     func sendPongSmash() {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
-        Connekt.channel("pong_in").post("{\"k\":\"smash\",\"ts\":\(ts)}", to: Target.pc)
+        Connekt.channel("pong_in").post("{\"k\":\"smash\",\"ts\":\(ts)}")
     }
 
     func sendPongCtl(_ action: String) {
-        Connekt.channel("pong_in").post("{\"k\":\"ctl\",\"a\":\"\(action)\"}", to: Target.pc)
+        Connekt.channel("pong_in").post("{\"k\":\"ctl\",\"a\":\"\(action)\"}")
     }
 
     // MARK: - Benchmark & Live Events
 
     private func makeBenchPayload(sizeKb: Int) -> Data {
-        let count = sizeKb * 1024
-        var bytes = [UInt8](repeating: 0, count: count)
-        for i in 0..<count {
-            bytes[i] = UInt8((i &* 31 &+ 17) & 0xFF)
-        }
-        return Data(bytes)
+        // The benchmark's byte pattern repeats every 256 bytes.
+        let pattern = Data((0..<256).map { UInt8(($0 * 31 + 17) & 0xFF) })
+        var bytes = Data(capacity: sizeKb * 1024)
+        for _ in 0..<(sizeKb * 4) { bytes.append(pattern) }
+        return bytes
     }
 
     func runSingleBenchmark(target: String, sizeKb: Int, mode: BenchmarkMode) async {
-        guard !benchRunning else { return }
+        guard !benchRunning, canSend(to: target) else { return }
         benchRunning = true
         defer { benchRunning = false }
 
@@ -968,19 +981,9 @@ final class DemoStore: ObservableObject {
 
         let startNs = DispatchTime.now().uptimeNanoseconds
         do {
-            let reply = try await Connekt.channel(mode.channel).request(payload, to: target, timeoutMs: 12_000)
+            let reply = try await Connekt.channel(mode.channel).requestTo(target, payload, timeoutMs: 12_000)
             let elapsedMs = max(Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0, 0.01)
-            let verified: Bool
-            if mode == .upload {
-                if let obj = try? JSONSerialization.jsonObject(with: reply.bytes) as? [String: Any],
-                   let gotCrc = obj["crc32"] as? String {
-                    verified = (gotCrc.lowercased() == expectedCrc.lowercased())
-                } else {
-                    verified = true
-                }
-            } else {
-                verified = (reply.bytes.count == payload.count && CRC32.hex(reply.bytes) == expectedCrc)
-            }
+            let verified = mode.verify(reply: reply.bytes, payload: payload, expectedCRC: expectedCrc)
             let effectiveBytes = mode == .roundTrip ? Double(payload.count) * 2.0 : Double(payload.count)
             let mbps = (effectiveBytes / (1024.0 * 1024.0)) / (elapsedMs / 1000.0)
             let res = BenchResult(
@@ -1015,11 +1018,13 @@ final class DemoStore: ObservableObject {
                 error: error.localizedDescription
             )
             benchHistory.insert(res, at: 0)
+            if benchHistory.count > 12 { benchHistory.removeLast() }
             showToast("Benchmark failed: \(error.localizedDescription)")
         }
     }
 
     func startContinuousBenchmark(target: String, sizeKb: Int, mode: BenchmarkMode) {
+        guard canSend(to: target) else { return }
         stopContinuousBenchmark()
         let activeTransport: String
         if case .connected(let t, _) = connectionState { activeTransport = t.wireName } else { activeTransport = "offline" }
@@ -1042,19 +1047,10 @@ final class DemoStore: ObservableObject {
             while !Task.isCancelled {
                 let t0 = DispatchTime.now().uptimeNanoseconds
                 do {
-                    let reply = try await Connekt.channel(mode.channel).request(payload, to: target, timeoutMs: 12_000)
+                    let reply = try await Connekt.channel(mode.channel).requestTo(target, payload, timeoutMs: 12_000)
+                    guard !Task.isCancelled else { return }
                     let rttMs = max(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0, 0.1)
-                    let verified: Bool
-                    if mode == .upload {
-                        if let obj = try? JSONSerialization.jsonObject(with: reply.bytes) as? [String: Any],
-                           let gotCrc = obj["crc32"] as? String {
-                            verified = (gotCrc.lowercased() == expectedCrc.lowercased())
-                        } else {
-                            verified = true
-                        }
-                    } else {
-                        verified = (reply.bytes.count == payload.count && CRC32.hex(reply.bytes) == expectedCrc)
-                    }
+                    let verified = mode.verify(reply: reply.bytes, payload: payload, expectedCRC: expectedCrc)
                     let roundBytes = mode == .roundTrip ? Int64(payload.count) * 2 : Int64(payload.count)
                     totalBytes += roundBytes
                     iterations += 1
@@ -1081,6 +1077,7 @@ final class DemoStore: ObservableObject {
                         error: nil
                     )
                 } catch {
+                    guard !Task.isCancelled else { return }
                     self?.continuousBench.running = false
                     self?.continuousBench.error = error.localizedDescription
                     break
@@ -1137,6 +1134,7 @@ final class DemoStore: ObservableObject {
     }
 
     func startLiveEvents(rateHz: Int, target: String) {
+        guard canSend(to: target) else { return }
         stopLiveEvents()
         streamRateHz = max(1, min(60, rateHz))
         streamTarget = target
@@ -1149,7 +1147,7 @@ final class DemoStore: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { break }
                 let body = "{\"seq\":\(seq),\"from\":\"\(self.myName)\",\"ts\":\(Int64(Date().timeIntervalSince1970 * 1000))}"
-                let ok = Connekt.channel("live_events").post(body, to: self.streamTarget)
+                let ok = Connekt.channel("live_events").postTo(self.streamTarget, body)
                 if ok {
                     self.streamSentCount += 1
                     let item = LiveEventItem(
@@ -1345,5 +1343,68 @@ final class ConflatedVideoFrameQueue: @unchecked Sendable {
         waiter = nil
         lock.unlock()
         cont?.resume(returning: nil)
+    }
+}
+
+// File I/O runs away from the main actor. Keep only one chunk in memory for
+// files selected from Files or Photos, and update the UI at most every 80 ms.
+enum FileDropSource: Sendable {
+    case file(URL)
+    case data(Data)
+
+    func send(
+        to target: String,
+        meta: [String: String],
+        progress: @MainActor @Sendable (Int64, Int64) -> Void
+    ) async throws -> Int64 {
+        let size: Int64
+        let next: () throws -> Data?
+        var handle: FileHandle?
+        defer { try? handle?.close() }
+        switch self {
+        case .file(let url):
+            let file = try FileHandle(forReadingFrom: url)
+            handle = file
+            guard let length = Int64(exactly: try file.seekToEnd()) else {
+                throw ConnektError(.invalidRequest, "File is too large")
+            }
+            try file.seek(toOffset: 0)
+            size = length
+            next = { try autoreleasepool { try file.read(upToCount: defaultStreamChunkSize) } }
+        case .data(let data):
+            size = Int64(data.count)
+            var offset = data.startIndex
+            next = {
+                guard offset < data.endIndex else { return nil }
+                let start = offset
+                offset += min(defaultStreamChunkSize, data.endIndex - offset)
+                return Data(data[start..<offset])
+            }
+        }
+
+        var metadata = meta
+        metadata["size"] = String(size)
+        let out = try await Connekt.channel("file_drop").openStream(to: target, meta: metadata)
+        var sent: Int64 = 0
+        var lastUpdate = DispatchTime.now().uptimeNanoseconds
+        do {
+            while let chunk = try next(), !chunk.isEmpty {
+                try Task.checkCancellation()
+                try await out.write(chunk)
+                sent += Int64(chunk.count)
+                let now = DispatchTime.now().uptimeNanoseconds
+                if now - lastUpdate >= 80_000_000 {
+                    await progress(sent, size)
+                    lastUpdate = now
+                }
+            }
+            try Task.checkCancellation()
+            guard sent == size else { throw ConnektError(.invalidRequest, "File changed during transfer") }
+            out.close()
+            return sent
+        } catch {
+            out.abort(reason: "File transfer interrupted")
+            throw error
+        }
     }
 }

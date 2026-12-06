@@ -32,6 +32,8 @@ const INDEX_HTML: &str = include_str!("../../../examples/web-demo/index.html");
 const MOBILE_HTML: &str = include_str!("../../../examples/web-demo/mobile.html");
 #[cfg(feature = "web-ui")]
 const DEMO_RENDERERS_JS: &str = include_str!("../../../examples/web-demo/demo-renderers.js");
+#[cfg(feature = "web-ui")]
+const FILE_DROP_JS: &str = include_str!("../../../examples/web-demo/demo/file-drop.js");
 
 /// Default maximum total queued outbound bytes per Control API WebSocket client (16 MiB).
 pub const DEFAULT_CONTROL_WS_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
@@ -310,7 +312,19 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
     #[cfg(feature = "web-ui")]
     let device_router = device_router
         .route("/m", get(serve_mobile_h5))
-        .route("/demo/renderers.js", get(serve_demo_renderers_js));
+        .route("/demo/renderers.js", get(serve_demo_renderers_js))
+        .route(
+            "/demo/file-drop.js",
+            get(|| async {
+                (
+                    [(
+                        header::CONTENT_TYPE,
+                        "application/javascript; charset=utf-8",
+                    )],
+                    FILE_DROP_JS,
+                )
+            }),
+        );
 
     let device_router = device_router.layer(device_cors);
 

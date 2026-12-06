@@ -5,40 +5,81 @@ Pure Kotlin Android SDK (zero NDK dependencies, `minSdk = 21`) with ADB USB reve
 ## Modules
 
 - **`connekt-sdk`** (`dev.mobra.connekt:connekt-sdk`): Full Android communication SDK with automatic `ContentProvider` initialization over ADB and reliable USB ↔ LAN session failover.
-- **`connekt-sdk-no-op`** (`dev.mobra.connekt:connekt-sdk-no-op`): Zero-overhead release stub mirroring 100% of the public API surface (1:1 parity verified by a shared compile-time contract suite) with zero `<uses-permission>`, zero `<provider>`, and zero runtime cost.
+- **`connekt-sdk-no-op`** (`dev.mobra.connekt:connekt-sdk-no-op`) exposes the same public calls in release builds without adding permissions, a provider, or a network connection. `post` and `postTo` return `false`. Sends and broadcasts do nothing. Requests and opening streams fail with `PEER_OFFLINE`.
 
-## Installation (Maven Central)
+## Use the current source
+
+The routing methods below are available in this checkout. The `v0.1.0` release predates these changes. To follow along, use the [Android demo](../../examples/android-demo/settings.gradle.kts) or include the SDK in your own build.
+
+Add the following to your app's `settings.gradle.kts`. Adjust the relative path to point to the repository's `clients/android` directory.
+
+```kotlin
+includeBuild("../Connekt/clients/android") {
+    dependencySubstitution {
+        substitute(module("dev.mobra.connekt:connekt-sdk")).using(project(":connekt-sdk"))
+        substitute(module("dev.mobra.connekt:connekt-sdk-no-op")).using(project(":connekt-sdk-no-op"))
+    }
+}
+```
+
+In `app/build.gradle.kts`, select the full SDK for debug builds and the no-op SDK for release builds. The substitution above resolves both `local` dependencies from source.
 
 ```kotlin
 dependencies {
-    debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")
-    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:0.1.0")
+    debugImplementation("dev.mobra.connekt:connekt-sdk:local")
+    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:local")
 }
 ```
 
 ## Quick Start
 
+Start the [Hub](../../README.md) on your computer and connect an Android device with USB debugging enabled. Debug builds start the SDK automatically. If you set an `appId`, use the same value on both ends.
+
 ```kotlin
 import dev.mobra.connekt.Connekt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
-// 1. Message (fire-and-forget or reliable send)
-Connekt.channel("telemetry").post("""{"fps":60}""")
+// Returns false if the message could not be queued.
+fun reportFps(fps: Int) = Connekt.channel("telemetry").post("""{"fps":$fps}""")
 
-// 2. Request / Response
-val response = Connekt.channel("echo").request("ping")
+// Call from a coroutine with a matching PC request handler.
+suspend fun ping() = Connekt.channel("echo").request("ping").text
 
-// 3. Binary Stream
-val out = Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png"))
-try {
-    file.inputStream().use { out.writeFrom(it) }
-    out.close()
-} catch (t: Throwable) {
-    out.abort("File transfer failed")
-    throw t
+// File reads can block. Keep them off the main thread.
+suspend fun upload(file: File) = withContext(Dispatchers.IO) {
+    val out = Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png"))
+    try {
+        file.inputStream().use { out.writeFrom(it) }
+        out.close()
+    } catch (t: Throwable) {
+        out.abort("File transfer failed")
+        throw t
+    }
 }
 ```
 
+Only call `out.close()` after a successful upload. Wrapping the outbound stream itself in `use` would signal success even if a file read failed.
+
+## Choose the destination
+
+Each channel accepts a `String`, `ByteArray`, or `Payload`. Methods ending in `To` take the destination first. Calls without a destination go to the computer.
+
+| Destination | Wait for a write | Queue immediately | Wait for a reply |
+| --- | --- | --- | --- |
+| Computer | `send(data)` | `post(data)` | `request(data)` |
+| One peer | `sendTo(id, data)` | `postTo(id, data)` | `requestTo(id, data)` |
+| Selected peers | `sendTo(ids, data)` | `postTo(ids, data)` | — |
+| Everyone | `broadcast(data)` | `postTo(Target.ALL, data)` | — |
+
+A request can omit its payload and use the configured timeout, as in `request()` or `requestTo(id)`. For callbacks use `requestAsync` for the computer and `requestToAsync` for one peer. You can still pass `Target.ALL` to `sendTo` when the target comes from a user selection. File transfers keep `openStream(to, meta)`.
+
+See the [Android guide](../../docs/sdks/android.md) for peer selection, callbacks, and stream examples.
+
 ## Configuration & Reliable Failover
+
+For a custom setup, call `Connekt.init` in `Application.onCreate` before registering listeners. Set `lanAutoSwitch = LanAutoSwitch.OFF` to disable automatic Wi-Fi connections. Explicit URLs still work.
 
 ```kotlin
 import dev.mobra.connekt.Connekt
@@ -62,6 +103,8 @@ Connekt.init(context) {
   - Caller-supplied `ByteArray` buffers are defensively copied at SDK boundaries (`Payload`, `send`, `post`, `request`, `requestAsync`, `OutboundStream.write`/`tryWrite`), so mutating or reusing buffers after a call never corrupts queued or replayed frames.
   - Payloads larger than **16 MiB** or encoded JSON route headers larger than **65,535 bytes** fail synchronously with `ConnektException(ErrorCode.INVALID_REQUEST)` (or return `false` for `post`) without consuming sequence numbers, polluting replay buffers, or dropping active USB/LAN links.
 - **Stream Integrity & Isolation**:
+  - Read an incoming stream once with `readTo(output)` or `chunks.collect { ... }`. A second reader gets `INVALID_REQUEST` and cannot consume data from the first.
+  - Concurrent `write` and `writeFrom` calls on one stream keep their file chunks together. `close()` stops new writes immediately and sends EOF after accepted writes finish. `tryWrite` returns `false` while another write is active.
   - `OutboundStream.tryWrite` atomically reserves outbound bulk queue capacity for all chunks before enqueuing (all-or-nothing, up to 32 × 64 KiB = 2 MiB at default chunk size). Use suspending `write` / `writeFrom` for larger payloads.
   - Mid-stream disconnect, remote error, or local `InboundStream.cancel()` / `reject()` fails `readTo` / `chunks` with `ConnektException` (`ErrorCode.STREAM_CANCELLED` for local cancel/reject) — truncated transfers never return as a clean EOF, while normal 0-byte empty streams still complete cleanly.
   - Slow inbound stream buffers are bounded (128 chunks / 8 MiB max) and non-blocking on the dispatch loop: an overflowing stream is cancelled with `STREAM_CANCELLED` without blocking RPCs, events, or sibling streams. Out-of-order reliable receive buffering is bounded to **16 MiB**.

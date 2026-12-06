@@ -1075,6 +1075,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <script src="/demo/file-drop.js"></script>
   <script type="module">
     import { Connekt, Payload, Target } from '/sdk/connekt-peer.js';
     import {
@@ -1224,7 +1225,7 @@
       $('themeIcon').setAttribute('href', app.theme === 'dark' ? '#i-sun' : '#i-moon');
       try { localStorage.setItem(STORAGE_THEME_KEY, app.theme); } catch (_) {}
       if (broadcast && Connekt.isConnected) {
-        Connekt.channel('theme_sync').post(JSON.stringify({ theme: app.theme }), Target.ALL);
+        Connekt.channel('theme_sync').postTo(Target.ALL, JSON.stringify({ theme: app.theme }));
       }
     }
 
@@ -1240,7 +1241,7 @@
       if (tab === 'logs') renderLogs();
       if (tab === 'hub') renderTopology();
       if (broadcast && Connekt.isConnected) {
-        Connekt.channel('scene_sync').post(JSON.stringify({ tab, scene: app.scene }), Target.ALL);
+        Connekt.channel('scene_sync').postTo(Target.ALL, JSON.stringify({ tab, scene: app.scene }));
       }
     }
 
@@ -1257,7 +1258,7 @@
       if (scene === 'neon_pong') startPongLoop();
       else stopPongLoop();
       if (broadcast && Connekt.isConnected) {
-        Connekt.channel('scene_sync').post(JSON.stringify({ tab: 'apps', scene }), Target.ALL);
+        Connekt.channel('scene_sync').postTo(Target.ALL, JSON.stringify({ tab: 'apps', scene }));
       }
     }
 
@@ -1277,17 +1278,18 @@
       renderIconText($('peerIdBadge'), 'web', 11, `WEB \u00B7 ${app.myName || Connekt.peerId.slice(0, 8)}`);
     }
 
+    function targetAvailable(target) {
+      return target === Target.PC || target === Target.ALL || app.peers.some((p) => p.peer_id === target);
+    }
     function updateCallTarget() {
       const invalid = app.hubMode === 'request' && app.target === Target.ALL;
-      $('hubSendBtn').disabled = invalid;
+      $('hubSendBtn').disabled = invalid || !targetAvailable(app.target);
       $('hubTargetHint').hidden = !invalid;
       if (invalid) $('hubReply').hidden = true;
     }
 
     function renderTargets() {
       const others = app.peers.filter((p) => p.peer_id !== Connekt.peerId);
-      const valid = new Set([Target.PC, Target.ALL, ...others.map((p) => p.peer_id)]);
-      if (!valid.has(app.target)) app.target = Target.PC;
       updateCallTarget();
 
       const pickedPeer = others.find((p) => p.peer_id === app.target);
@@ -1295,7 +1297,7 @@
         ? 'PC Hub'
         : app.target === Target.ALL
           ? 'All (*)'
-          : peerLabel(pickedPeer) || app.target;
+          : pickedPeer ? peerLabel(pickedPeer) : 'Device offline';
       const targetPlatform = app.target === Target.PC
         ? 'pc'
         : (pickedPeer ? (pickedPeer.platform || 'other') : '');
@@ -1380,6 +1382,7 @@
     }
 
     // ---------- File Drop Helper ----------
+    const filesStore = new FileDropStore();
     function appendReceivedFile(filename, mime, size, src, blob) {
       const url = URL.createObjectURL(blob);
       const list = $('receivedFiles');
@@ -1408,6 +1411,7 @@
       dl.textContent = 'Save';
       item.append(meta, dl);
       list.prepend(item);
+      filesStore.remember({ element: item, bytes: size, blobUrl: url });
     }
 
     // ---------- Video Stream (ADBF 16-byte MJPEG Binary Parser) ----------
@@ -1655,14 +1659,14 @@
         $('arenaChargeArc').setAttribute('stroke-dashoffset', (408.4 * (1 - arena.chargeVal)).toFixed(1));
         if (now - arena.lastChargeSent > 40) {
           arena.lastChargeSent = now;
-          Connekt.channel('game_in').post(JSON.stringify({ k: 'chg', v: Number(arena.chargeVal.toFixed(2)), ts: gameTs() }), Target.PC);
+          Connekt.channel('game_in').post(JSON.stringify({ k: 'chg', v: Number(arena.chargeVal.toFixed(2)), ts: gameTs() }));
         }
       }
       if ((Math.abs(arena.joyVx) > 0.01 || Math.abs(arena.joyVy) > 0.01) && now - arena.lastVelSent > 20) {
         arena.lastVelSent = now;
         Connekt.channel('game_in').post(JSON.stringify({
           k: 'vel', vx: Number(arena.joyVx.toFixed(3)), vy: Number(arena.joyVy.toFixed(3)), ts: gameTs(),
-        }), Target.PC);
+        }));
       }
 
       // Dead-reckoning & particle simulation at display refresh rate
@@ -1961,11 +1965,15 @@
       emitTopoPulse(stream.src, true);
       addLog('STREAM', `Receiving ${filename} from ${stream.src}...`);
       try {
-        const blob = await stream.readToBlob(mime);
+        filesStore.begin(stream, stream.meta.size, { mime });
+        for await (const chunk of stream) filesStore.append(stream, chunk.bytes);
+        const blob = filesStore.finish(stream);
         appendReceivedFile(filename, mime, blob.size, stream.src, blob);
         addLog('STREAM', `Received ${filename} (${fmtBytes(blob.size)})`);
         toast(`Received ${filename}`);
       } catch (err) {
+        filesStore.discard(stream);
+        if (!stream.isFinished) stream.cancel(String(err.message || err));
         const msg = `File Drop failed: ${err.message || err}`;
         addLog('ERR', msg);
         toast(msg);
@@ -1988,8 +1996,8 @@
     Connekt.channel('stream_demo').onStream(async (stream) => {
       const receipt = (result) => {
         if (!stream.meta.receipt_id) return;
-        Connekt.channel('stream_receipt').post(
-          JSON.stringify({ receipt_id: stream.meta.receipt_id, ...result }), stream.src,
+        Connekt.channel('stream_receipt').postTo(
+          stream.src, JSON.stringify({ receipt_id: stream.meta.receipt_id, ...result }),
         );
       };
       if (stream.meta.reject === 'true') {
@@ -2056,7 +2064,7 @@
       const box = $('hubReply');
       if (app.hubMode === 'send') {
         try {
-          await Connekt.channel(app.hubCh).send(text, app.target);
+          await Connekt.channel(app.hubCh).sendTo(app.target, text);
           emitTopoPulse(app.target, false);
           box.hidden = false;
           box.textContent = `Sent DATA [${app.hubCh} -> ${app.target}]`;
@@ -2074,7 +2082,7 @@
         box.textContent = `Calling ${app.hubCh} on ${dst}...`;
         try {
           emitTopoPulse(dst, false);
-          const resp = await Connekt.channel(app.hubCh).request(text, dst, 5000);
+          const resp = await Connekt.channel(app.hubCh).requestTo(dst, text, 5000);
           emitTopoPulse(dst, true);
           const dt = (performance.now() - t0).toFixed(1);
           box.textContent = `OK (${dt} ms)\n${resp.text}`;
@@ -2094,7 +2102,7 @@
       renderStatus(Connekt.state);
       if (Connekt.isConnected) {
         app.aliases.set(Connekt.peerId, n);
-        Connekt.channel('peer_alias').post(JSON.stringify({ peer_id: Connekt.peerId, name: n }), Target.ALL);
+        Connekt.channel('peer_alias').postTo(Target.ALL, JSON.stringify({ peer_id: Connekt.peerId, name: n }));
         renderTargets();
         renderTopology();
         toast(`Renamed to ${n}`);
@@ -2115,6 +2123,7 @@
       if (!files.length) return;
       clearTimeout(hideProgressTimer);
       const target = app.target;
+      if (!targetAvailable(target)) { toast('Select a connected device'); return; }
       $('fileInput').disabled = true;
       const wrap = $('sendProgressWrap');
       const bar = $('sendProgressBar');
@@ -2148,11 +2157,11 @@
           stream.close();
           const sec = Math.max(0.001, (performance.now() - t0) / 1000);
           const mbps = (file.size / (1024 * 1024) / sec).toFixed(1);
-          nameEl.textContent = `Sent ${file.name}`;
+          nameEl.textContent = `Queued ${file.name}`;
           pctEl.textContent = '100%';
           bar.style.width = '100%';
-          addLog('STREAM', `Sent ${file.name} (${fmtBytes(file.size)}, ${mbps} MB/s) -> ${target}`);
-          toast(`Sent ${file.name} (${mbps} MB/s)`);
+          addLog('STREAM', `Queued ${file.name} (${fmtBytes(file.size)}, ${mbps} MB/s) -> ${target}`);
+          toast(`Queued ${file.name} (${mbps} MB/s)`);
         } catch (err) {
           stream?.abort('File transfer failed');
           wrap.hidden = true;
@@ -2187,7 +2196,7 @@
         knob.style.transform = 'translate(-50%, -50%)';
         arena.joyVx = 0;
         arena.joyVy = 0;
-        Connekt.channel('game_in').post(JSON.stringify({ k: 'vel', vx: 0, vy: 0, ts: gameTs() }), Target.PC);
+        Connekt.channel('game_in').post(JSON.stringify({ k: 'vel', vx: 0, vy: 0, ts: gameTs() }));
       }
       joy.addEventListener('pointerdown', (e) => {
         e.preventDefault();
@@ -2212,7 +2221,7 @@
         arena.chargeVal = 0;
         fireBtn.classList.remove('charging');
         $('arenaChargeArc').setAttribute('stroke-dashoffset', '408.4');
-        Connekt.channel('game_in').post(JSON.stringify({ k: 'fire', p: Number(power.toFixed(2)), ts: gameTs() }), Target.PC);
+        Connekt.channel('game_in').post(JSON.stringify({ k: 'fire', p: Number(power.toFixed(2)), ts: gameTs() }));
         if (navigator.vibrate) navigator.vibrate(power > 0.5 ? 24 : 10);
       }
       fireBtn.addEventListener('pointerdown', (e) => {
@@ -2225,7 +2234,7 @@
       window.addEventListener('pointercancel', endFire);
 
       $('arenaMatchBtn').addEventListener('click', () => {
-        Connekt.channel('game_in').post(JSON.stringify({ k: 'ctl', a: 'match' }), Target.PC);
+        Connekt.channel('game_in').post(JSON.stringify({ k: 'ctl', a: 'match' }));
       });
     })();
 
@@ -2242,7 +2251,7 @@
         const now = performance.now();
         if (now - pong.lastPadSent >= 16) {
           pong.lastPadSent = now;
-          Connekt.channel('pong_in').post(JSON.stringify({ k: 'pad', p: Number(p.toFixed(4)), ts: gameTs() }), Target.PC);
+          Connekt.channel('pong_in').post(JSON.stringify({ k: 'pad', p: Number(p.toFixed(4)), ts: gameTs() }));
         }
       }
       pad.addEventListener('pointerdown', (e) => {
@@ -2261,11 +2270,11 @@
 
       $('pongSmashBtn').addEventListener('pointerdown', (e) => {
         e.preventDefault();
-        Connekt.channel('pong_in').post(JSON.stringify({ k: 'smash', ts: gameTs() }), Target.PC);
+        Connekt.channel('pong_in').post(JSON.stringify({ k: 'smash', ts: gameTs() }));
         if (navigator.vibrate) navigator.vibrate(20);
       });
       $('pongMatchBtn').addEventListener('click', () => {
-        Connekt.channel('pong_in').post(JSON.stringify({ k: 'ctl', a: 'match' }), Target.PC);
+        Connekt.channel('pong_in').post(JSON.stringify({ k: 'ctl', a: 'match' }));
       });
     })();
 
@@ -2278,7 +2287,7 @@
       try {
         for (let i = 0; i < 40; i++) {
           const t0 = performance.now();
-          await Connekt.channel('echo').request(`rtt:${i}`, dst, 4000);
+          await Connekt.channel('echo').requestTo(dst, `rtt:${i}`, 4000);
           samples.push(performance.now() - t0);
         }
         samples.sort((a, b) => a - b);
@@ -2351,7 +2360,7 @@
           onProtocolError: (err) => addLog('ERR', `Protocol: ${err.message || String(err)}`),
         });
         addLog('SYS', `Connected as ${app.myName} (${Connekt.peerId})`);
-        Connekt.channel('peer_alias').post(JSON.stringify({ peer_id: Connekt.peerId, name: app.myName }), Target.ALL);
+        Connekt.channel('peer_alias').postTo(Target.ALL, JSON.stringify({ peer_id: Connekt.peerId, name: app.myName }));
       } catch (err) {
         addLog('ERR', err.message || String(err));
       }

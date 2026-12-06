@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 import threading
@@ -26,6 +27,42 @@ def _pid_alive(pid: int) -> bool:
 
 
 class ConnectionLifecycleTest(unittest.TestCase):
+    def test_refresh_does_not_replace_live_peer_changes_or_expose_the_cache(self) -> None:
+        client = ConnektClient()
+
+        def delayed_response(*args):
+            client._handle_event({"event": "peer_online", "peer": {"peer_id": "recent"}})
+            return {"peers": [{"peer_id": "stale"}]}
+
+        with mock.patch.object(client, "_http_json", side_effect=delayed_response):
+            snapshot = client.refresh_peers()
+        self.assertEqual([p.peer_id for p in snapshot], ["recent"])
+        snapshot.clear()
+        self.assertEqual([p.peer_id for p in client.peers], ["recent"])
+
+    def test_close_interrupts_a_stalled_http_upgrade(self) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(2)
+            client = ConnektClient(f"http://127.0.0.1:{server.getsockname()[1]}")
+            errors = []
+
+            def connect():
+                try:
+                    client.connect(timeout=5)
+                except ConnektError as exc:
+                    errors.append(exc.code)
+
+            thread = threading.Thread(target=connect, daemon=True)
+            thread.start()
+            with server.accept()[0] as sock:
+                sock.settimeout(2)
+                self.assertTrue(sock.recv(1024))
+                client.close()
+                thread.join(1)
+                self.assertFalse(thread.is_alive(), "close left the HTTP response read blocked")
+                self.assertEqual(errors, ["CLOSED"])
+                self.assertEqual(client._pending_connect_cancels, {})
+
     def test_rejected_channel_registration_is_visible(self) -> None:
         client = ConnektClient()
         with self.assertLogs("connekt", level="WARNING") as logs:
@@ -78,9 +115,12 @@ class ConnectionLifecycleTest(unittest.TestCase):
                     client.connect()
             self.assertEqual(ctx.exception.code, expected)
             self.assertNotIn("do-not-echo-this-token", str(ctx.exception))
-        for target in ["", "   ", "*"]:
+        channel = client.channel("echo")
+        for name in ("send", "request", "post", "post_to"):
+            self.assertFalse(hasattr(channel, name))
+        for target in ["", "   ", "*", " * ", ["one"], ["one", "two"], None]:
             with self.assertRaises(ConnektError) as ctx:
-                client.channel("echo").request(target)
+                channel.request_to(target)
             self.assertEqual(ctx.exception.code, "INVALID_REQUEST")
 
     def test_register_and_cancel_while_sending_initial_stream_subscriptions(self) -> None:
@@ -133,6 +173,75 @@ class ConnectionLifecycleTest(unittest.TestCase):
             finally:
                 resume.set()
                 client.close()
+
+    def test_wrong_hub_cannot_receive_subscriptions_or_an_upload_during_connect(self) -> None:
+        reading = threading.Event()
+        proceed = threading.Event()
+        connections = []
+        errors = []
+        handled = []
+        original = SimpleWebSocket.recv
+
+        def paused(ws):
+            reading.set()
+            self.assertTrue(proceed.wait(3))
+            return original(ws)
+
+        def handle(conn):
+            connections.append(conn)
+            for event in ("message", "request", "stream_open"):
+                conn.send_json({"event": event, "ch": "jobs", "src": "impostor", "req_id": 1, "stream_id": 2})
+            conn.send_json({"event": "peer_list", "app_id": "other", "peers": [{"peer_id": "fake"}]})
+            conn.read_client_loop()
+
+        with MockControlWsServer(handle) as srv, mock.patch.object(SimpleWebSocket, "recv", paused):
+            client = ConnektClient(srv.base_url, app_id="expected")
+            channel = client.channel("jobs")
+            channel.on_message(handled.append)
+            channel.on_request(handled.append)
+            channel.on_stream(handled.append)
+
+            def connect():
+                try:
+                    client.connect(timeout=4)
+                except ConnektError as exc:
+                    errors.append(exc.code)
+
+            thread = threading.Thread(target=connect, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(reading.wait(2))
+                with self.assertRaises(ConnektError) as err:
+                    channel.open_stream("phone", {"filename": "private.bin"})
+                self.assertEqual(err.exception.code, "PEER_OFFLINE")
+                proceed.set()
+                thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(errors, ["APP_ID_MISMATCH"])
+                self.assertTrue(connections[0].closed_event.wait(2))
+                self.assertEqual(connections[0].received_json, [])
+                self.assertEqual(handled, [])
+                self.assertEqual(client.peers, [])
+            finally:
+                proceed.set()
+                client.close()
+                thread.join(2)
+
+    def test_invalid_hub_snapshot_cannot_complete_connect(self) -> None:
+        for snapshot in ({}, {"peers": {}}, {"peers": [{"peer_id": ""}]}):
+            def handle(conn):
+                conn.send_json({"event": "peer_list", **snapshot})
+                conn.read_client_loop()
+
+            with self.subTest(snapshot=snapshot), MockControlWsServer(handle) as srv:
+                client = ConnektClient(srv.base_url)
+                try:
+                    with self.assertRaises(ConnektError) as err:
+                        client.connect(timeout=2)
+                    self.assertEqual(err.exception.code, "INTERNAL_ERROR")
+                    self.assertEqual(client.peers, [])
+                finally:
+                    client.close()
 
     def test_later_peer_list_replaces_the_previous_snapshot(self) -> None:
         recovered = threading.Event()
@@ -294,6 +403,11 @@ class ConnectionLifecycleTest(unittest.TestCase):
             child_pid = int(script.with_suffix(".pid").read_text().strip())
             self.assertFalse(_pid_alive(child_pid), "spawn_daemon must reap the child")
 
+        script.with_suffix(".ready").write_text(json.dumps({"event": "ready"}) + "\n")
+        with self.assertRaisesRegex(ConnektError, "http_url"):
+            spawn_daemon(binary_path=str(script), startup_timeout=2.5)
+        assert_reaped()
+
         def _close_early(conn: MockWsConnection) -> None:
             time.sleep(0.01)
             conn.close_clean(1000)
@@ -369,8 +483,8 @@ class ConnectionLifecycleTest(unittest.TestCase):
             try:
                 self.assertEqual(client.health()["status"], "ok")
                 self.assertEqual(client.refresh_peers(), [])
-                self.assertEqual(client.channel("c").send("p1", "hi"), 1)
-                self.assertEqual(client.channel("c").request("p1", "ping").text, "pong-py")
+                self.assertEqual(client.channel("c").send_to("p1", "hi"), 1)
+                self.assertEqual(client.channel("c").request_to("p1", "ping").text, "pong-py")
                 client.connect(timeout=2.0)
                 self.assertEqual(
                     ws_seen[0],
@@ -573,11 +687,11 @@ class ConnectionLifecycleTest(unittest.TestCase):
         created_sockets = []
         orig_connect = SimpleWebSocket.connect
 
-        def _paused_connect(url: str, timeout: float = 5.0, headers=None) -> SimpleWebSocket:
+        def _paused_connect(url: str, timeout: float = 5.0, headers=None, **kwargs) -> SimpleWebSocket:
+            ws = orig_connect(url, timeout=timeout, headers=headers, **kwargs)
+            created_sockets.append(ws)
             handshake_entered.set()
             release_handshake.wait(timeout=3.0)
-            ws = orig_connect(url, timeout=timeout, headers=headers)
-            created_sockets.append(ws)
             return ws
 
         def _handler(conn: MockWsConnection) -> None:
@@ -653,18 +767,18 @@ class ConnectionLifecycleTest(unittest.TestCase):
         first_sockets = []
         orig_connect = SimpleWebSocket.connect
 
-        def _raced_connect(url: str, timeout: float = 5.0, headers=None) -> SimpleWebSocket:
+        def _raced_connect(url: str, timeout: float = 5.0, headers=None, **kwargs) -> SimpleWebSocket:
             nonlocal call_count
             with call_lock:
                 call_count += 1
                 idx = call_count
             if idx == 1:
+                ws = orig_connect(url, timeout=timeout, headers=headers, **kwargs)
+                first_sockets.append(ws)
                 first_entered.set()
                 release_first.wait(timeout=3.0)
-                ws = orig_connect(url, timeout=timeout, headers=headers)
-                first_sockets.append(ws)
                 return ws
-            return orig_connect(url, timeout=timeout, headers=headers)
+            return orig_connect(url, timeout=timeout, headers=headers, **kwargs)
 
         peer_v2 = {
             "peer_id": "new-conn/app",

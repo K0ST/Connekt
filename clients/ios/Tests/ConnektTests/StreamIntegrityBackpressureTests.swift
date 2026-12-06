@@ -107,6 +107,74 @@ final class StreamIntegrityBackpressureTests: XCTestCase {
         }
     }
 
+    func testConcurrentWritesStayContiguousAndCloseFollowsAcceptedWrites() async throws {
+        let link = GatedLink()
+        defer { link.releaseAll() }
+        let stream = OutboundStream(
+            streamId: 1, channel: "file", chunkSize: 1024,
+            writeChunkFn: { id, data in
+                try await link.sendFrameAsync(Frame(type: .streamChunk, streamId: id, payload: data))
+            },
+            tryWriteChunksFn: { _, _ in true },
+            closeFn: { id, _, _ in try? link.sendFrame(Frame(type: .streamClose, streamId: id)) }
+        )
+        let first = Task { try await stream.write(Data(repeating: 1, count: 2048)) }
+        await link.waitUntilWriteStarted(count: 1)
+        let second = Task { try await stream.write(Data(repeating: 2, count: 2048)) }
+        let cancelled = Task { try await stream.write(Data([3])) }
+        let deadline = Date().addingTimeInterval(2)
+        while stream.pendingWriterCount < 2 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(stream.pendingWriterCount, 2)
+        cancelled.cancel()
+        XCTAssertEqual(stream.pendingWriterCount, 1)
+        XCTAssertFalse(stream.tryWrite(Data([4])))
+        stream.close()
+        XCTAssertTrue(stream.isClosed)
+        XCTAssertTrue(link.frames.isEmpty)
+        link.releaseAll()
+        do {
+            try await cancelled.value
+            XCTFail("A cancelled writer must leave the queue")
+        } catch is CancellationError {}
+        try await first.value
+        try await second.value
+        XCTAssertEqual(link.frames.compactMap { $0.payload.first }, [1, 1, 2, 2])
+        XCTAssertEqual(link.frames.map(\.type), [.streamChunk, .streamChunk, .streamChunk, .streamChunk, .streamClose])
+    }
+
+    #if os(macOS)
+    func testLargeFileWithFastWriterKeepsBuffersBoundedAndCountsTheFinalBytes() async throws {
+        // An APFS sparse file exercises the signed 32-bit boundary without writing 2 GiB.
+        let size: Int64 = 2_147_483_653
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: file, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: UInt64(size))
+        try handle.close()
+
+        let stream = OutboundStream(
+            streamId: 1, channel: "file",
+            writeChunkFn: { _, data in
+                // No await here: the caller cannot rely on suspension to drain temporary buffers.
+                XCTAssertLessThanOrEqual(data.count, defaultStreamChunkSize)
+            },
+            tryWriteChunksFn: { _, _ in false },
+            closeFn: { _, _, _ in }
+        )
+        var before = rusage()
+        var after = rusage()
+        XCTAssertEqual(getrusage(RUSAGE_SELF, &before), 0)
+        let written = try await stream.writeFrom(fileURL: file)
+        XCTAssertEqual(getrusage(RUSAGE_SELF, &after), 0)
+        XCTAssertEqual(written, size)
+        // Allow ample room for the test runner, while catching retention of every read buffer.
+        XCTAssertLessThan(after.ru_maxrss - before.ru_maxrss, 256 * 1024 * 1024)
+    }
+    #endif
+
     func testFileWriteFailureAbortsOnlyOnceAndPreservesTheOriginalError() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -144,6 +212,69 @@ final class StreamIntegrityBackpressureTests: XCTestCase {
     }
 
     // MARK: - C2: OutboundStream.tryWrite Multi-Chunk Atomicity
+
+    func testTryWriteRejectsImpossibleBatchBeforeBuildingIt() {
+        let stream = OutboundStream(
+            streamId: 1,
+            channel: "file",
+            writeChunkFn: { _, _ in },
+            tryWriteChunksFn: { _, chunks in
+                XCTAssertEqual(chunks.count, OutboundScheduler.defaultBulkCapacity)
+                return true
+            },
+            closeFn: { _, _, _ in }
+        )
+        let limit = OutboundScheduler.defaultBulkCapacity * defaultStreamChunkSize
+        XCTAssertTrue(stream.tryWrite(Data(count: limit)))
+        XCTAssertFalse(stream.tryWrite(Data(count: limit + 1)))
+    }
+
+    func testCancelledFileReadPreservesDestinationAndNotifiesSender() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data([77]).write(to: file)
+        let recorder = UpstreamTerminationRecorder()
+        let stream = InboundStream(streamId: 2, src: "pc", channel: "file", meta: [:]) {
+            recorder.record(streamId: $0, code: $1, reason: $2)
+        }
+        stream.pushChunk(Data([1, 2, 3]))
+        let consumer = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await stream.readTo(fileURL: file)
+        }
+        do {
+            _ = try await consumer.value
+            XCTFail("Cancelled read reported success")
+        } catch is CancellationError {}
+        XCTAssertEqual(try Data(contentsOf: file), Data([77]))
+        XCTAssertEqual(recorder.recorded.map { $0.1 }, [.streamCancelled])
+        XCTAssertEqual(stream.bufferedByteCount, 0)
+    }
+
+    func testFileReadReplacesDestinationOnlyOnCleanEof() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let destination = directory.appendingPathComponent("received.bin")
+        try Data([77]).write(to: destination)
+        for shouldFail in [true, false] {
+            let stream = InboundStream(streamId: 2, src: "pc", channel: "file", meta: [:]) { _, _, _ in
+                XCTFail("Remote already closed the stream")
+            }
+            stream.pushChunk(Data([42, 43]))
+            stream.finish(error: shouldFail ? ConnektError(.peerOffline, "disconnected") : nil)
+            do {
+                let bytes = try await stream.readTo(fileURL: destination)
+                XCTAssertFalse(shouldFail)
+                XCTAssertEqual(bytes, 2)
+            } catch let error as ConnektError {
+                XCTAssertTrue(shouldFail)
+                XCTAssertEqual(error.code, .peerOffline)
+            }
+            XCTAssertEqual(try Data(contentsOf: destination), shouldFail ? Data([77]) : Data([42, 43]))
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["received.bin"])
+        }
+    }
 
     func testTryWriteMultiChunkAllOrNothingPreventsDuplicateDataOnRetry() async throws {
         let link = GatedLink()

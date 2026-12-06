@@ -4,7 +4,7 @@
 >
 > The wire `version` byte remains `0x01` across active unsequenced (Browser/H5) and sequenced (`reliable_failover` mobile) peers. Zero-loss multi-link failover (`reliable_failover`) is negotiated in-band via `HELLO` / `HELLO_ACK` `caps` and signaled per-frame with `FLAG_HAS_SEQ` (`0x02`) plus the `ACK` (`0x06`) control frame.
 >
-> **Strict stream ID parity (`v0.2+` / current `main`)**: Current Hubs enforce strictly **ODD** non-zero client `stream_id`s (`1, 3, 5, ...`) and **EVEN** Hub `stream_id`s (`2, 4, 6, ...`), rejecting `0` and even client `STREAM_OPEN` frames with `INVALID_REQUEST`. Pre-parity `v0.1.0` clients that allocate sequential `1, 2, 3, ...` stream IDs must upgrade to a parity-compliant SDK. Feature detection MUST always use negotiated `caps` tokens rather than `sdk_version`.
+> New clients use odd stream IDs and advertise `strict_stream_ids`. Older clients with sequential IDs can still connect. Check the negotiated capabilities in `HELLO` and `HELLO_ACK` to detect support.
 
 ---
 
@@ -374,29 +374,27 @@ Must carry the exact `req_id` of the originating `REQ`:
   - **Partial multicast reject**: If one receiver rejects or disconnects from a multicast stream, the Hub removes only that receiver; the upstream sender is cancelled only when the last receiver exits.
   - **Bounded queues**: Default `32` chunks per stream and `64` concurrent active streams per Hub; abrupt disconnect sends `STREAM_CLOSE(PEER_OFFLINE)` to all counterparties and frees routing entries immediately.
 
-##### Stream ID Parity & Direction Rules
+##### Stream IDs and direction
 
-To keep bidirectional streams on any link mathematically disjoint:
+The device and Hub can both open streams on the same connection. They choose IDs from separate ranges.
 
-| Stream Originator | `stream_id` Parity | Examples |
+| Who opens the stream | Which ID to use | Examples |
 | :--- | :--- | :--- |
-| **Hub** (PC → Peer, Hub-relayed downstream leg, Hub → Control Client) | **EVEN** non-zero `u32` (`(id & 1) == 0`) | `2, 4, 6, ...` |
-| **Peer / Control Client** (Peer → Hub, Control Client → Hub) | **ODD** non-zero `u32` (`(id & 1) == 1`) | `1, 3, 5, ...` |
+| New peer or Control client | Any nonzero odd `u32` | `1, 3, 5` |
+| Hub, including a stream it forwards to another device | Even IDs from `0x40000000` through `0x7ffffffe` | `1073741824, 1073741826` |
 
-`STREAM_CLOSE` & `STREAM_OPEN` parity enforcement:
-1. **Strict `STREAM_OPEN` validation**: Client-originated `STREAM_OPEN` frames MUST use a non-zero **ODD** `stream_id` (`1, 3, 5, ...`). If a client sends `stream_id == 0` or an **EVEN** `stream_id` (`(stream_id & 1) == 0`), the Hub rejects it immediately with `STREAM_CLOSE` (`FLAG_IS_ERROR`, `err_code = "INVALID_REQUEST"`) without registering a route. Hub-originated streams always allocate non-zero **EVEN** IDs (`2, 4, 6, ...`).
-2. **Clean EOF (`(flags & 0x01) == 0`)**: Can **only** be sent by the stream's upstream sender and ONLY closes the ODD upstream route (never a downstream/inbound receiver route).
-3. **Error / reject / cancel (`(flags & 0x01) != 0`)**: Routed **strictly by `stream_id` parity** with zero cross-table fallback:
-   - **EVEN `stream_id`** (`(stream_id & 1) == 0`) → targets only a Hub-originated downstream/inbound receiver leg (receiver `reject` / `cancel`; partial multicast removal never falls through to upstream and cancels the upstream sender only when the last receiver exits).
-   - **ODD `stream_id`** (`(stream_id & 1) == 1`) → targets only a Client-originated upstream sender route (sender `abort`).
-   - All Connekt SDKs (Rust Hub, Android, iOS, Browser/H5 Peer, Node/TS Control, Python Control) enforce EVEN Hub / ODD Client parity so bidirectional stream IDs are mathematically disjoint.
+New peers include `strict_stream_ids` in `HELLO.caps`. Control clients set `"strict_stream_ids": true` on each `stream_open`. With this option, the Hub rejects zero or even client IDs with `INVALID_REQUEST` before it creates a route.
+
+For compatibility with older clients that increment IDs by one, the Hub also accepts nonzero even IDs below `0x40000000` when the option is absent. An older client can resume at an even ID after a reconnect. Zero is always invalid.
+
+Only the sender can signal a successful end of stream. To cancel or reject a download, echo the exact ID received from the Hub. To abort an upload, use the ID you chose when opening it. If one receiver leaves a multicast transfer, the others continue until the last receiver leaves.
 
 ### 3.3 Standard Error Codes (`err_code`)
 
 | Code | Meaning |
 | :--- | :--- |
 | `PEER_OFFLINE` | Target peer is offline or disconnected mid-flight |
-| `TIMEOUT` | Local caller timed out waiting for `RESP` |
+| `TIMEOUT` | The request deadline expired or a full send queue did not drain in time |
 | `NO_HANDLER` | Remote peer has no registered request or stream handler for `ch` |
 | `HANDLER_ERROR` | Remote handler threw an error or sender called `abort()` |
 | `INVALID_REQUEST` | Malformed request (e.g. `REQ` with `"*"`, empty target list, oversized payload, or stream limit exceeded) |
