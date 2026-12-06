@@ -38,8 +38,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -67,10 +70,25 @@ internal class SessionManager(
     private var scope: CoroutineScope? = null
     private var highQueue: Channel<QueuedFrame>? = null
     private var bulkQueue: Channel<QueuedFrame>? = null
+    private var writerWake: Channel<Unit>? = null
     private val transports = ConcurrentHashMap<TransportKind, TransportClient>().apply {
         initialTransports.forEach { put(it.kind, it) }
     }
     private val transportJobs = ConcurrentHashMap<TransportKind, Job>()
+
+    private val sessionLock = Any()
+    private val inboundDispatchMutex = Mutex()
+    private val reliableSession = ReliableSession(config.replayMaxBytes)
+    @Volatile
+    private var currentSessionId: String = ""
+    @Volatile
+    private var reliableMode: Boolean = false
+    @Volatile
+    private var hasConnectedOnce: Boolean = false
+    @Volatile
+    private var inGraceWindow: Boolean = false
+    private var graceJob: Job? = null
+    private val immediateAckNeeded = AtomicBoolean(false)
 
     private val activeConnections = ConcurrentHashMap<TransportKind, FrameConnection>()
     private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<Payload>>()
@@ -95,16 +113,31 @@ internal class SessionManager(
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
+        synchronized(sessionLock) {
+            currentSessionId = UUID.randomUUID().toString().replace("-", "").take(16)
+            reliableSession.reset()
+            reliableMode = false
+            hasConnectedOnce = false
+            inGraceWindow = false
+            graceJob?.cancel()
+            graceJob = null
+            immediateAckNeeded.set(false)
+        }
         val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = newScope
         _connectionState.value = ConnectionState.Connecting
 
         val high = Channel<QueuedFrame>(capacity = HIGH_QUEUE_CAPACITY)
         val bulk = Channel<QueuedFrame>(capacity = BULK_QUEUE_CAPACITY)
+        val wake = Channel<Unit>(capacity = Channel.CONFLATED)
         highQueue = high
         bulkQueue = bulk
+        writerWake = wake
         newScope.launch {
-            runOutboundWriter(high, bulk)
+            runOutboundWriter(high, bulk, wake)
+        }
+        newScope.launch {
+            runReliableWatchdog()
         }
 
         for (transport in transports.values.toList()) {
@@ -112,19 +145,121 @@ internal class SessionManager(
         }
     }
 
+    private fun wakeWriter() {
+        writerWake?.trySend(Unit)
+    }
+
+    private fun hasActiveOrGraceSession(): Boolean {
+        return activeConnections.isNotEmpty() || (reliableMode && inGraceWindow)
+    }
+
+    private suspend fun runReliableWatchdog() {
+        while (running.get()) {
+            delay(ReliableSession.ACK_FLUSH_INTERVAL_MS)
+            if (!reliableMode) continue
+            if (activeConnections.size >= 2) {
+                val stallMs = reliableSession.stallDurationMs()
+                if (stallMs != null && stallMs >= config.ackStallTimeoutMs) {
+                    val wedged = selectActiveConnection()
+                    if (wedged != null) {
+                        onConnectionLost(
+                            wedged,
+                            "no ACK progress for ${stallMs}ms with standby link available",
+                        )
+                    }
+                    continue
+                }
+            }
+            if (reliableSession.hasPendingAck() && activeConnections.isNotEmpty()) {
+                wakeWriter()
+            }
+        }
+    }
+
     private suspend fun runOutboundWriter(
         high: Channel<QueuedFrame>,
         bulk: Channel<QueuedFrame>,
+        wake: Channel<Unit>,
     ) {
         var highStreak = 0
         var highClosed = false
         var bulkClosed = false
+        var ackFlushDeadlineMs = 0L
 
         while (!highClosed || !bulkClosed) {
+            // In reliable mode, while suspended in the reconnection grace window (0 active links),
+            // park cleanly without dequeuing or failing queued frames until a link reconnects
+            // or the grace window expires.
+            if (reliableMode && activeConnections.isEmpty() && inGraceWindow) {
+                val woken = wake.receiveCatching()
+                if (woken.isClosed) break
+                continue
+            }
+
+            // Priority 0a: Immediate or periodic 20ms cumulative ACK in reliable mode.
+            if (reliableMode && activeConnections.isNotEmpty()) {
+                val ackSeq: Long? = if (immediateAckNeeded.getAndSet(false)) {
+                    val seq = reliableSession.lastContiguousSeq()
+                    reliableSession.markAckSent(seq)
+                    ackFlushDeadlineMs = 0L
+                    seq
+                } else if (reliableSession.hasPendingAck()) {
+                    val now = System.currentTimeMillis()
+                    if (ackFlushDeadlineMs == 0L) {
+                        ackFlushDeadlineMs = now + ReliableSession.ACK_FLUSH_INTERVAL_MS
+                        null
+                    } else if (now >= ackFlushDeadlineMs) {
+                        ackFlushDeadlineMs = 0L
+                        reliableSession.takePendingPeriodicAck()
+                    } else {
+                        null
+                    }
+                } else {
+                    ackFlushDeadlineMs = 0L
+                    null
+                }
+
+                if (ackSeq != null) {
+                    val conn = selectActiveConnection()
+                    if (conn != null) {
+                        try {
+                            conn.writeFrame(Frame.ack(ackSeq))
+                        } catch (t: Throwable) {
+                            immediateAckNeeded.set(true)
+                            onConnectionLost(conn, "ACK write failed: ${t.message}")
+                            continue
+                        }
+                    } else {
+                        immediateAckNeeded.set(true)
+                    }
+                }
+            }
+
+            // Priority 0b: Drain unacknowledged replay frames in strict ascending seq order BEFORE
+            // pulling any fresh business frames.
+            if (reliableMode && activeConnections.isNotEmpty()) {
+                val replayFrame = reliableSession.popReplay()
+                if (replayFrame != null) {
+                    val conn = selectActiveConnection()
+                    if (conn == null) {
+                        reliableSession.prepareReplay(reliableSession.ackedSeq())
+                        continue
+                    }
+                    try {
+                        conn.writeFrame(replayFrame)
+                    } catch (t: Throwable) {
+                        onConnectionLost(conn, "Replay write failed: ${t.message}")
+                    }
+                    continue
+                }
+            }
+
+            val canBulk = !reliableMode || reliableSession.canSendNewBulk()
+            val canHigh = !reliableMode || reliableSession.canSendNewHigh()
             var next: QueuedFrame? = null
 
             // 1. Anti-starvation: after HIGH_PRIORITY_BURST_LIMIT consecutive high frames, yield 1 slot to bulk.
-            if (highStreak >= HIGH_PRIORITY_BURST_LIMIT && !bulkClosed) {
+            if (canBulk && highStreak >= HIGH_PRIORITY_BURST_LIMIT && !bulkClosed) {
                 val res = bulk.tryReceive()
                 if (res.isSuccess) {
                     next = res.getOrNull()
@@ -136,7 +271,7 @@ internal class SessionManager(
             }
 
             // 2. Express fast path: always prefer high-priority frames when ready.
-            if (next == null && !highClosed) {
+            if (next == null && canHigh && !highClosed) {
                 val res = high.tryReceive()
                 if (res.isSuccess) {
                     next = res.getOrNull()
@@ -147,7 +282,7 @@ internal class SessionManager(
             }
 
             // 3. Bulk fast path: serve bulk immediately when high lane is empty.
-            if (next == null && !bulkClosed) {
+            if (next == null && canBulk && !bulkClosed) {
                 val res = bulk.tryReceive()
                 if (res.isSuccess) {
                     next = res.getOrNull()
@@ -157,26 +292,31 @@ internal class SessionManager(
                 }
             }
 
-            // 4. Both lanes currently empty: suspend with bias toward high lane.
+            // 4. Waiting: suspend with bias toward control wakeups and high lane.
             if (next == null) {
                 if (highClosed && bulkClosed) break
-                val picked = select<Pair<Boolean, QueuedFrame?>> {
-                    if (!highClosed) {
+                val picked = select<Pair<Int, QueuedFrame?>> {
+                    wake.onReceiveCatching { res ->
+                        if (res.isClosed) -1 to null else 0 to null
+                    }
+                    if (canHigh && !highClosed) {
                         high.onReceiveCatching { res ->
                             if (res.isClosed) highClosed = true
-                            true to res.getOrNull()
+                            1 to res.getOrNull()
                         }
                     }
-                    if (!bulkClosed) {
+                    if (canBulk && !bulkClosed) {
                         bulk.onReceiveCatching { res ->
                             if (res.isClosed) bulkClosed = true
-                            false to res.getOrNull()
+                            2 to res.getOrNull()
                         }
                     }
                 }
+                if (picked.first == -1) break
+                if (picked.first == 0) continue
                 next = picked.second
                 if (next == null) continue
-                highStreak = if (picked.first) highStreak + 1 else 0
+                highStreak = if (picked.first == 1) highStreak + 1 else 0
             }
 
             writeQueuedFrame(next)
@@ -188,20 +328,65 @@ internal class SessionManager(
             item.ack?.cancel()
             return
         }
-        val conn = item.explicitConn ?: selectActiveConnection()
+        val explicit = item.explicitConn
+        if (explicit != null) {
+            try {
+                explicit.writeFrame(item.frame)
+                item.ack?.complete(Unit)
+            } catch (t: Throwable) {
+                item.ack?.completeExceptionally(
+                    ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Write failed", t),
+                )
+            }
+            return
+        }
+
+        if (!reliableMode || !item.frame.isReliableBusinessFrame) {
+            val conn = selectActiveConnection()
+            if (conn == null) {
+                item.ack?.completeExceptionally(
+                    ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub"),
+                )
+                return
+            }
+            try {
+                conn.writeFrame(item.frame)
+                item.ack?.complete(Unit)
+            } catch (t: Throwable) {
+                item.ack?.completeExceptionally(
+                    ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Write failed", t),
+                )
+            }
+            return
+        }
+
+        // Reliable business frame: stamp monotonic seq & retain in replay buffer BEFORE writing.
+        val stamped = reliableSession.stampAndRecord(item.frame)
+        val conn = selectActiveConnection()
         if (conn == null) {
-            item.ack?.completeExceptionally(
-                ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub"),
-            )
+            if (inGraceWindow) {
+                reliableSession.prepareReplay(reliableSession.ackedSeq())
+                item.ack?.complete(Unit)
+            } else {
+                item.ack?.completeExceptionally(
+                    ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub"),
+                )
+            }
             return
         }
         try {
-            conn.writeFrame(item.frame)
+            conn.writeFrame(stamped)
             item.ack?.complete(Unit)
         } catch (t: Throwable) {
-            item.ack?.completeExceptionally(
-                ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Write failed", t),
-            )
+            onConnectionLost(conn, "Write failed: ${t.message}")
+            if (hasActiveOrGraceSession()) {
+                // Frame is safely retained in ReliableSession and queued for immediate replay.
+                item.ack?.complete(Unit)
+            } else {
+                item.ack?.completeExceptionally(
+                    ConnektException(ErrorCode.PEER_OFFLINE, t.message ?: "Write failed", t),
+                )
+            }
         }
     }
 
@@ -210,7 +395,8 @@ internal class SessionManager(
         FrameType.HELLO_ACK,
         FrameType.PING,
         FrameType.PONG,
-        FrameType.PEER_LIST -> true
+        FrameType.PEER_LIST,
+        FrameType.ACK -> true
         FrameType.STREAM_OPEN,
         FrameType.STREAM_CHUNK,
         FrameType.STREAM_CLOSE -> false
@@ -227,7 +413,7 @@ internal class SessionManager(
         if (shouldSend?.invoke() == false) {
             return
         }
-        if (!running.get() || activeConnections.isEmpty()) {
+        if (!running.get() || !hasActiveOrGraceSession()) {
             throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
         }
         val queue = if (forceBulk || !isHighPriorityFrame(frame)) bulkQueue else highQueue
@@ -245,7 +431,7 @@ internal class SessionManager(
     }
 
     private fun enqueueBestEffort(frame: Frame, forceHigh: Boolean = false, forceBulk: Boolean = false): Boolean {
-        if (!running.get() || activeConnections.isEmpty()) return false
+        if (!running.get() || !hasActiveOrGraceSession()) return false
         val queue = when {
             forceHigh -> highQueue
             forceBulk -> bulkQueue
@@ -339,12 +525,23 @@ internal class SessionManager(
 
     fun stop() {
         if (!running.compareAndSet(true, false)) return
+        synchronized(sessionLock) {
+            graceJob?.cancel()
+            graceJob = null
+            inGraceWindow = false
+            reliableMode = false
+            hasConnectedOnce = false
+            reliableSession.reset()
+        }
         val oldHigh = highQueue
         val oldBulk = bulkQueue
+        val oldWake = writerWake
         highQueue = null
         bulkQueue = null
+        writerWake = null
         oldHigh?.close()
         oldBulk?.close()
+        oldWake?.close()
         drainFailedQueue(oldHigh, "SDK stopped")
         drainFailedQueue(oldBulk, "SDK stopped")
         transportJobs.values.forEach { it.cancel() }
@@ -371,7 +568,11 @@ internal class SessionManager(
         get() = activeConnections.isNotEmpty()
 
     fun onMessage(channel: String, listener: (IncomingMessage) -> Unit): Subscription {
-        messageListeners.computeIfAbsent(channel) { CopyOnWriteArrayList() }.add(listener)
+        val listeners = messageListeners[channel] ?: run {
+            val fresh = CopyOnWriteArrayList<(IncomingMessage) -> Unit>()
+            messageListeners.putIfAbsent(channel, fresh) ?: fresh
+        }
+        listeners.add(listener)
         return Subscription { removeMessageListener(channel, listener) }
     }
 
@@ -431,8 +632,9 @@ internal class SessionManager(
                 "Max active streams limit ($MAX_ACTIVE_STREAMS) reached",
             )
         }
-        val conn = selectActiveConnection()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
+        if (!hasActiveOrGraceSession()) {
+            throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
+        }
         val streamId = allocStreamId()
         val stream = OutboundStream(
             streamId = streamId,
@@ -478,9 +680,11 @@ internal class SessionManager(
             }
             return
         }
-        val conn = selectActiveConnection() ?: return
-        scope?.launch {
-            runCatching { conn.writeFrame(frame) }
+        if (!reliableMode) {
+            val conn = selectActiveConnection() ?: return
+            scope?.launch {
+                runCatching { conn.writeFrame(frame) }
+            }
         }
     }
 
@@ -490,9 +694,18 @@ internal class SessionManager(
         if (enqueueBestEffort(frame, forceHigh = true)) {
             return
         }
-        val conn = selectActiveConnection() ?: return
-        scope?.launch {
-            runCatching { conn.writeFrame(frame) }
+        val high = highQueue
+        if (high != null && running.get()) {
+            scope?.launch {
+                runCatching { high.send(QueuedFrame(frame)) }
+            }
+            return
+        }
+        if (!reliableMode) {
+            val conn = selectActiveConnection() ?: return
+            scope?.launch {
+                runCatching { conn.writeFrame(frame) }
+            }
         }
     }
 
@@ -612,8 +825,9 @@ internal class SessionManager(
         if (dst == ProtocolConstants.PEER_BROADCAST || dst.isBlank()) {
             throw ConnektException(ErrorCode.INVALID_REQUEST, "Invalid request destination: '$dst'")
         }
-        val conn = selectActiveConnection()
-            ?: throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
+        if (!hasActiveOrGraceSession()) {
+            throw ConnektException(ErrorCode.PEER_OFFLINE, "Not connected to PC Hub")
+        }
 
         val reqId = allocReqId()
         val deferred = CompletableDeferred<Payload>()
@@ -667,6 +881,111 @@ internal class SessionManager(
         }
     }
 
+    private fun onConnectionEstablished(
+        transportKind: TransportKind,
+        conn: FrameConnection,
+        ack: HelloAckHeader,
+    ) {
+        var shouldFailStale = false
+        synchronized(sessionLock) {
+            val prevActiveKind = selectActiveConnection()?.transport
+            val wasInGrace = inGraceWindow
+            graceJob?.cancel()
+            graceJob = null
+            inGraceWindow = false
+
+            if (ack.supportsReliableFailover) {
+                if (reliableMode && hasConnectedOnce && !ack.resumed) {
+                    // Hub restarted or expired our previous session: reset sequence state & fail stale calls.
+                    reliableSession.reset()
+                    shouldFailStale = true
+                }
+                reliableMode = true
+                hasConnectedOnce = true
+            } else {
+                reliableMode = false
+            }
+
+            val old = activeConnections.put(transportKind, conn)
+            old?.close()
+            refreshConnectionState()
+
+            if (reliableMode) {
+                val newActiveKind = selectActiveConnection()?.transport
+                val switchedActive = prevActiveKind != null && prevActiveKind != newActiveKind
+                if (wasInGrace || switchedActive) {
+                    reliableSession.prepareReplay(ack.lastRxSeq)
+                    immediateAckNeeded.set(true)
+                } else {
+                    reliableSession.onAck(ack.lastRxSeq)
+                }
+                wakeWriter()
+            }
+        }
+        if (shouldFailStale) {
+            failAllPending("Hub session expired; reconnected with fresh session")
+        }
+    }
+
+    private fun onConnectionLost(conn: FrameConnection, reason: String) {
+        var shouldFailNow = false
+        synchronized(sessionLock) {
+            val removed = activeConnections.remove(conn.transport, conn)
+            runCatching { conn.close() }
+            if (!removed) return
+            refreshConnectionState()
+
+            if (reliableMode) {
+                if (activeConnections.isNotEmpty()) {
+                    config.logger.info(
+                        tag,
+                        "Transport ${conn.transport.wireName} lost ($reason); migrating seamlessly to remaining transport",
+                    )
+                    reliableSession.prepareReplay(reliableSession.ackedSeq())
+                    immediateAckNeeded.set(true)
+                    wakeWriter()
+                } else if (running.get() && config.sessionResumeTimeoutMs > 0L) {
+                    config.logger.info(
+                        tag,
+                        "Last transport ${conn.transport.wireName} lost ($reason); holding session for ${config.sessionResumeTimeoutMs}ms grace window",
+                    )
+                    inGraceWindow = true
+                    reliableSession.prepareReplay(reliableSession.ackedSeq())
+                    graceJob?.cancel()
+                    val timeoutMs = config.sessionResumeTimeoutMs
+                    graceJob = scope?.launch {
+                        delay(timeoutMs)
+                        var expired = false
+                        synchronized(sessionLock) {
+                            if (inGraceWindow && activeConnections.isEmpty()) {
+                                inGraceWindow = false
+                                graceJob = null
+                                reliableSession.reset()
+                                expired = true
+                            }
+                        }
+                        if (expired) {
+                            _peers.value = emptyList()
+                            failAllPending("Session resume grace window expired")
+                            drainFailedQueue(highQueue, "Session resume grace window expired")
+                            drainFailedQueue(bulkQueue, "Session resume grace window expired")
+                            wakeWriter()
+                        }
+                    }
+                    wakeWriter()
+                } else {
+                    shouldFailNow = true
+                }
+            } else if (activeConnections.isEmpty()) {
+                shouldFailNow = true
+            }
+        }
+        if (shouldFailNow) {
+            _peers.value = emptyList()
+            failAllPending("Disconnected from PC Hub")
+        }
+    }
+
     private suspend fun runTransportLoop(transport: TransportClient) {
         var backoffMs = 500L
         while (running.get()) {
@@ -677,12 +996,10 @@ internal class SessionManager(
                 val ack = performHandshake(conn)
                 backoffMs = 500L
 
-                val old = activeConnections.put(transport.kind, conn)
-                old?.close()
-                refreshConnectionState()
+                onConnectionEstablished(transport.kind, conn, ack)
                 config.logger.info(
                     tag,
-                    "Connected via ${transport.kind.wireName} as ${ack.acceptedPeerId}",
+                    "Connected via ${transport.kind.wireName} as ${ack.acceptedPeerId} (reliable=${ack.supportsReliableFailover}, resumed=${ack.resumed})",
                 )
 
                 // Handle PC-advertised LAN URLs received during handshake (e.g. over USB ADB).
@@ -734,13 +1051,7 @@ internal class SessionManager(
             } finally {
                 pingJob?.cancel()
                 if (conn != null) {
-                    activeConnections.remove(transport.kind, conn)
-                    conn.close()
-                }
-                refreshConnectionState()
-                if (activeConnections.isEmpty()) {
-                    _peers.value = emptyList()
-                    failAllPending("Disconnected from PC Hub")
+                    onConnectionLost(conn, "read loop exited")
                 }
                 if (running.get()
                     && transport.kind == TransportKind.ADB
@@ -772,6 +1083,9 @@ internal class SessionManager(
             manufacturer = identity.manufacturer,
             osVersion = identity.osVersion,
             transport = conn.transport,
+            sessionId = currentSessionId,
+            caps = listOf(ProtocolConstants.CAP_RELIABLE_FAILOVER),
+            lastRxSeq = reliableSession.lastContiguousSeq(),
         )
         val helloFrame = Frame.withJsonHeader(FrameType.HELLO, hello.toJsonString())
         return withTimeout(config.handshakeTimeoutMs) {
@@ -792,20 +1106,52 @@ internal class SessionManager(
 
     private suspend fun handleFrame(conn: FrameConnection, frame: Frame) {
         when (frame.type) {
+            FrameType.ACK -> {
+                val ackSeq = frame.ackSeq() ?: return
+                if (reliableSession.onAck(ackSeq) > 0) {
+                    wakeWriter()
+                }
+                return
+            }
             FrameType.PING -> {
                 val pong = frame.copy(type = FrameType.PONG)
                 if (highQueue?.trySend(QueuedFrame(pong, explicitConn = conn))?.isSuccess != true) {
                     runCatching { conn.writeFrame(pong) }
                 }
+                return
             }
-            FrameType.PONG -> Unit
+            FrameType.PONG -> return
             FrameType.PEER_LIST -> {
                 runCatching {
                     _peers.value = PeerListCodec.parsePeers(frame.headerAsString())
                 }.onFailure {
                     config.logger.warn(tag, "Failed to parse PEER_LIST: ${it.message}", it)
                 }
+                return
             }
+            else -> Unit
+        }
+
+        if (reliableMode && frame.hasSeq) {
+            inboundDispatchMutex.withLock {
+                val (ready, shouldAck) = reliableSession.onInboundFrame(frame)
+                if (shouldAck) {
+                    immediateAckNeeded.set(true)
+                    wakeWriter()
+                } else if (reliableSession.hasPendingAck()) {
+                    wakeWriter()
+                }
+                for (ordered in ready) {
+                    dispatchBusinessFrame(conn, ordered)
+                }
+            }
+        } else {
+            dispatchBusinessFrame(conn, frame)
+        }
+    }
+
+    private suspend fun dispatchBusinessFrame(conn: FrameConnection, frame: Frame) {
+        when (frame.type) {
             FrameType.DATA -> {
                 val route = runCatching { RouteHeader.fromJsonString(frame.headerAsString()) }
                     .getOrNull() ?: return
@@ -858,7 +1204,9 @@ internal class SessionManager(
                             reqId = frame.reqId,
                         )
                         runCatching { enqueueReliable(respFrame) }
-                            .onFailure { runCatching { conn.writeFrame(respFrame) } }
+                            .onFailure {
+                                if (!reliableMode) runCatching { conn.writeFrame(respFrame) }
+                            }
                     } catch (e: ConnektException) {
                         sendErrorResp(conn, route.src, frame.reqId, route.ch, e.code, e.message)
                     } catch (e: Exception) {
@@ -900,7 +1248,9 @@ internal class SessionManager(
                         code = ErrorCode.NO_HANDLER,
                         reason = "No stream handler registered for channel '${route.ch}'",
                     )
-                    runCatching { conn.writeFrame(close) }
+                    if (!enqueueBestEffort(close, forceHigh = true) && !reliableMode) {
+                        runCatching { conn.writeFrame(close) }
+                    }
                     return
                 }
                 if (activeStreamCount >= MAX_ACTIVE_STREAMS) {
@@ -910,7 +1260,9 @@ internal class SessionManager(
                         code = ErrorCode.INTERNAL_ERROR,
                         reason = "Max active streams limit ($MAX_ACTIVE_STREAMS) reached",
                     )
-                    runCatching { conn.writeFrame(close) }
+                    if (!enqueueBestEffort(close, forceHigh = true) && !reliableMode) {
+                        runCatching { conn.writeFrame(close) }
+                    }
                     return
                 }
                 val itemCh = Channel<InboundStreamItem>(capacity = STREAM_BUFFER_CHUNKS)
@@ -1022,7 +1374,9 @@ internal class SessionManager(
             reqId = reqId,
             flags = ProtocolConstants.FLAG_IS_ERROR,
         )
-        runCatching { conn.writeFrame(frame) }
+        if (!enqueueBestEffort(frame, forceHigh = true) && !reliableMode) {
+            runCatching { conn.writeFrame(frame) }
+        }
     }
 
     private fun failAllPending(reason: String) {

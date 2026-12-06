@@ -39,12 +39,18 @@ internal final class OutboundScheduler: @unchecked Sendable {
     private let priorityPayloadThreshold: Int
     private let highPriorityBurstLimit: Int
     private let selectLink: @Sendable () -> FrameLink?
+    private let reliableSession: ReliableSession?
+    private let isReliableMode: (@Sendable () -> Bool)?
+    private let isInGraceWindow: (@Sendable () -> Bool)?
+    private let onLinkWriteFailed: (@Sendable (FrameLink, Error) -> Void)?
 
     private let lock = NSLock()
     private var running = false
     private var pumping = false
     private var highStreak = 0
     private var nextId: UInt64 = 1
+    private var immediateAckNeeded = false
+    private var lastPeriodicAckFlushUptime: TimeInterval = 0
     private var highQueue: [Entry] = []
     private var bulkQueue: [Entry] = []
     private var highSpaceWaiters: [(UInt64, CheckedContinuation<Void, Error>)] = []
@@ -55,19 +61,81 @@ internal final class OutboundScheduler: @unchecked Sendable {
         bulkCapacity: Int = defaultBulkCapacity,
         priorityPayloadThreshold: Int = defaultPriorityPayloadThreshold,
         highPriorityBurstLimit: Int = defaultHighPriorityBurstLimit,
-        selectLink: @escaping @Sendable () -> FrameLink?
+        selectLink: @escaping @Sendable () -> FrameLink?,
+        reliableSession: ReliableSession? = nil,
+        isReliableMode: (@Sendable () -> Bool)? = nil,
+        isInGraceWindow: (@Sendable () -> Bool)? = nil,
+        onLinkWriteFailed: (@Sendable (FrameLink, Error) -> Void)? = nil
     ) {
         self.highCapacity = max(1, highCapacity)
         self.bulkCapacity = max(1, bulkCapacity)
         self.priorityPayloadThreshold = priorityPayloadThreshold
         self.highPriorityBurstLimit = highPriorityBurstLimit
         self.selectLink = selectLink
+        self.reliableSession = reliableSession
+        self.isReliableMode = isReliableMode
+        self.isInGraceWindow = isInGraceWindow
+        self.onLinkWriteFailed = onLinkWriteFailed
     }
 
     func start() {
         lock.lock()
         running = true
+        immediateAckNeeded = false
+        lastPeriodicAckFlushUptime = 0
         lock.unlock()
+    }
+
+    /// Wakes the pump loop (e.g. after ACK opens replay window, periodic ACK tick, or link attach).
+    func triggerPump() {
+        var shouldStart = false
+        lock.lock()
+        if running && !pumping {
+            pumping = true
+            shouldStart = true
+        }
+        lock.unlock()
+        if shouldStart {
+            spawnPump()
+        }
+    }
+
+    /// Requests an immediate cumulative `ACK` frame on the active link.
+    func requestImmediateAck() {
+        var shouldStart = false
+        lock.lock()
+        immediateAckNeeded = true
+        if running && !pumping {
+            pumping = true
+            shouldStart = true
+        }
+        lock.unlock()
+        if shouldStart {
+            spawnPump()
+        }
+    }
+
+    /// Fails all currently queued entries (used when a session resume grace window expires).
+    func failPendingEntries(reason: String) {
+        let err = ConnektError(.peerOffline, reason)
+        let pendingEntries: [Entry]
+        let waiters: [(UInt64, CheckedContinuation<Void, Error>)]
+
+        lock.lock()
+        pendingEntries = highQueue + bulkQueue
+        highQueue.removeAll()
+        bulkQueue.removeAll()
+        waiters = highSpaceWaiters + bulkSpaceWaiters
+        highSpaceWaiters.removeAll()
+        bulkSpaceWaiters.removeAll()
+        lock.unlock()
+
+        for (_, waiter) in waiters {
+            waiter.resume(throwing: err)
+        }
+        for entry in pendingEntries {
+            entry.completion?.resume(throwing: err)
+        }
     }
 
     func stop(reason: String = "ConnektClient stopped") {
@@ -78,6 +146,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
         lock.lock()
         running = false
         highStreak = 0
+        immediateAckNeeded = false
         pendingEntries = highQueue + bulkQueue
         highQueue.removeAll()
         bulkQueue.removeAll()
@@ -96,7 +165,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
 
     func isHighPriority(_ frame: Frame) -> Bool {
         switch frame.type {
-        case .hello, .helloAck, .ping, .pong, .peerList:
+        case .hello, .helloAck, .ping, .pong, .peerList, .ack:
             return true
         case .streamOpen, .streamChunk, .streamClose:
             return false
@@ -309,71 +378,186 @@ internal final class OutboundScheduler: @unchecked Sendable {
         }
     }
 
+    private enum PumpWork {
+        case stop
+        case sendAck(UInt64)
+        case sendReplay(Frame)
+        case sendEntry(Entry, CheckedContinuation<Void, Error>?)
+    }
+
     private func pumpLoop() async {
         while true {
-            let (entry, spaceWaiter) = popNextEntry()
-            if let spaceWaiter {
-                spaceWaiter.resume()
-            }
-            guard let entry else {
+            let reliableActive = (reliableSession != nil) && (isReliableMode?() ?? false)
+            let hasActiveLink = selectLink() != nil
+            let inGrace = reliableActive && !hasActiveLink && (isInGraceWindow?() ?? false)
+
+            let work = nextPumpWork(
+                reliableActive: reliableActive,
+                hasActiveLink: hasActiveLink,
+                inGrace: inGrace
+            )
+
+            switch work {
+            case .stop:
                 return
-            }
 
-            if let check = entry.shouldSend, !check() {
-                entry.completion?.resume(throwing: CancellationError())
-                continue
-            }
+            case .sendAck(let ackSeq):
+                guard let target = selectLink() else {
+                    lock.withLock { immediateAckNeeded = true }
+                    continue
+                }
+                do {
+                    try await target.sendFrameAsync(Frame.ack(ackSeq))
+                } catch {
+                    lock.withLock { immediateAckNeeded = true }
+                    onLinkWriteFailed?(target, error)
+                }
 
-            let target = entry.explicitLink ?? selectLink()
-            guard let target else {
-                entry.completion?.resume(throwing: ConnektError(.peerOffline, "ConnektClient is not connected"))
-                continue
-            }
+            case .sendReplay(let replayFrame):
+                guard let target = selectLink() else {
+                    if let rs = reliableSession {
+                        rs.prepareReplay(remoteLastRxSeq: rs.ackedSeq)
+                    }
+                    continue
+                }
+                do {
+                    try await target.sendFrameAsync(replayFrame)
+                } catch {
+                    onLinkWriteFailed?(target, error)
+                }
 
-            do {
-                try await target.sendFrameAsync(entry.frame)
-                entry.completion?.resume()
-            } catch {
-                entry.completion?.resume(throwing: error)
+            case .sendEntry(let entry, let spaceWaiter):
+                if let spaceWaiter {
+                    spaceWaiter.resume()
+                }
+                if let check = entry.shouldSend, !check() {
+                    entry.completion?.resume(throwing: CancellationError())
+                    continue
+                }
+
+                if let explicit = entry.explicitLink {
+                    do {
+                        try await explicit.sendFrameAsync(entry.frame)
+                        entry.completion?.resume()
+                    } catch {
+                        entry.completion?.resume(throwing: error)
+                    }
+                    continue
+                }
+
+                if reliableActive, let rs = reliableSession, entry.frame.isReliableBusinessFrame {
+                    let stamped = rs.stampAndRecord(entry.frame)
+                    guard let target = selectLink() else {
+                        if isInGraceWindow?() ?? false {
+                            rs.prepareReplay(remoteLastRxSeq: rs.ackedSeq)
+                            entry.completion?.resume()
+                        } else {
+                            entry.completion?.resume(throwing: ConnektError(.peerOffline, "ConnektClient is not connected"))
+                        }
+                        continue
+                    }
+                    do {
+                        try await target.sendFrameAsync(stamped)
+                        entry.completion?.resume()
+                    } catch {
+                        onLinkWriteFailed?(target, error)
+                        if selectLink() != nil || (isInGraceWindow?() ?? false) {
+                            // Safely retained in ReliableSession and queued for immediate replay.
+                            entry.completion?.resume()
+                        } else {
+                            entry.completion?.resume(throwing: error)
+                        }
+                    }
+                    continue
+                }
+
+                guard let target = selectLink() else {
+                    entry.completion?.resume(throwing: ConnektError(.peerOffline, "ConnektClient is not connected"))
+                    continue
+                }
+
+                do {
+                    try await target.sendFrameAsync(entry.frame)
+                    entry.completion?.resume()
+                } catch {
+                    entry.completion?.resume(throwing: error)
+                }
             }
         }
     }
 
-    private func popNextEntry() -> (Entry?, CheckedContinuation<Void, Error>?) {
+    private func nextPumpWork(
+        reliableActive: Bool,
+        hasActiveLink: Bool,
+        inGrace: Bool
+    ) -> PumpWork {
         lock.lock()
         defer { lock.unlock() }
 
         guard running else {
             pumping = false
-            return (nil, nil)
+            return .stop
         }
 
+        // While suspended inside a reliable reconnection grace window, keep queued entries parked.
+        if inGrace {
+            pumping = false
+            return .stop
+        }
+
+        if reliableActive, hasActiveLink, let rs = reliableSession {
+            let now = ProcessInfo.processInfo.systemUptime
+            if immediateAckNeeded {
+                immediateAckNeeded = false
+                let seq = rs.lastContiguousSeq
+                rs.markAckSent(seq)
+                lastPeriodicAckFlushUptime = now
+                return .sendAck(seq)
+            }
+            if rs.hasPendingAck {
+                if lastPeriodicAckFlushUptime == 0 {
+                    lastPeriodicAckFlushUptime = now
+                } else if (now - lastPeriodicAckFlushUptime) * 1000.0 >= Double(ReliableSession.ackFlushIntervalMs) {
+                    if let seq = rs.takePendingPeriodicAck() {
+                        lastPeriodicAckFlushUptime = now
+                        return .sendAck(seq)
+                    }
+                }
+            }
+            if let replayFrame = rs.popReplay() {
+                return .sendReplay(replayFrame)
+            }
+        }
+
+        let canBulk = !reliableActive || (reliableSession?.canSendNewBulk ?? true)
+        let canHigh = !reliableActive || (reliableSession?.canSendNewHigh ?? true)
+
         // 1. Anti-starvation: after burstLimit consecutive high frames, yield 1 slot to waiting bulk.
-        if highPriorityBurstLimit > 0 && highStreak >= highPriorityBurstLimit && !bulkQueue.isEmpty {
+        if canBulk && highPriorityBurstLimit > 0 && highStreak >= highPriorityBurstLimit && !bulkQueue.isEmpty {
             let entry = bulkQueue.removeFirst()
             highStreak = 0
             let waiter = bulkSpaceWaiters.isEmpty ? nil : bulkSpaceWaiters.removeFirst().1
-            return (entry, waiter)
+            return .sendEntry(entry, waiter)
         }
 
         // 2. Express fast path: prefer high-priority lane whenever available.
-        if !highQueue.isEmpty {
+        if canHigh && !highQueue.isEmpty {
             let entry = highQueue.removeFirst()
             highStreak += 1
             let waiter = highSpaceWaiters.isEmpty ? nil : highSpaceWaiters.removeFirst().1
-            return (entry, waiter)
+            return .sendEntry(entry, waiter)
         }
 
         // 3. Bulk lane: drain immediately when high lane is empty.
-        if !bulkQueue.isEmpty {
+        if canBulk && !bulkQueue.isEmpty {
             let entry = bulkQueue.removeFirst()
             highStreak = 0
             let waiter = bulkSpaceWaiters.isEmpty ? nil : bulkSpaceWaiters.removeFirst().1
-            return (entry, waiter)
+            return .sendEntry(entry, waiter)
         }
 
         highStreak = 0
         pumping = false
-        return (nil, nil)
+        return .stop
     }
 }

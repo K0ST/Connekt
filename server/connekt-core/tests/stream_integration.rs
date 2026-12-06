@@ -67,6 +67,9 @@ impl MockPeer {
             os_version: "15".into(),
             transport: TransportKind::Adb,
             sdk_version: "0.1.0".into(),
+            session_id: String::new(),
+            caps: Vec::new(),
+            last_rx_seq: 0,
         };
         let hello_frame =
             Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).expect("hello");
@@ -246,6 +249,7 @@ async fn pc_to_peer_and_peer_to_pc_auto_chunking_meta_and_zero_json_chunks() {
             flags: 0,
             req_id: 0,
             stream_id: 1,
+            seq: 0,
             header: Bytes::new(),
             payload: Bytes::copy_from_slice(chunk),
         };
@@ -409,6 +413,7 @@ async fn concurrent_multiplexed_streams_and_rpc_have_zero_collision_and_corrupti
                 flags: 0,
                 req_id: 0,
                 stream_id: 1,
+                seq: 0,
                 header: Bytes::new(),
                 payload: Bytes::copy_from_slice(c),
             };
@@ -442,6 +447,7 @@ async fn concurrent_multiplexed_streams_and_rpc_have_zero_collision_and_corrupti
                 flags: 0,
                 req_id: 0,
                 stream_id: 2,
+                seq: 0,
                 header: Bytes::new(),
                 payload: Bytes::copy_from_slice(c),
             };
@@ -475,6 +481,7 @@ async fn concurrent_multiplexed_streams_and_rpc_have_zero_collision_and_corrupti
                 flags: 0,
                 req_id: 0,
                 stream_id: 1,
+                seq: 0,
                 header: Bytes::new(),
                 payload: Bytes::copy_from_slice(c),
             };
@@ -619,6 +626,7 @@ async fn multicast_stream_fans_out_only_to_selected_subset_from_pc_and_peer() {
                 flags: 0,
                 req_id: 0,
                 stream_id: 5,
+                seq: 0,
                 header: Bytes::new(),
                 payload: Bytes::copy_from_slice(chunk),
             })
@@ -858,6 +866,7 @@ async fn mid_stream_cancel_implicit_drop_and_no_handler() {
             flags: 0,
             req_id: 0,
             stream_id: 12,
+            seq: 0,
             header: Bytes::new(),
             payload: Bytes::from_static(b"chunk"),
         })
@@ -1110,6 +1119,7 @@ async fn max_active_streams_guard_try_write_and_8mb_integrity_throughput() {
             flags: 0,
             req_id: 0,
             stream_id: 77,
+            seq: 0,
             header: Bytes::new(),
             payload: Bytes::copy_from_slice(chunk),
         })

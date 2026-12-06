@@ -64,6 +64,12 @@ public struct ConnektConfig: Sendable {
     public var defaultRequestTimeoutMs: Int = 5_000
     /// Socket read timeout in milliseconds to detect half-open connections.
     public var readTimeoutMs: Int = 35_000
+    /// Grace window (ms) keeping active streams/RPCs alive after last physical link closes while reconnecting.
+    public var sessionResumeTimeoutMs: Int = 10_000
+    /// Maximum unacknowledged bytes retained in the outbound failover replay ring buffer (default 4 MiB).
+    public var replayMaxBytes: Int = 4 * 1024 * 1024
+    /// Half-open link stall threshold (ms) without ACK progress when a standby backup link is connected.
+    public var ackStallTimeoutMs: Int = 800
     /// Pluggable logger for SDK diagnostics.
     public var logger: ConnektLogger = DefaultConnektLogger()
 

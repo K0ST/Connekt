@@ -2,6 +2,7 @@ pub mod error;
 pub mod hub;
 pub mod protocol;
 pub mod registry;
+pub mod session;
 pub mod stream;
 pub mod transport;
 

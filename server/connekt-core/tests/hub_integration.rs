@@ -58,6 +58,9 @@ impl MockPeerClient {
             os_version: "14".to_string(),
             transport,
             sdk_version: "0.1.0".to_string(),
+            session_id: String::new(),
+            caps: Vec::new(),
+            last_rx_seq: 0,
         };
         let hello_frame =
             Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).unwrap();
@@ -598,6 +601,9 @@ async fn handshake_validation_timeouts_and_same_transport_replacement() {
             os_version: "14".into(),
             transport: TransportKind::Lan,
             sdk_version: "0.1.0".into(),
+            session_id: String::new(),
+            caps: Vec::new(),
+            last_rx_seq: 0,
         };
         write_frame(
             &mut bad,

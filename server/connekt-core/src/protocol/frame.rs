@@ -10,10 +10,14 @@ pub const MAGIC: [u8; 2] = *b"CK";
 pub const PROTOCOL_VERSION: u8 = 1;
 /// Fixed binary header length in bytes.
 pub const FIXED_HEADER_LEN: usize = 19;
+/// Optional 8-byte Big-Endian session sequence number present when `FLAG_HAS_SEQ` is set.
+pub const SEQ_FIELD_LEN: usize = 8;
 /// Default maximum payload length per single frame (16 MiB).
 pub const DEFAULT_MAX_PAYLOAD_LEN: usize = 16 * 1024 * 1024;
-/// Flag bit indicating an error response on `RESP` frames.
+/// Flag bit indicating an error response on `RESP` / `STREAM_CLOSE` frames.
 pub const FLAG_IS_ERROR: u8 = 0x01;
+/// Flag bit indicating an 8-byte Big-Endian session `seq` immediately follows the 19-byte header.
+pub const FLAG_HAS_SEQ: u8 = 0x02;
 
 /// Frame type identifiers defined in `docs/protocol.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,6 +28,7 @@ pub enum FrameType {
     Ping = 0x03,
     Pong = 0x04,
     PeerList = 0x05,
+    Ack = 0x06,
     Data = 0x10,
     Req = 0x11,
     Resp = 0x12,
@@ -42,6 +47,7 @@ impl TryFrom<u8> for FrameType {
             0x03 => Ok(Self::Ping),
             0x04 => Ok(Self::Pong),
             0x05 => Ok(Self::PeerList),
+            0x06 => Ok(Self::Ack),
             0x10 => Ok(Self::Data),
             0x11 => Ok(Self::Req),
             0x12 => Ok(Self::Resp),
@@ -55,7 +61,7 @@ impl TryFrom<u8> for FrameType {
     }
 }
 
-/// Wire protocol frame (19-byte fixed header + UTF-8 JSON header + opaque payload).
+/// Wire protocol frame (19-byte fixed header + optional 8-byte seq + UTF-8 JSON header + payload).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub version: u8,
@@ -63,12 +69,13 @@ pub struct Frame {
     pub flags: u8,
     pub req_id: u32,
     pub stream_id: u32,
+    pub seq: u64,
     pub header: Bytes,
     pub payload: Bytes,
 }
 
 impl Frame {
-    /// Creates a new frame with default version, flags = 0, req_id = 0, stream_id = 0.
+    /// Creates a new frame with default version, flags = 0, req_id = 0, stream_id = 0, seq = 0.
     pub fn new(frame_type: FrameType) -> Self {
         Self {
             version: PROTOCOL_VERSION,
@@ -76,9 +83,34 @@ impl Frame {
             flags: 0,
             req_id: 0,
             stream_id: 0,
+            seq: 0,
             header: Bytes::new(),
             payload: Bytes::new(),
         }
+    }
+
+    /// Creates a 27-byte cumulative session `ACK` control frame carrying `ack_seq`.
+    pub fn ack(ack_seq: u64) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            frame_type: FrameType::Ack,
+            flags: 0,
+            req_id: 0,
+            stream_id: 0,
+            seq: 0,
+            header: Bytes::new(),
+            payload: Bytes::copy_from_slice(&ack_seq.to_be_bytes()),
+        }
+    }
+
+    /// Parses `ack_seq` from an `ACK` frame payload.
+    pub fn ack_seq(&self) -> Option<u64> {
+        if self.frame_type != FrameType::Ack || self.payload.len() != SEQ_FIELD_LEN {
+            return None;
+        }
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&self.payload);
+        Some(u64::from_be_bytes(bytes))
     }
 
     /// Creates a frame with a JSON-serialized header and raw payload bytes.
@@ -101,6 +133,7 @@ impl Frame {
             flags: 0,
             req_id: 0,
             stream_id: 0,
+            seq: 0,
             header: Bytes::from(header_bytes),
             payload: payload.into(),
         })
@@ -121,8 +154,36 @@ impl Frame {
         self
     }
 
+    /// Attaches a monotonic session sequence number and sets `FLAG_HAS_SEQ`.
+    pub fn with_seq(mut self, seq: u64) -> Self {
+        self.seq = seq;
+        if seq > 0 {
+            self.flags |= FLAG_HAS_SEQ;
+        } else {
+            self.flags &= !FLAG_HAS_SEQ;
+        }
+        self
+    }
+
     pub fn is_error(&self) -> bool {
         (self.flags & FLAG_IS_ERROR) != 0
+    }
+
+    pub fn has_seq(&self) -> bool {
+        (self.flags & FLAG_HAS_SEQ) != 0 || self.seq > 0
+    }
+
+    /// Returns `true` for business frames that participate in reliable session sequencing/replay.
+    pub fn is_reliable_business_frame(&self) -> bool {
+        matches!(
+            self.frame_type,
+            FrameType::Data
+                | FrameType::Req
+                | FrameType::Resp
+                | FrameType::StreamOpen
+                | FrameType::StreamChunk
+                | FrameType::StreamClose
+        )
     }
 
     /// Parses the UTF-8 JSON header into the target type.
@@ -154,16 +215,26 @@ impl Frame {
             )));
         }
 
-        let total_len = FIXED_HEADER_LEN + self.header.len() + self.payload.len();
+        let has_seq = (self.flags & FLAG_HAS_SEQ) != 0 || self.seq > 0;
+        let wire_flags = if has_seq {
+            self.flags | FLAG_HAS_SEQ
+        } else {
+            self.flags
+        };
+        let seq_extra = if has_seq { SEQ_FIELD_LEN } else { 0 };
+        let total_len = FIXED_HEADER_LEN + seq_extra + self.header.len() + self.payload.len();
         let mut buf = BytesMut::with_capacity(total_len);
         buf.put_slice(&MAGIC);
         buf.put_u8(self.version);
         buf.put_u8(self.frame_type as u8);
-        buf.put_u8(self.flags);
+        buf.put_u8(wire_flags);
         buf.put_u32(self.req_id);
         buf.put_u32(self.stream_id);
         buf.put_u16(self.header.len() as u16);
         buf.put_u32(self.payload.len() as u32);
+        if has_seq {
+            buf.put_u64(self.seq);
+        }
         buf.put_slice(&self.header);
         buf.put_slice(&self.payload);
         Ok(buf.freeze())
@@ -185,7 +256,9 @@ impl Frame {
         }
 
         let fixed = parse_fixed_header(&data[..FIXED_HEADER_LEN], max_payload_len)?;
-        let expected_len = FIXED_HEADER_LEN + fixed.header_len + fixed.payload_len;
+        let has_seq = (fixed.flags & FLAG_HAS_SEQ) != 0;
+        let seq_extra = if has_seq { SEQ_FIELD_LEN } else { 0 };
+        let expected_len = FIXED_HEADER_LEN + seq_extra + fixed.header_len + fixed.payload_len;
         if data.len() != expected_len {
             return Err(ConnektError::Protocol(format!(
                 "frame length mismatch: got {}, expected {}",
@@ -194,8 +267,16 @@ impl Frame {
             )));
         }
 
-        let header_end = FIXED_HEADER_LEN + fixed.header_len;
-        let header = Bytes::copy_from_slice(&data[FIXED_HEADER_LEN..header_end]);
+        let seq = if has_seq {
+            let mut s = [0u8; 8];
+            s.copy_from_slice(&data[FIXED_HEADER_LEN..FIXED_HEADER_LEN + SEQ_FIELD_LEN]);
+            u64::from_be_bytes(s)
+        } else {
+            0
+        };
+        let header_start = FIXED_HEADER_LEN + seq_extra;
+        let header_end = header_start + fixed.header_len;
+        let header = Bytes::copy_from_slice(&data[header_start..header_end]);
         let payload = Bytes::copy_from_slice(&data[header_end..expected_len]);
 
         Ok(Self {
@@ -204,6 +285,7 @@ impl Frame {
             flags: fixed.flags,
             req_id: fixed.req_id,
             stream_id: fixed.stream_id,
+            seq,
             header,
             payload,
         })
@@ -281,6 +363,14 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
 
     let fixed = parse_fixed_header(&fixed_buf, max_payload_len)?;
 
+    let seq = if (fixed.flags & FLAG_HAS_SEQ) != 0 {
+        let mut seq_buf = [0u8; SEQ_FIELD_LEN];
+        reader.read_exact(&mut seq_buf).await?;
+        u64::from_be_bytes(seq_buf)
+    } else {
+        0
+    };
+
     let mut header = vec![0u8; fixed.header_len];
     if fixed.header_len > 0 {
         reader.read_exact(&mut header).await?;
@@ -297,6 +387,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
         flags: fixed.flags,
         req_id: fixed.req_id,
         stream_id: fixed.stream_id,
+        seq,
         header: Bytes::from(header),
         payload: Bytes::from(payload),
     }))
@@ -400,5 +491,45 @@ mod tests {
         };
         let encoded = big.encode().unwrap();
         assert!(Frame::decode_with_limit(&encoded, 32).is_err());
+    }
+
+    #[tokio::test]
+    async fn sequenced_frame_and_ack_roundtrip() {
+        let header = RouteHeader {
+            src: "pc".into(),
+            dst: "dev1/appA".into(),
+            dsts: Vec::new(),
+            ch: "sync".into(),
+            meta: Default::default(),
+            err_code: None,
+            err_msg: None,
+        };
+        let seq_frame = Frame::with_json_header(FrameType::Data, &header, Bytes::from_static(b"abc"))
+            .unwrap()
+            .with_seq(0x0102_0304_0506_0708);
+        assert!(seq_frame.has_seq());
+
+        let encoded = seq_frame.encode().unwrap();
+        // 19 fixed + 8 seq + header + 3 payload
+        assert_eq!(encoded.len(), FIXED_HEADER_LEN + SEQ_FIELD_LEN + seq_frame.header.len() + 3);
+        let decoded = Frame::decode(&encoded).unwrap();
+        assert_eq!(decoded, seq_frame);
+        assert_eq!(decoded.seq, 0x0102_0304_0506_0708);
+
+        let ack = Frame::ack(42);
+        assert_eq!(ack.ack_seq(), Some(42));
+        let ack_wire = ack.encode().unwrap();
+        assert_eq!(ack_wire.len(), FIXED_HEADER_LEN + SEQ_FIELD_LEN);
+        let ack_dec = Frame::decode(&ack_wire).unwrap();
+        assert_eq!(ack_dec.ack_seq(), Some(42));
+
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &seq_frame).await.unwrap();
+        write_frame(&mut buf, &ack).await.unwrap();
+        let mut cur = Cursor::new(buf);
+        let r1 = read_frame(&mut cur, DEFAULT_MAX_PAYLOAD_LEN).await.unwrap().unwrap();
+        let r2 = read_frame(&mut cur, DEFAULT_MAX_PAYLOAD_LEN).await.unwrap().unwrap();
+        assert_eq!(r1, seq_frame);
+        assert_eq!(r2.ack_seq(), Some(42));
     }
 }

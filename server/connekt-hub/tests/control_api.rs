@@ -100,6 +100,9 @@ async fn connect_mock_peer(hub: &ConnektHub, peer_id: &str, pkg: &str) -> TcpStr
         os_version: "15".into(),
         transport: TransportKind::Adb,
         sdk_version: "0.1.0".into(),
+        session_id: String::new(),
+        caps: Vec::new(),
+        last_rx_seq: 0,
     };
     write_frame(
         &mut client,
@@ -586,6 +589,9 @@ async fn daemon_unified_port_accepts_lan_device_ws_and_serves_control_api() {
         os_version: "15".into(),
         transport: TransportKind::Lan,
         sdk_version: "0.1.0".into(),
+        session_id: String::new(),
+        caps: Vec::new(),
+        last_rx_seq: 0,
     };
     let hello_bytes = Frame::with_json_header(FrameType::Hello, &hello, Bytes::new())
         .unwrap()
@@ -920,6 +926,7 @@ async fn ws_control_binary_streaming_multicast_and_early_reject() {
             flags: 0,
             req_id: 0,
             stream_id: 33,
+            seq: 0,
             header: Bytes::new(),
             payload: Bytes::from_static(b"png-bytes"),
         },

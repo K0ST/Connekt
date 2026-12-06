@@ -25,6 +25,15 @@ internal final class SessionManager: @unchecked Sendable {
     private var authenticatedLinks: [TransportKind: FrameLink] = [:]
     private var heartbeatTasks: [UInt64: Task<Void, Never>] = [:]
 
+    private let reliableSession: ReliableSession
+    private let inboundDispatchLock = NSLock()
+    private var currentSessionId: String = ""
+    private var reliableMode = false
+    private var hasConnectedOnce = false
+    private var inGraceWindow = false
+    private var graceTask: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
+
     private var usbServer: UsbLoopbackServer?
     private var bonjourBrowser: BonjourHubBrowser?
     private var lanLoopTask: Task<Void, Never>?
@@ -109,9 +118,22 @@ internal final class SessionManager: @unchecked Sendable {
         let sessionCfg = URLSessionConfiguration.ephemeral
         sessionCfg.timeoutIntervalForRequest = 10
         self.urlSession = URLSession(configuration: sessionCfg)
-        self.scheduler = OutboundScheduler(selectLink: { [weak self] in
-            self?.selectActiveLink()
-        })
+        self.reliableSession = ReliableSession(maxReplayBytes: config.replayMaxBytes)
+        self.scheduler = OutboundScheduler(
+            selectLink: { [weak self] in
+                self?.selectActiveLink()
+            },
+            reliableSession: self.reliableSession,
+            isReliableMode: { [weak self] in
+                self?.isReliableModeActive() ?? false
+            },
+            isInGraceWindow: { [weak self] in
+                self?.isGraceWindowActive() ?? false
+            },
+            onLinkWriteFailed: { [weak self] failedLink, _ in
+                self?.handleLinkClosed(failedLink)
+            }
+        )
     }
 
     deinit {
@@ -163,6 +185,15 @@ internal final class SessionManager: @unchecked Sendable {
         }
         started = true
         cfg = config
+        currentSessionId = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
+        reliableMode = false
+        hasConnectedOnce = false
+        inGraceWindow = false
+        graceTask?.cancel()
+        graceTask = nil
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        reliableSession.reset()
         lanEnabledRuntime = cfg.enableLan || cfg.lanServerUrl != nil
         if let explicit = cfg.lanServerUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             explicitLanUrl = explicit
@@ -170,6 +201,7 @@ internal final class SessionManager: @unchecked Sendable {
         lock.unlock()
 
         scheduler.start()
+        startReliableWatchdog()
         emitState(.connecting)
 
         if cfg.enableUsb {
@@ -204,11 +236,20 @@ internal final class SessionManager: @unchecked Sendable {
         let oldUsb: UsbLoopbackServer?
         let oldBonjour: BonjourHubBrowser?
         let oldLanTask: Task<Void, Never>?
+        let oldGraceTask: Task<Void, Never>?
+        let oldWatchdogTask: Task<Void, Never>?
         let linksToClose: [FrameLink]
         let hbTasks: [Task<Void, Never>]
 
         lock.lock()
         started = false
+        reliableMode = false
+        hasConnectedOnce = false
+        inGraceWindow = false
+        oldGraceTask = graceTask
+        graceTask = nil
+        oldWatchdogTask = watchdogTask
+        watchdogTask = nil
         lanEnabledRuntime = false
         oldUsb = usbServer
         usbServer = nil
@@ -224,6 +265,9 @@ internal final class SessionManager: @unchecked Sendable {
         currentPeers = []
         lock.unlock()
 
+        reliableSession.reset()
+        oldWatchdogTask?.cancel()
+        oldGraceTask?.cancel()
         oldUsb?.stop()
         oldBonjour?.stop()
         oldLanTask?.cancel()
@@ -293,7 +337,7 @@ internal final class SessionManager: @unchecked Sendable {
     // MARK: - Messaging, RPC & Streaming
 
     func post(channel: String, data: Data, to: String) -> Bool {
-        guard selectActiveLink() != nil else { return false }
+        guard hasActiveOrGraceSession() else { return false }
         let hdr = RouteHeader(src: peerId, dst: to, ch: channel)
         guard let frame = try? Frame.withJsonHeader(type: .data, headerObj: hdr, payload: data) else {
             return false
@@ -302,7 +346,7 @@ internal final class SessionManager: @unchecked Sendable {
     }
 
     func postMany(channel: String, data: Data, to targets: [String]) -> Bool {
-        guard !targets.isEmpty, selectActiveLink() != nil else { return false }
+        guard !targets.isEmpty, hasActiveOrGraceSession() else { return false }
         let hdr = RouteHeader(src: peerId, dst: "", dsts: targets, ch: channel)
         guard let frame = try? Frame.withJsonHeader(type: .data, headerObj: hdr, payload: data) else {
             return false
@@ -311,7 +355,7 @@ internal final class SessionManager: @unchecked Sendable {
     }
 
     func send(channel: String, data: Data, to: String) async throws {
-        guard selectActiveLink() != nil else {
+        guard hasActiveOrGraceSession() else {
             throw ConnektError(.peerOffline, "ConnektClient is not connected")
         }
         let hdr = RouteHeader(src: peerId, dst: to, ch: channel)
@@ -321,7 +365,7 @@ internal final class SessionManager: @unchecked Sendable {
 
     func sendMany(channel: String, data: Data, to targets: [String]) async throws {
         guard !targets.isEmpty else { return }
-        guard selectActiveLink() != nil else {
+        guard hasActiveOrGraceSession() else {
             throw ConnektError(.peerOffline, "ConnektClient is not connected")
         }
         let hdr = RouteHeader(src: peerId, dst: "", dsts: targets, ch: channel)
@@ -330,7 +374,7 @@ internal final class SessionManager: @unchecked Sendable {
     }
 
     func request(channel: String, data: Data, to: String, timeoutMs: Int?) async throws -> Payload {
-        guard selectActiveLink() != nil else {
+        guard hasActiveOrGraceSession() else {
             throw ConnektError(.peerOffline, "ConnektClient is not connected")
         }
         let (effectiveTimeoutMs, reqId): (Int, UInt32) = lock.withLock {
@@ -391,7 +435,7 @@ internal final class SessionManager: @unchecked Sendable {
         dsts: [String]?,
         meta: [String: String]
     ) async throws -> OutboundStream {
-        guard selectActiveLink() != nil else {
+        guard hasActiveOrGraceSession() else {
             throw ConnektError(.peerOffline, "ConnektClient is not connected")
         }
         let streamId: UInt32 = lock.withLock { allocStreamIdLocked() }
@@ -403,14 +447,14 @@ internal final class SessionManager: @unchecked Sendable {
                 guard let self else {
                     throw ConnektError(.peerOffline, "ConnektClient released")
                 }
-                guard self.selectActiveLink() != nil else {
+                guard self.hasActiveOrGraceSession() else {
                     throw ConnektError(.peerOffline, "ConnektClient is not connected")
                 }
                 let f = Frame(type: .streamChunk, streamId: sid, payload: chunk)
                 try await self.scheduler.enqueueReliable(f, forceBulk: true)
             },
             tryWriteChunkFn: { [weak self] sid, chunk in
-                guard let self, self.selectActiveLink() != nil else { return false }
+                guard let self, self.hasActiveOrGraceSession() else { return false }
                 let f = Frame(type: .streamChunk, streamId: sid, payload: chunk)
                 return self.scheduler.enqueueBestEffort(f, forceBulk: true)
             },
@@ -442,7 +486,7 @@ internal final class SessionManager: @unchecked Sendable {
         lock.lock()
         outboundStreams.removeValue(forKey: streamId)
         lock.unlock()
-        guard selectActiveLink() != nil else { return }
+        guard hasActiveOrGraceSession() else { return }
         let frame: Frame?
         if let errCode {
             let hdr = RouteHeader(src: peerId, dst: "", ch: channel, errCode: errCode.rawValue, errMsg: reason ?? errCode.rawValue)
@@ -462,7 +506,7 @@ internal final class SessionManager: @unchecked Sendable {
         lock.lock()
         inboundStreams.removeValue(forKey: streamId)
         lock.unlock()
-        guard selectActiveLink() != nil else { return }
+        guard hasActiveOrGraceSession() else { return }
         let hdr = RouteHeader(src: peerId, dst: "", ch: channel, errCode: code.rawValue, errMsg: reason)
         if let f = try? Frame.withJsonHeader(type: .streamClose, headerObj: hdr, streamId: streamId, flags: ProtocolConstants.flagIsError) {
             scheduler.enqueueBestEffort(f, forceHigh: true)
@@ -590,24 +634,76 @@ internal final class SessionManager: @unchecked Sendable {
         let shouldFailInFlight: Bool
         let hbTask: Task<Void, Never>?
         let shouldTriggerFailoverLan: Bool
+        var shouldRequestAck = false
+        var shouldTriggerPump = false
+        let oldGrace: Task<Void, Never>?
 
         lock.lock()
         pendingLinks.removeValue(forKey: link.linkId)
-        if authenticatedLinks[link.kind]?.linkId == link.linkId {
+        let wasAuthenticated = authenticatedLinks[link.kind]?.linkId == link.linkId
+        if wasAuthenticated {
             authenticatedLinks.removeValue(forKey: link.kind)
         }
         hbTask = heartbeatTasks.removeValue(forKey: link.linkId)
-        shouldFailInFlight = authenticatedLinks.isEmpty
         shouldTriggerFailoverLan = started
             && link.kind == .usbmux
             && config.enableLan
             && config.lanAutoSwitch == .onUsbDisconnect
             && lanLoopTask == nil
+
+        var graceToCancel: Task<Void, Never>? = nil
+        if wasAuthenticated && reliableMode {
+            if !authenticatedLinks.isEmpty {
+                reliableSession.prepareReplay(remoteLastRxSeq: reliableSession.ackedSeq)
+                shouldFailInFlight = false
+                shouldRequestAck = true
+            } else if started && config.sessionResumeTimeoutMs > 0 {
+                inGraceWindow = true
+                reliableSession.prepareReplay(remoteLastRxSeq: reliableSession.ackedSeq)
+                graceToCancel = graceTask
+                let timeoutNs = UInt64(config.sessionResumeTimeoutMs) * 1_000_000
+                graceTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: timeoutNs)
+                    guard !Task.isCancelled, let self else { return }
+                    let expired: Bool = self.lock.withLock {
+                        guard self.inGraceWindow && self.authenticatedLinks.isEmpty else {
+                            return false
+                        }
+                        self.inGraceWindow = false
+                        self.graceTask = nil
+                        return true
+                    }
+                    if expired {
+                        self.reliableSession.reset()
+                        self.failInFlightOperations(reason: "Session resume grace window expired")
+                        self.scheduler.failPendingEntries(reason: "Session resume grace window expired")
+                        self.emitPeers([])
+                        self.recomputeConnectionState()
+                    }
+                }
+                shouldFailInFlight = false
+                shouldTriggerPump = true
+            } else {
+                shouldFailInFlight = true
+            }
+        } else if !reliableMode {
+            shouldFailInFlight = authenticatedLinks.isEmpty
+        } else {
+            shouldFailInFlight = false
+        }
+        oldGrace = graceToCancel
         lock.unlock()
 
+        link.close()
         hbTask?.cancel()
+        oldGrace?.cancel()
         if shouldFailInFlight {
             failInFlightOperations(reason: "All transport links disconnected")
+        }
+        if shouldRequestAck {
+            scheduler.requestImmediateAck()
+        } else if shouldTriggerPump {
+            scheduler.triggerPump()
         }
         recomputeConnectionState()
 
@@ -626,6 +722,11 @@ internal final class SessionManager: @unchecked Sendable {
             let replacedLink: FrameLink?
             let cfg: ConnektConfig
             let shouldStartHotStandbyLan: Bool
+            let oldGraceTask: Task<Void, Never>?
+            var shouldFailStale = false
+            var shouldRequestAck = false
+            var shouldTriggerPump = false
+
             lock.lock()
             pendingLinks.removeValue(forKey: link.linkId)
             guard started else {
@@ -633,6 +734,25 @@ internal final class SessionManager: @unchecked Sendable {
                 link.close()
                 return
             }
+            let prevActiveKind = authenticatedLinks.values
+                .filter { $0.isOpen }
+                .max(by: { $0.kind.priority < $1.kind.priority })?.kind
+            let wasInGrace = inGraceWindow
+            oldGraceTask = graceTask
+            graceTask = nil
+            inGraceWindow = false
+
+            if ack.supportsReliableFailover {
+                if reliableMode && hasConnectedOnce && !(ack.resumed ?? false) {
+                    reliableSession.reset()
+                    shouldFailStale = true
+                }
+                reliableMode = true
+                hasConnectedOnce = true
+            } else {
+                reliableMode = false
+            }
+
             replacedLink = authenticatedLinks[link.kind]
             authenticatedLinks[link.kind] = link
             cfg = config
@@ -640,8 +760,27 @@ internal final class SessionManager: @unchecked Sendable {
                 && cfg.enableLan
                 && cfg.lanAutoSwitch == .hotStandby
                 && lanLoopTask == nil
+
+            if reliableMode {
+                let newActiveKind = authenticatedLinks.values
+                    .filter { $0.isOpen }
+                    .max(by: { $0.kind.priority < $1.kind.priority })?.kind
+                let switchedActive = prevActiveKind != nil && prevActiveKind != newActiveKind
+                let remoteRxSeq = ack.lastRxSeq ?? 0
+                if wasInGrace || switchedActive {
+                    reliableSession.prepareReplay(remoteLastRxSeq: remoteRxSeq)
+                    shouldRequestAck = true
+                } else {
+                    reliableSession.onAck(remoteRxSeq)
+                    shouldTriggerPump = true
+                }
+            }
             lock.unlock()
 
+            oldGraceTask?.cancel()
+            if shouldFailStale {
+                failInFlightOperations(reason: "Hub session expired; reconnected with fresh session")
+            }
             if let replacedLink, replacedLink.linkId != link.linkId {
                 replacedLink.close()
             }
@@ -651,10 +790,20 @@ internal final class SessionManager: @unchecked Sendable {
                 }
             }
             startHeartbeat(for: link, intervalMs: ack.heartbeatIntervalMs)
+            if shouldRequestAck {
+                scheduler.requestImmediateAck()
+            } else if shouldTriggerPump {
+                scheduler.triggerPump()
+            }
             recomputeConnectionState()
 
             if shouldStartHotStandbyLan {
                 startLanReconnectLoop()
+            }
+
+        case .ack:
+            if let ackSeq = frame.ackSeq(), reliableSession.onAck(ackSeq) > 0 {
+                scheduler.triggerPump()
             }
 
         case .ping:
@@ -668,6 +817,38 @@ internal final class SessionManager: @unchecked Sendable {
             let mapped = list.peers.map { $0.toPublic() }
             emitPeers(mapped)
 
+        case .hello:
+            break
+
+        case .data, .req, .resp, .streamOpen, .streamChunk, .streamClose:
+            let reliable = isReliableModeActive()
+            if reliable && frame.hasSeq {
+                var shouldRequestAck = false
+                var shouldTriggerPump = false
+                inboundDispatchLock.lock()
+                let (ready, shouldAck) = reliableSession.onInboundFrame(frame)
+                if shouldAck {
+                    shouldRequestAck = true
+                } else if reliableSession.hasPendingAck {
+                    shouldTriggerPump = true
+                }
+                for ordered in ready {
+                    dispatchBusinessFrame(link, ordered)
+                }
+                inboundDispatchLock.unlock()
+                if shouldRequestAck {
+                    scheduler.requestImmediateAck()
+                } else if shouldTriggerPump {
+                    scheduler.triggerPump()
+                }
+            } else {
+                dispatchBusinessFrame(link, frame)
+            }
+        }
+    }
+
+    private func dispatchBusinessFrame(_ link: FrameLink, _ frame: Frame) {
+        switch frame.type {
         case .data:
             guard let route = try? frame.parseHeader(RouteHeader.self) else { return }
             let ch = route.ch ?? ""
@@ -796,7 +977,7 @@ internal final class SessionManager: @unchecked Sendable {
                 inbound.finish(error: ConnektError(errCode, errMsg))
             }
 
-        case .hello:
+        case .hello, .helloAck, .ping, .pong, .peerList, .ack:
             break
         }
     }
@@ -805,6 +986,7 @@ internal final class SessionManager: @unchecked Sendable {
         let handler: (@Sendable (IncomingRequest) async throws -> Payload)? = lock.withLock {
             requestHandlers[req.channel]?.1
         }
+        let reliable = isReliableModeActive()
 
         guard let handler else {
             let errHdr = RouteHeader(
@@ -815,7 +997,11 @@ internal final class SessionManager: @unchecked Sendable {
                 errMsg: "No request handler registered for '\(req.channel)'"
             )
             if let f = try? Frame.withJsonHeader(type: .resp, headerObj: errHdr, reqId: req.reqId, flags: ProtocolConstants.flagIsError) {
-                try? replyLink.sendFrame(f)
+                if reliable {
+                    scheduler.enqueueBestEffort(f, forceHigh: true)
+                } else {
+                    try? replyLink.sendFrame(f)
+                }
             }
             return
         }
@@ -829,8 +1015,12 @@ internal final class SessionManager: @unchecked Sendable {
                 payload: replyPayload.bytes,
                 reqId: req.reqId
             )
-            let targetLink = selectActiveLink() ?? replyLink
-            try await scheduler.enqueueReliable(respFrame, explicitLink: targetLink)
+            if reliable {
+                try await scheduler.enqueueReliable(respFrame)
+            } else {
+                let targetLink = selectActiveLink() ?? replyLink
+                try await scheduler.enqueueReliable(respFrame, explicitLink: targetLink)
+            }
         } catch let err as ConnektError {
             let errHdr = RouteHeader(
                 src: peerId,
@@ -840,7 +1030,11 @@ internal final class SessionManager: @unchecked Sendable {
                 errMsg: err.message
             )
             if let f = try? Frame.withJsonHeader(type: .resp, headerObj: errHdr, reqId: req.reqId, flags: ProtocolConstants.flagIsError) {
-                try? (selectActiveLink() ?? replyLink).sendFrame(f)
+                if reliable {
+                    scheduler.enqueueBestEffort(f, forceHigh: true)
+                } else {
+                    try? (selectActiveLink() ?? replyLink).sendFrame(f)
+                }
             }
         } catch {
             let errHdr = RouteHeader(
@@ -851,7 +1045,11 @@ internal final class SessionManager: @unchecked Sendable {
                 errMsg: error.localizedDescription
             )
             if let f = try? Frame.withJsonHeader(type: .resp, headerObj: errHdr, reqId: req.reqId, flags: ProtocolConstants.flagIsError) {
-                try? (selectActiveLink() ?? replyLink).sendFrame(f)
+                if reliable {
+                    scheduler.enqueueBestEffort(f, forceHigh: true)
+                } else {
+                    try? (selectActiveLink() ?? replyLink).sendFrame(f)
+                }
             }
         }
     }
@@ -987,6 +1185,49 @@ internal final class SessionManager: @unchecked Sendable {
 
     // MARK: - Helpers
 
+    private func isReliableModeActive() -> Bool {
+        lock.withLock { reliableMode }
+    }
+
+    private func isGraceWindowActive() -> Bool {
+        lock.withLock { inGraceWindow }
+    }
+
+    private func hasActiveOrGraceSession() -> Bool {
+        lock.withLock {
+            authenticatedLinks.values.contains(where: { $0.isOpen }) || (reliableMode && inGraceWindow)
+        }
+    }
+
+    private func startReliableWatchdog() {
+        let task = Task { [weak self] in
+            let tickNs = UInt64(ReliableSession.ackFlushIntervalMs) * 1_000_000
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: tickNs)
+                guard !Task.isCancelled, let self else { break }
+                let (isRunning, reliable, linkCount, stallLimitMs) = self.lock.withLock {
+                    let openCount = self.authenticatedLinks.values.filter { $0.isOpen }.count
+                    return (self.started, self.reliableMode, openCount, Double(self.config.ackStallTimeoutMs))
+                }
+                guard isRunning else { break }
+                guard reliable else { continue }
+                if linkCount >= 2, let stallMs = self.reliableSession.stallDurationMs(), stallMs >= stallLimitMs {
+                    if let wedged = self.selectActiveLink() {
+                        self.handleLinkClosed(wedged)
+                    }
+                    continue
+                }
+                if linkCount > 0 && self.reliableSession.hasPendingAck {
+                    self.scheduler.triggerPump()
+                }
+            }
+        }
+        lock.withLock {
+            watchdogTask?.cancel()
+            watchdogTask = task
+        }
+    }
+
     private func startHeartbeat(for link: FrameLink, intervalMs: Int64) {
         let periodNs = UInt64(max(2000, intervalMs)) * 1_000_000
         let task = Task { [weak link] in
@@ -1089,6 +1330,7 @@ internal final class SessionManager: @unchecked Sendable {
         let platformName = "ios"
         let modelName = "macOS-SwiftTest"
         #endif
+        let sessionId = lock.withLock { currentSessionId }
         return HelloHeader(
             peerId: peerId,
             deviceId: deviceId,
@@ -1101,7 +1343,10 @@ internal final class SessionManager: @unchecked Sendable {
             manufacturer: "Apple",
             osVersion: osVersionStr,
             transport: transport.wireName,
-            sdkVersion: ProtocolConstants.sdkVersion
+            sdkVersion: ProtocolConstants.sdkVersion,
+            sessionId: sessionId,
+            caps: [ProtocolConstants.capReliableFailover],
+            lastRxSeq: reliableSession.lastContiguousSeq
         )
     }
 

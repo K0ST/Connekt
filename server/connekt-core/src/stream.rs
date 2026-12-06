@@ -336,6 +336,7 @@ pub(crate) fn build_chunk_frame(stream_id: u32, payload: Bytes) -> Frame {
         flags: 0,
         req_id: 0,
         stream_id,
+        seq: 0,
         header: Bytes::new(),
         payload,
     }

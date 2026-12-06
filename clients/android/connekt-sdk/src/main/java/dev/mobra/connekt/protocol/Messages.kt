@@ -130,6 +130,9 @@ internal data class HelloHeader(
     val osVersion: String,
     val transport: TransportKind,
     val sdkVersion: String = "0.1.0",
+    val sessionId: String = "",
+    val caps: List<String> = emptyList(),
+    val lastRxSeq: Long = 0L,
 ) {
     fun toJsonString(): String {
         return JSONObject().apply {
@@ -145,6 +148,9 @@ internal data class HelloHeader(
             put("os_version", osVersion)
             put("transport", transport.wireName)
             put("sdk_version", sdkVersion)
+            if (sessionId.isNotEmpty()) put("session_id", sessionId)
+            if (caps.isNotEmpty()) put("caps", JSONArray(caps))
+            if (lastRxSeq > 0L) put("last_rx_seq", lastRxSeq)
         }.toString()
     }
 }
@@ -155,7 +161,13 @@ internal data class HelloAckHeader(
     val acceptedPeerId: String,
     val heartbeatIntervalMs: Long,
     val lanUrls: List<String> = emptyList(),
+    val caps: List<String> = emptyList(),
+    val lastRxSeq: Long = 0L,
+    val resumed: Boolean = false,
 ) {
+    val supportsReliableFailover: Boolean
+        get() = caps.contains(ProtocolConstants.CAP_RELIABLE_FAILOVER)
+
     companion object {
         fun fromJsonString(json: String): HelloAckHeader {
             val obj = JSONObject(json)
@@ -166,12 +178,22 @@ internal data class HelloAckHeader(
             } else {
                 emptyList()
             }
+            val capsArr = obj.optJSONArray("caps")
+            val parsedCaps = if (capsArr != null && capsArr.length() > 0) {
+                List(capsArr.length()) { i -> capsArr.optString(i, "").trim() }
+                    .filter { it.isNotEmpty() }
+            } else {
+                emptyList()
+            }
             return HelloAckHeader(
                 hubId = obj.optString("hub_id", ProtocolConstants.PEER_PC),
                 hubVersion = obj.optString("hub_version", ""),
                 acceptedPeerId = obj.getString("accepted_peer_id"),
                 heartbeatIntervalMs = obj.optLong("heartbeat_interval_ms", 10_000L),
                 lanUrls = parsedUrls,
+                caps = parsedCaps,
+                lastRxSeq = obj.optLong("last_rx_seq", 0L),
+                resumed = obj.optBoolean("resumed", false),
             )
         }
     }

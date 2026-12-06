@@ -12,8 +12,11 @@ object ProtocolConstants {
     val MAGIC: ByteArray = byteArrayOf(0x43, 0x4B) // "CK"
     const val VERSION: Int = 1
     const val FIXED_HEADER_LEN: Int = 19
+    const val SEQ_FIELD_LEN: Int = 8
     const val DEFAULT_MAX_PAYLOAD_LEN: Int = 16 * 1024 * 1024
     const val FLAG_IS_ERROR: Int = 0x01
+    const val FLAG_HAS_SEQ: Int = 0x02
+    const val CAP_RELIABLE_FAILOVER: String = "reliable_failover"
     const val PEER_PC: String = "pc"
     const val PEER_BROADCAST: String = "*"
 }
@@ -24,6 +27,7 @@ enum class FrameType(val code: Int) {
     PING(0x03),
     PONG(0x04),
     PEER_LIST(0x05),
+    ACK(0x06),
     DATA(0x10),
     REQ(0x11),
     RESP(0x12),
@@ -43,7 +47,7 @@ enum class FrameType(val code: Int) {
 }
 
 /**
- * Wire protocol frame (19-byte Big-Endian fixed header + UTF-8 JSON header + raw opaque payload).
+ * Wire protocol frame (19-byte Big-Endian fixed header + optional 8-byte seq + UTF-8 JSON header + raw payload).
  */
 data class Frame(
     val type: FrameType,
@@ -51,11 +55,40 @@ data class Frame(
     val flags: Int = 0,
     val reqId: Int = 0,
     val streamId: Int = 0,
+    val seq: Long = 0L,
     val header: ByteArray = ByteArray(0),
     val payload: ByteArray = ByteArray(0),
 ) {
     val isError: Boolean
         get() = (flags and ProtocolConstants.FLAG_IS_ERROR) != 0
+
+    val hasSeq: Boolean
+        get() = (flags and ProtocolConstants.FLAG_HAS_SEQ) != 0 || seq > 0L
+
+    val isReliableBusinessFrame: Boolean
+        get() = when (type) {
+            FrameType.DATA,
+            FrameType.REQ,
+            FrameType.RESP,
+            FrameType.STREAM_OPEN,
+            FrameType.STREAM_CHUNK,
+            FrameType.STREAM_CLOSE -> true
+            else -> false
+        }
+
+    fun withSeq(nextSeq: Long): Frame {
+        val nextFlags = if (nextSeq > 0L) {
+            flags or ProtocolConstants.FLAG_HAS_SEQ
+        } else {
+            flags and ProtocolConstants.FLAG_HAS_SEQ.inv()
+        }
+        return copy(flags = nextFlags, seq = nextSeq)
+    }
+
+    fun ackSeq(): Long? {
+        if (type != FrameType.ACK || payload.size != ProtocolConstants.SEQ_FIELD_LEN) return null
+        return ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN).long
+    }
 
     fun headerAsString(): String = header.toString(Charsets.UTF_8)
 
@@ -73,16 +106,20 @@ data class Frame(
             )
         }
 
-        val totalLen = ProtocolConstants.FIXED_HEADER_LEN + header.size + payload.size
+        val includeSeq = hasSeq
+        val wireFlags = if (includeSeq) (flags or ProtocolConstants.FLAG_HAS_SEQ) else flags
+        val seqExtra = if (includeSeq) ProtocolConstants.SEQ_FIELD_LEN else 0
+        val totalLen = ProtocolConstants.FIXED_HEADER_LEN + seqExtra + header.size + payload.size
         val buf = ByteBuffer.allocate(totalLen).order(ByteOrder.BIG_ENDIAN)
         buf.put(ProtocolConstants.MAGIC)
         buf.put(version.toByte())
         buf.put(type.code.toByte())
-        buf.put(flags.toByte())
+        buf.put(wireFlags.toByte())
         buf.putInt(reqId)
         buf.putInt(streamId)
         buf.putShort(header.size.toShort())
         buf.putInt(payload.size)
+        if (includeSeq) buf.putLong(seq)
         if (header.isNotEmpty()) buf.put(header)
         if (payload.isNotEmpty()) buf.put(payload)
         return buf.array()
@@ -96,6 +133,7 @@ data class Frame(
             flags == other.flags &&
             reqId == other.reqId &&
             streamId == other.streamId &&
+            seq == other.seq &&
             header.contentEquals(other.header) &&
             payload.contentEquals(other.payload)
     }
@@ -106,12 +144,21 @@ data class Frame(
         result = 31 * result + flags
         result = 31 * result + reqId
         result = 31 * result + streamId
+        result = 31 * result + seq.hashCode()
         result = 31 * result + header.contentHashCode()
         result = 31 * result + payload.contentHashCode()
         return result
     }
 
     companion object {
+        fun ack(ackSeq: Long): Frame {
+            val payload = ByteBuffer.allocate(ProtocolConstants.SEQ_FIELD_LEN)
+                .order(ByteOrder.BIG_ENDIAN)
+                .putLong(ackSeq)
+                .array()
+            return Frame(type = FrameType.ACK, payload = payload)
+        }
+
         fun withJsonHeader(
             type: FrameType,
             jsonHeader: String,
@@ -146,15 +193,24 @@ data class Frame(
                 )
             }
             val parsed = parseFixedHeader(data, maxPayloadLen)
+            val includeSeq = (parsed.flags and ProtocolConstants.FLAG_HAS_SEQ) != 0
+            val seqExtra = if (includeSeq) ProtocolConstants.SEQ_FIELD_LEN else 0
             val expectedLen =
-                ProtocolConstants.FIXED_HEADER_LEN + parsed.headerLen + parsed.payloadLen
+                ProtocolConstants.FIXED_HEADER_LEN + seqExtra + parsed.headerLen + parsed.payloadLen
             if (data.size != expectedLen) {
                 throw ConnektException(
                     ErrorCode.INTERNAL_ERROR,
                     "Frame length mismatch: got ${data.size}, expected $expectedLen",
                 )
             }
-            val headerStart = ProtocolConstants.FIXED_HEADER_LEN
+            val seqVal = if (includeSeq) {
+                ByteBuffer.wrap(data, ProtocolConstants.FIXED_HEADER_LEN, ProtocolConstants.SEQ_FIELD_LEN)
+                    .order(ByteOrder.BIG_ENDIAN)
+                    .long
+            } else {
+                0L
+            }
+            val headerStart = ProtocolConstants.FIXED_HEADER_LEN + seqExtra
             val headerEnd = headerStart + parsed.headerLen
             val headerBytes = data.copyOfRange(headerStart, headerEnd)
             val payloadBytes = data.copyOfRange(headerEnd, expectedLen)
@@ -164,6 +220,7 @@ data class Frame(
                 flags = parsed.flags,
                 reqId = parsed.reqId,
                 streamId = parsed.streamId,
+                seq = seqVal,
                 header = headerBytes,
                 payload = payloadBytes,
             )
@@ -188,6 +245,13 @@ data class Frame(
             }
 
             val parsed = parseFixedHeader(fixedBuf, maxPayloadLen)
+            val seqVal = if ((parsed.flags and ProtocolConstants.FLAG_HAS_SEQ) != 0) {
+                val seqBuf = ByteArray(ProtocolConstants.SEQ_FIELD_LEN)
+                readFully(input, seqBuf)
+                ByteBuffer.wrap(seqBuf).order(ByteOrder.BIG_ENDIAN).long
+            } else {
+                0L
+            }
             val headerBytes = ByteArray(parsed.headerLen)
             if (parsed.headerLen > 0) readFully(input, headerBytes)
 
@@ -200,6 +264,7 @@ data class Frame(
                 flags = parsed.flags,
                 reqId = parsed.reqId,
                 streamId = parsed.streamId,
+                seq = seqVal,
                 header = headerBytes,
                 payload = payloadBytes,
             )

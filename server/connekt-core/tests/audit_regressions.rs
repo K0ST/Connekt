@@ -100,6 +100,9 @@ async fn connect_peer(
         os_version: "15".into(),
         transport,
         sdk_version: "0.1.0".into(),
+        session_id: String::new(),
+        caps: Vec::new(),
+        last_rx_seq: 0,
     };
     let hello_frame =
         Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).expect("hello");
@@ -191,6 +194,7 @@ async fn pc_inbound_stream_slow_consumer_timeout_returns_error_not_eof() {
             flags: 0,
             req_id: 0,
             stream_id: 1,
+            seq: 0,
             header: Bytes::new(),
             payload: chunk.clone(),
         };
@@ -305,6 +309,7 @@ async fn bidirectional_simultaneous_streams_never_close_opposite_direction() {
             flags: 0,
             req_id: 0,
             stream_id: peer_sid,
+            seq: 0,
             header: Bytes::new(),
             payload: Bytes::from_static(b"up-1|"),
         },
@@ -346,6 +351,7 @@ async fn bidirectional_simultaneous_streams_never_close_opposite_direction() {
             flags: 0,
             req_id: 0,
             stream_id: peer_sid,
+            seq: 0,
             header: Bytes::new(),
             payload: Bytes::from_static(b"up-2-done"),
         },

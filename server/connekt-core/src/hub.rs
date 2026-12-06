@@ -1,12 +1,16 @@
 use crate::error::{ConnektError, ErrorCode, Result};
 use crate::protocol::{
     Frame, FrameType, HelloAckHeader, HelloHeader, PeerInfo, PeerListHeader, RouteHeader,
-    TransportKind, FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
+    TransportKind, CAP_RELIABLE_FAILOVER, FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
 };
 use crate::registry::{
-    link_channel_with_byte_limit, now_ms, LinkTx, PeerRegistry, RegisterOutcome, UnregisterOutcome,
-    DEFAULT_BULK_QUEUE_CAPACITY, DEFAULT_BULK_QUEUE_MAX_BYTES, DEFAULT_HIGH_PRIORITY_BURST_LIMIT,
-    DEFAULT_PRIORITY_PAYLOAD_THRESHOLD,
+    link_channel_with_byte_limit, now_ms, LinkRx, LinkTx, PeerRegistry, RegisterOutcome,
+    UnregisterOutcome, DEFAULT_BULK_QUEUE_CAPACITY, DEFAULT_BULK_QUEUE_MAX_BYTES,
+    DEFAULT_HIGH_PRIORITY_BURST_LIMIT, DEFAULT_PRIORITY_PAYLOAD_THRESHOLD,
+};
+use crate::session::{
+    InboundReorderBuffer, OutboundReplayBuffer, ACK_FLUSH_INTERVAL, DEFAULT_ACK_STALL_TIMEOUT,
+    DEFAULT_REPLAY_MAX_BYTES, DEFAULT_SESSION_RESUME_TIMEOUT,
 };
 use crate::stream::{
     build_chunk_frame, build_close_frame, DownstreamTarget, InboundAbortState, InboundStream,
@@ -15,17 +19,17 @@ use crate::stream::{
     DEFAULT_STREAM_BUFFER_CHUNKS, DEFAULT_STREAM_CHUNK_SIZE,
 };
 use crate::transport::{
-    local_lan_ws_urls, AdbConfig, AdbTransport, InboundConnection, LanWsConfig, LanWsTransport,
-    Transport, UsbmuxConfig, UsbmuxTransport,
+    local_lan_ws_urls, AdbConfig, AdbTransport, FrameWriter, InboundConnection, LanWsConfig,
+    LanWsTransport, Transport, UsbmuxConfig, UsbmuxTransport,
 };
 use bytes::Bytes;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex, Notify, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -64,6 +68,12 @@ pub struct HubConfig {
     pub stream_buffer_chunks: usize,
     /// Maximum concurrent active streams allowed on this hub (default 64).
     pub max_active_streams: usize,
+    /// Maximum unacknowledged bytes retained per reliable peer session for zero-loss failover (default 4 MiB).
+    pub replay_max_bytes: usize,
+    /// Grace window to keep a reliable session and its active streams alive after its last physical link closes (default 10s).
+    pub session_resume_timeout: Duration,
+    /// Half-open link stall threshold without ACK progress when a standby backup link is available (default 800ms).
+    pub ack_stall_timeout: Duration,
 }
 
 impl Default for HubConfig {
@@ -84,6 +94,9 @@ impl Default for HubConfig {
             stream_chunk_size: DEFAULT_STREAM_CHUNK_SIZE,
             stream_buffer_chunks: DEFAULT_STREAM_BUFFER_CHUNKS,
             max_active_streams: DEFAULT_MAX_ACTIVE_STREAMS,
+            replay_max_bytes: DEFAULT_REPLAY_MAX_BYTES,
+            session_resume_timeout: DEFAULT_SESSION_RESUME_TIMEOUT,
+            ack_stall_timeout: DEFAULT_ACK_STALL_TIMEOUT,
         }
     }
 }
@@ -242,12 +255,73 @@ struct ForwardPending {
     channel: String,
 }
 
+struct PhysicalPipe {
+    link_id: u64,
+    transport: TransportKind,
+    writer: Box<dyn FrameWriter>,
+    cancel: CancellationToken,
+    disconnect: CancellationToken,
+}
+
+enum PipeCommand {
+    Attach {
+        pipe: PhysicalPipe,
+        remote_last_rx_seq: u64,
+        is_resume: bool,
+    },
+    Detach {
+        link_id: u64,
+        transport: TransportKind,
+    },
+    SendOnPipe {
+        link_id: u64,
+        frame: Frame,
+    },
+}
+
+struct ReliablePeerSession {
+    peer_id: String,
+    session_id: String,
+    session_epoch: u64,
+    tx: LinkTx,
+    replay: StdMutex<OutboundReplayBuffer>,
+    inbound: StdMutex<InboundReorderBuffer>,
+    /// Serializes `on_frame` + `handle_inbound_frame` across concurrent physical pipe readers
+    /// (e.g. overlapping USB + LAN switchback) so ordered frames are never dispatched out of order.
+    inbound_dispatch: Mutex<()>,
+    pipe_cmd_tx: mpsc::UnboundedSender<PipeCommand>,
+    wake_notify: Arc<Notify>,
+    immediate_ack_needed: AtomicBool,
+    active_pipes: AtomicUsize,
+    session_cancel: CancellationToken,
+    grace_cancel: StdMutex<Option<CancellationToken>>,
+}
+
+impl ReliablePeerSession {
+    fn cancel_grace_timer(&self) {
+        if let Some(tok) = self.grace_cancel.lock().unwrap().take() {
+            tok.cancel();
+        }
+    }
+
+    fn arm_grace_timer(&self) -> CancellationToken {
+        let mut guard = self.grace_cancel.lock().unwrap();
+        if let Some(old) = guard.take() {
+            old.cancel();
+        }
+        let next = CancellationToken::new();
+        *guard = Some(next.clone());
+        next
+    }
+}
+
 pub(crate) struct HubInner {
     config: HubConfig,
     started_at: Instant,
     transport_names: Vec<String>,
     lan_ws_endpoint: RwLock<Option<(u16, String)>>,
     registry: RwLock<PeerRegistry>,
+    peer_sessions: RwLock<HashMap<String, Arc<ReliablePeerSession>>>,
     events_tx: broadcast::Sender<HubEvent>,
     message_handlers: RwLock<HashMap<String, Vec<MessageHandler>>>,
     request_handlers: RwLock<HashMap<String, RequestHandler>>,
@@ -1020,6 +1094,7 @@ impl ConnektHubBuilder {
             transport_names,
             lan_ws_endpoint: RwLock::new(self.lan_ws_endpoint),
             registry: RwLock::new(PeerRegistry::new()),
+            peer_sessions: RwLock::new(HashMap::new()),
             events_tx,
             message_handlers: RwLock::new(HashMap::new()),
             request_handlers: RwLock::new(HashMap::new()),
@@ -1876,6 +1951,27 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     let transport_kind = conn.meta.transport.clone();
     let link_id = inner.alloc_link_id();
 
+    // Route peers advertising `reliable_failover` + non-empty `session_id` through the
+    // zero-loss session migration engine; keep legacy peers on the exact original fast path.
+    if hello.supports_reliable_failover() {
+        handle_reliable_connection(inner, conn, hello, transport_kind, link_id).await;
+        return;
+    }
+
+    // If a legacy client reconnects using a peer_id that had a suspended reliable session,
+    // cleanly tear down the old reliable session first.
+    let stale_reliable = inner.peer_sessions.write().await.remove(&peer_id);
+    if let Some(old) = stale_reliable {
+        old.cancel_grace_timer();
+        old.session_cancel.cancel();
+        let old_tokens = inner.registry.write().await.force_remove_peer(&peer_id);
+        for tok in old_tokens {
+            tok.cancel();
+        }
+        inner.fail_pending_for_peer(&peer_id).await;
+        inner.fail_streams_for_peer(&peer_id).await;
+    }
+
     // Send HELLO_ACK before entering the concurrent session loop.
     let lan_urls = match inner.lan_ws_endpoint.read().await.clone() {
         Some((port, path)) => local_lan_ws_urls(port, &path),
@@ -1887,6 +1983,9 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
         accepted_peer_id: peer_id.clone(),
         heartbeat_interval_ms: inner.config.heartbeat_interval.as_millis() as u64,
         lan_urls,
+        caps: Vec::new(),
+        last_rx_seq: 0,
+        resumed: false,
     };
     let ack_frame = match Frame::with_json_header(FrameType::HelloAck, &ack, Bytes::new()) {
         Ok(f) => f,
@@ -2048,8 +2147,800 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
             let _ = inner.events_tx.send(HubEvent::PeerUpdated(info));
             inner.broadcast_peer_list().await;
         }
+        UnregisterOutcome::Suspended(_) => {}
         UnregisterOutcome::Offline { peer_id } => {
             info!(peer_id = %peer_id, "peer offline");
+            inner.fail_pending_for_peer(&peer_id).await;
+            inner.fail_streams_for_peer(&peer_id).await;
+            let _ = inner.events_tx.send(HubEvent::PeerOffline { peer_id });
+            inner.broadcast_peer_list().await;
+        }
+    }
+}
+
+fn spawn_close_writer(mut writer: Box<dyn FrameWriter>) {
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_millis(300), writer.close()).await;
+    });
+}
+
+fn best_pipe_transport(pipes: &HashMap<TransportKind, PhysicalPipe>) -> Option<TransportKind> {
+    pipes
+        .keys()
+        .max_by(|a, b| {
+            a.priority()
+                .cmp(&b.priority())
+                .then_with(|| b.as_str().cmp(a.as_str()))
+        })
+        .cloned()
+}
+
+fn evict_pipe(
+    pipes: &mut HashMap<TransportKind, PhysicalPipe>,
+    transport: &TransportKind,
+    session: &ReliablePeerSession,
+    was_active: bool,
+) {
+    if let Some(removed) = pipes.remove(transport) {
+        removed.cancel.cancel();
+        spawn_close_writer(removed.writer);
+    }
+    session.active_pipes.store(pipes.len(), Ordering::Release);
+    if was_active {
+        let mut replay = session.replay.lock().unwrap();
+        let acked = replay.acked_seq();
+        replay.prepare_replay(acked);
+        drop(replay);
+        session.immediate_ack_needed.store(true, Ordering::Release);
+    }
+}
+
+enum PipeWriteOutcome {
+    Ok,
+    PipeEvicted,
+    SessionCancelled,
+}
+
+async fn write_frame_on_active_pipe(
+    pipes: &mut HashMap<TransportKind, PhysicalPipe>,
+    active_kind: &TransportKind,
+    frame: &Frame,
+    session: &ReliablePeerSession,
+    write_timeout: Duration,
+    ack_stall_timeout: Duration,
+) -> PipeWriteOutcome {
+    let has_standby = pipes.len() >= 2;
+    let stall_deadline_tokio = if has_standby {
+        session
+            .replay
+            .lock()
+            .unwrap()
+            .stall_deadline(ack_stall_timeout)
+            .map(tokio::time::Instant::from_std)
+    } else {
+        None
+    };
+
+    let Some(pipe) = pipes.get_mut(active_kind) else {
+        return PipeWriteOutcome::PipeEvicted;
+    };
+    let pipe_cancel = pipe.cancel.clone();
+    let pipe_disconnect = pipe.disconnect.clone();
+
+    let res = tokio::select! {
+        biased;
+        _ = session.session_cancel.cancelled() => return PipeWriteOutcome::SessionCancelled,
+        _ = pipe_cancel.cancelled() => Err(()),
+        _ = pipe_disconnect.cancelled() => Err(()),
+        _ = async {
+            if let Some(dl) = stall_deadline_tokio {
+                tokio::time::sleep_until(dl).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        }, if has_standby && stall_deadline_tokio.is_some() => {
+            warn!(
+                peer_id = %session.peer_id,
+                transport = %active_kind.as_str(),
+                "active link stalled without ACK during write; failing over to standby"
+            );
+            Err(())
+        }
+        io_res = tokio::time::timeout(write_timeout, pipe.writer.write_frame(frame)) => {
+            match io_res {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) => {
+                    debug!(
+                        peer_id = %session.peer_id,
+                        transport = %active_kind.as_str(),
+                        error = %err,
+                        "reliable pipe write failed; failing over"
+                    );
+                    Err(())
+                }
+                Err(_) => {
+                    warn!(
+                        peer_id = %session.peer_id,
+                        transport = %active_kind.as_str(),
+                        ?write_timeout,
+                        "reliable pipe write timed out; failing over"
+                    );
+                    Err(())
+                }
+            }
+        }
+    };
+
+    if res.is_err() {
+        evict_pipe(pipes, active_kind, session, true);
+        PipeWriteOutcome::PipeEvicted
+    } else {
+        PipeWriteOutcome::Ok
+    }
+}
+
+fn apply_pipe_command(
+    cmd: PipeCommand,
+    pipes: &mut HashMap<TransportKind, PhysicalPipe>,
+    targeted_writes: &mut VecDeque<(u64, Frame)>,
+    session: &ReliablePeerSession,
+) {
+    match cmd {
+        PipeCommand::Attach {
+            pipe,
+            remote_last_rx_seq,
+            is_resume,
+        } => {
+            let prev_active = best_pipe_transport(pipes);
+            let transport = pipe.transport.clone();
+            if let Some(old) = pipes.insert(transport, pipe) {
+                old.cancel.cancel();
+                spawn_close_writer(old.writer);
+            }
+            session.active_pipes.store(pipes.len(), Ordering::Release);
+            let new_active = best_pipe_transport(pipes);
+            let switched_active = prev_active != new_active;
+            let mut replay = session.replay.lock().unwrap();
+            if is_resume || (switched_active && prev_active.is_some()) {
+                replay.prepare_replay(remote_last_rx_seq);
+                session.immediate_ack_needed.store(true, Ordering::Release);
+            } else {
+                replay.on_ack(remote_last_rx_seq);
+            }
+        }
+        PipeCommand::Detach { link_id, transport } => {
+            let matches = pipes
+                .get(&transport)
+                .is_some_and(|p| p.link_id == link_id);
+            if matches {
+                let was_active = best_pipe_transport(pipes).as_ref() == Some(&transport);
+                if let Some(removed) = pipes.remove(&transport) {
+                    spawn_close_writer(removed.writer);
+                }
+                session.active_pipes.store(pipes.len(), Ordering::Release);
+                if was_active {
+                    let mut replay = session.replay.lock().unwrap();
+                    let acked = replay.acked_seq();
+                    replay.prepare_replay(acked);
+                    drop(replay);
+                    session.immediate_ack_needed.store(true, Ordering::Release);
+                }
+            }
+        }
+        PipeCommand::SendOnPipe { link_id, frame } => {
+            targeted_writes.push_back((link_id, frame));
+        }
+    }
+}
+
+async fn run_reliable_session_pump(
+    session: Arc<ReliablePeerSession>,
+    mut out_rx: LinkRx,
+    mut pipe_cmd_rx: mpsc::UnboundedReceiver<PipeCommand>,
+    write_timeout: Duration,
+    ack_stall_timeout: Duration,
+) {
+    let mut pipes: HashMap<TransportKind, PhysicalPipe> = HashMap::new();
+    let mut targeted_writes: VecDeque<(u64, Frame)> = VecDeque::new();
+    let mut ack_flush_deadline: Option<tokio::time::Instant> = None;
+
+    loop {
+        if session.session_cancel.is_cancelled() {
+            break;
+        }
+
+        // 1. Drain any pending attach/detach/targeted-pong commands immediately.
+        while let Ok(cmd) = pipe_cmd_rx.try_recv() {
+            apply_pipe_command(cmd, &mut pipes, &mut targeted_writes, &session);
+        }
+
+        // 2. If suspended (0 physical pipes), park without pulling from `out_rx` or replay queue.
+        if pipes.is_empty() {
+            targeted_writes.clear();
+            ack_flush_deadline = None;
+            tokio::select! {
+                biased;
+                _ = session.session_cancel.cancelled() => break,
+                maybe_cmd = pipe_cmd_rx.recv() => {
+                    match maybe_cmd {
+                        Some(cmd) => apply_pipe_command(cmd, &mut pipes, &mut targeted_writes, &session),
+                        None => break,
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 3. Flush targeted PONG responses directly onto the exact physical pipe that sent PING
+        //    so standby backup links remain keep-alive verified without hitting idle_timeout.
+        while let Some((target_link_id, frame)) = targeted_writes.pop_front() {
+            let target_kind = pipes
+                .iter()
+                .find(|(_, p)| p.link_id == target_link_id)
+                .map(|(k, _)| k.clone());
+            if let Some(kind) = target_kind {
+                let was_active = best_pipe_transport(&pipes).as_ref() == Some(&kind);
+                let write_ok = if let Some(pipe) = pipes.get_mut(&kind) {
+                    matches!(
+                        tokio::time::timeout(write_timeout, pipe.writer.write_frame(&frame)).await,
+                        Ok(Ok(()))
+                    )
+                } else {
+                    true
+                };
+                if !write_ok {
+                    evict_pipe(&mut pipes, &kind, &session, was_active);
+                }
+            }
+        }
+
+        let Some(active_kind) = best_pipe_transport(&pipes) else {
+            continue;
+        };
+
+        // 4. Proactive half-open blackhole detection when a standby backup pipe is available.
+        let has_standby = pipes.len() >= 2;
+        if has_standby {
+            let stalled = session
+                .replay
+                .lock()
+                .unwrap()
+                .stall_duration()
+                .is_some_and(|d| d >= ack_stall_timeout);
+            if stalled {
+                warn!(
+                    peer_id = %session.peer_id,
+                    transport = %active_kind.as_str(),
+                    ?ack_stall_timeout,
+                    "active transport made no ACK progress while standby is available; failing over"
+                );
+                evict_pipe(&mut pipes, &active_kind, &session, true);
+                continue;
+            }
+        }
+
+        // 5. Priority 0a: Immediate cumulative ACK or elapsed 20ms periodic ACK flush.
+        let ack_to_send = if session.immediate_ack_needed.swap(false, Ordering::AcqRel) {
+            let mut inbound = session.inbound.lock().unwrap();
+            let seq = inbound.last_contiguous_seq();
+            inbound.mark_ack_sent(seq);
+            ack_flush_deadline = None;
+            Some(seq)
+        } else {
+            let has_pending = session.inbound.lock().unwrap().has_pending_ack();
+            if has_pending {
+                let now = tokio::time::Instant::now();
+                let dl = *ack_flush_deadline.get_or_insert(now + ACK_FLUSH_INTERVAL);
+                if now >= dl {
+                    ack_flush_deadline = None;
+                    session.inbound.lock().unwrap().take_pending_periodic_ack()
+                } else {
+                    None
+                }
+            } else {
+                ack_flush_deadline = None;
+                None
+            }
+        };
+
+        if let Some(ack_seq) = ack_to_send {
+            let ack_frame = Frame::ack(ack_seq);
+            match write_frame_on_active_pipe(
+                &mut pipes,
+                &active_kind,
+                &ack_frame,
+                &session,
+                write_timeout,
+                ack_stall_timeout,
+            )
+            .await
+            {
+                PipeWriteOutcome::Ok => {}
+                PipeWriteOutcome::PipeEvicted => {
+                    session.immediate_ack_needed.store(true, Ordering::Release);
+                    continue;
+                }
+                PipeWriteOutcome::SessionCancelled => break,
+            }
+        }
+
+        // 6. Priority 0b: Drain unacknowledged replay frames in strict ascending seq order BEFORE
+        //    pulling any new frames from `out_rx`.
+        let next_replay = session.replay.lock().unwrap().pop_replay();
+        if let Some(replay_frame) = next_replay {
+            match write_frame_on_active_pipe(
+                &mut pipes,
+                &active_kind,
+                &replay_frame,
+                &session,
+                write_timeout,
+                ack_stall_timeout,
+            )
+            .await
+            {
+                PipeWriteOutcome::Ok => {}
+                PipeWriteOutcome::PipeEvicted => {}
+                PipeWriteOutcome::SessionCancelled => break,
+            }
+            continue;
+        }
+
+        // 7. Priority 1: Pull fresh outbound frame (respecting 4 MiB replay window with high-lane
+        //    headroom), while remaining responsive to pipe commands, ACKs, ACK flush timer, and
+        //    half-open stall detection.
+        let (can_bulk, can_high, stall_deadline_tokio) = {
+            let replay = session.replay.lock().unwrap();
+            let dl = if has_standby {
+                replay
+                    .stall_deadline(ack_stall_timeout)
+                    .map(tokio::time::Instant::from_std)
+            } else {
+                None
+            };
+            (replay.can_send_new_bulk(), replay.can_send_new_high(), dl)
+        };
+
+        let Some(active_pipe) = pipes.get(&active_kind) else {
+            continue;
+        };
+        let active_cancel = active_pipe.cancel.clone();
+        let active_disconnect = active_pipe.disconnect.clone();
+
+        let next_frame: Option<Frame> = tokio::select! {
+            biased;
+            _ = session.session_cancel.cancelled() => break,
+            maybe_cmd = pipe_cmd_rx.recv() => {
+                match maybe_cmd {
+                    Some(cmd) => apply_pipe_command(cmd, &mut pipes, &mut targeted_writes, &session),
+                    None => break,
+                }
+                continue;
+            }
+            _ = active_cancel.cancelled() => {
+                evict_pipe(&mut pipes, &active_kind, &session, true);
+                continue;
+            }
+            _ = active_disconnect.cancelled() => {
+                evict_pipe(&mut pipes, &active_kind, &session, true);
+                continue;
+            }
+            _ = session.wake_notify.notified() => {
+                continue;
+            }
+            _ = async {
+                if let Some(dl) = stall_deadline_tokio {
+                    tokio::time::sleep_until(dl).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if has_standby && stall_deadline_tokio.is_some() => {
+                warn!(
+                    peer_id = %session.peer_id,
+                    transport = %active_kind.as_str(),
+                    ?ack_stall_timeout,
+                    "active transport idle-stalled without ACK; failing over to standby"
+                );
+                evict_pipe(&mut pipes, &active_kind, &session, true);
+                continue;
+            }
+            _ = async {
+                if let Some(dl) = ack_flush_deadline {
+                    tokio::time::sleep_until(dl).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if ack_flush_deadline.is_some() => {
+                continue;
+            }
+            maybe_frame = async {
+                if can_bulk {
+                    out_rx.recv().await
+                } else {
+                    out_rx.recv_high_only().await
+                }
+            }, if can_bulk || can_high => maybe_frame,
+        };
+
+        let Some(raw_frame) = next_frame else {
+            break;
+        };
+
+        // Stamp monotonic `seq` and record in bounded replay buffer BEFORE writing to socket.
+        let wire_frame = session.replay.lock().unwrap().stamp_and_record(raw_frame);
+        match write_frame_on_active_pipe(
+            &mut pipes,
+            &active_kind,
+            &wire_frame,
+            &session,
+            write_timeout,
+            ack_stall_timeout,
+        )
+        .await
+        {
+            PipeWriteOutcome::Ok => {}
+            PipeWriteOutcome::PipeEvicted => {}
+            PipeWriteOutcome::SessionCancelled => break,
+        }
+    }
+
+    // Session terminated: close all remaining physical pipes cleanly.
+    for (_, pipe) in pipes.drain() {
+        pipe.cancel.cancel();
+        spawn_close_writer(pipe.writer);
+    }
+    session.active_pipes.store(0, Ordering::Release);
+}
+
+async fn handle_reliable_connection(
+    inner: Arc<HubInner>,
+    mut conn: InboundConnection,
+    hello: HelloHeader,
+    transport_kind: TransportKind,
+    link_id: u64,
+) {
+    let peer_id = hello.peer_id.clone();
+    let session_id = hello.session_id.clone();
+    let remote_last_rx_seq = hello.last_rx_seq;
+
+    // 1. Lookup, resume, or create the ReliablePeerSession atomically without holding lock across IO.
+    let (session, resumed, last_rx_seq, is_resume_from_suspended, replaced_old, created_new) = {
+        let mut sessions = inner.peer_sessions.write().await;
+        match sessions.get(&peer_id).cloned() {
+            Some(existing) if existing.session_id == session_id && !existing.session_cancel.is_cancelled() => {
+                existing.cancel_grace_timer();
+                let was_suspended = existing.active_pipes.load(Ordering::Acquire) == 0;
+                let rx_seq = existing.inbound.lock().unwrap().last_contiguous_seq();
+                (existing, true, rx_seq, was_suspended, None, false)
+            }
+            maybe_old => {
+                let (session_tx, session_rx) = link_channel_with_byte_limit(
+                    inner.config.outbound_queue_capacity,
+                    inner.config.bulk_queue_capacity,
+                    inner.config.bulk_queue_max_bytes,
+                    inner.config.priority_payload_threshold,
+                    inner.config.high_priority_burst_limit,
+                );
+                let (pipe_cmd_tx, pipe_cmd_rx) = mpsc::unbounded_channel();
+                let new_session = Arc::new(ReliablePeerSession {
+                    peer_id: peer_id.clone(),
+                    session_id: session_id.clone(),
+                    session_epoch: inner.alloc_link_id(),
+                    tx: session_tx,
+                    replay: StdMutex::new(OutboundReplayBuffer::new(inner.config.replay_max_bytes)),
+                    inbound: StdMutex::new(InboundReorderBuffer::new()),
+                    inbound_dispatch: Mutex::new(()),
+                    pipe_cmd_tx,
+                    wake_notify: Arc::new(Notify::new()),
+                    immediate_ack_needed: AtomicBool::new(false),
+                    active_pipes: AtomicUsize::new(0),
+                    session_cancel: inner.shutdown.child_token(),
+                    grace_cancel: StdMutex::new(None),
+                });
+                sessions.insert(peer_id.clone(), new_session.clone());
+                let pump_session = new_session.clone();
+                let write_timeout = inner.config.write_timeout;
+                let ack_stall_timeout = inner.config.ack_stall_timeout;
+                tokio::spawn(async move {
+                    run_reliable_session_pump(
+                        pump_session,
+                        session_rx,
+                        pipe_cmd_rx,
+                        write_timeout,
+                        ack_stall_timeout,
+                    )
+                    .await;
+                });
+                (new_session, false, 0, false, maybe_old, true)
+            }
+        }
+    };
+
+    // Tear down any replaced session (same peer_id reconnected with a brand-new session_id).
+    if let Some(old_session) = replaced_old {
+        info!(
+            peer_id = %peer_id,
+            old_session = %old_session.session_id,
+            new_session = %session_id,
+            "peer reconnected with new session_id; tearing down previous session"
+        );
+        old_session.cancel_grace_timer();
+        old_session.session_cancel.cancel();
+        let old_tokens = inner.registry.write().await.force_remove_peer(&peer_id);
+        for tok in old_tokens {
+            tok.cancel();
+        }
+        inner.fail_pending_for_peer(&peer_id).await;
+        inner.fail_streams_for_peer(&peer_id).await;
+    }
+
+    // 2. Send HELLO_ACK advertising `reliable_failover`, `last_rx_seq`, and `resumed`.
+    let lan_urls = match inner.lan_ws_endpoint.read().await.clone() {
+        Some((port, path)) => local_lan_ws_urls(port, &path),
+        None => Vec::new(),
+    };
+    let ack = HelloAckHeader {
+        hub_id: PEER_PC.to_string(),
+        hub_version: HUB_VERSION.to_string(),
+        accepted_peer_id: peer_id.clone(),
+        heartbeat_interval_ms: inner.config.heartbeat_interval.as_millis() as u64,
+        lan_urls,
+        caps: vec![CAP_RELIABLE_FAILOVER.to_string()],
+        last_rx_seq,
+        resumed,
+    };
+    let ack_frame = match Frame::with_json_header(FrameType::HelloAck, &ack, Bytes::new()) {
+        Ok(f) => f,
+        Err(err) => {
+            warn!(error = %err, "failed to build reliable HELLO_ACK");
+            return;
+        }
+    };
+    if let Err(err) = tokio::time::timeout(inner.config.handshake_timeout, conn.writer.write_frame(&ack_frame))
+        .await
+        .map_err(|_| crate::error::ConnektError::Timeout(inner.config.handshake_timeout))
+        .and_then(|r| r)
+    {
+        warn!(peer_id = %peer_id, error = %err, "failed to send reliable HELLO_ACK");
+        if created_new {
+            let mut sessions = inner.peer_sessions.write().await;
+            if sessions
+                .get(&peer_id)
+                .is_some_and(|s| s.session_epoch == session.session_epoch && s.active_pipes.load(Ordering::Acquire) == 0)
+            {
+                sessions.remove(&peer_id);
+                session.session_cancel.cancel();
+            }
+        }
+        return;
+    }
+
+    // 3. Attach physical pipe writer to session pump BEFORE registering or entering read loop.
+    let link_cancel = session.session_cancel.child_token();
+    let pipe = PhysicalPipe {
+        link_id,
+        transport: transport_kind.clone(),
+        writer: conn.writer,
+        cancel: link_cancel.clone(),
+        disconnect: conn.disconnect.clone(),
+    };
+    if session
+        .pipe_cmd_tx
+        .send(PipeCommand::Attach {
+            pipe,
+            remote_last_rx_seq,
+            is_resume: is_resume_from_suspended,
+        })
+        .is_err()
+    {
+        return;
+    }
+
+    // 4. Register physical transport in PeerRegistry pointing to the shared session-level `LinkTx`.
+    let register_outcome = inner.registry.write().await.register_link(
+        hello,
+        transport_kind.clone(),
+        conn.meta.serial.clone(),
+        link_id,
+        session.tx.clone(),
+        link_cancel.clone(),
+    );
+
+    match register_outcome {
+        RegisterOutcome::Online(info) => {
+            info!(
+                peer_id = %info.peer_id,
+                transport = %transport_kind.as_str(),
+                serial = ?info.serial,
+                session_id = %session_id,
+                "reliable peer online"
+            );
+            let _ = inner.events_tx.send(HubEvent::PeerOnline(info));
+        }
+        RegisterOutcome::Updated {
+            info,
+            replaced_link_cancel,
+        } => {
+            if let Some(old_cancel) = replaced_link_cancel {
+                old_cancel.cancel();
+            }
+            info!(
+                peer_id = %info.peer_id,
+                transport = %transport_kind.as_str(),
+                active = %info.active_transport.as_str(),
+                resumed,
+                "reliable peer links updated"
+            );
+            let _ = inner.events_tx.send(HubEvent::PeerUpdated(info));
+        }
+    }
+    inner.broadcast_peer_list().await;
+
+    // 5. Physical pipe read loop: routes ACK/PING directly and passes sequenced frames through the
+    //    session's InboundReorderBuffer for exact-once strictly-ordered delivery.
+    let mut reader = conn.reader;
+    loop {
+        let next_frame = tokio::select! {
+            _ = link_cancel.cancelled() => break,
+            _ = conn.disconnect.cancelled() => break,
+            res = tokio::time::timeout(inner.config.idle_timeout, reader.read_frame()) => {
+                match res {
+                    Ok(Ok(Some(f))) => f,
+                    Ok(Ok(None)) => {
+                        debug!(peer_id = %peer_id, transport = %transport_kind.as_str(), "reliable peer pipe closed");
+                        break;
+                    }
+                    Ok(Err(err)) => {
+                        debug!(peer_id = %peer_id, transport = %transport_kind.as_str(), error = %err, "reliable peer read error");
+                        break;
+                    }
+                    Err(_) => {
+                        warn!(peer_id = %peer_id, transport = %transport_kind.as_str(), "reliable peer idle timeout exceeded; closing pipe");
+                        break;
+                    }
+                }
+            }
+        };
+
+        match next_frame.frame_type {
+            FrameType::Ack => {
+                if let Some(ack_seq) = next_frame.ack_seq() {
+                    let freed = session.replay.lock().unwrap().on_ack(ack_seq);
+                    if freed > 0 {
+                        session.wake_notify.notify_one();
+                    }
+                }
+            }
+            FrameType::Ping => {
+                let pong = Frame {
+                    frame_type: FrameType::Pong,
+                    ..next_frame
+                };
+                let _ = session.pipe_cmd_tx.send(PipeCommand::SendOnPipe {
+                    link_id,
+                    frame: pong,
+                });
+            }
+            FrameType::Pong => {}
+            _ => {
+                // Serialize reorder extraction + dispatch across concurrent USB/LAN readers so
+                // frames popped in strict seq order can never overtake each other before dispatch.
+                let _dispatch_guard = session.inbound_dispatch.lock().await;
+                let (ready_frames, should_ack, has_pending_ack) = {
+                    let mut inbound = session.inbound.lock().unwrap();
+                    let (ready, ack_now) = inbound.on_frame(next_frame);
+                    let pending = inbound.has_pending_ack();
+                    (ready, ack_now, pending)
+                };
+                if should_ack {
+                    session.immediate_ack_needed.store(true, Ordering::Release);
+                    session.wake_notify.notify_one();
+                } else if has_pending_ack {
+                    // Wake pump once so it arms the 20ms periodic ACK flush timer if idle.
+                    session.wake_notify.notify_one();
+                }
+
+                for ordered_frame in ready_frames {
+                    handle_inbound_frame(
+                        &inner,
+                        &peer_id,
+                        session.session_epoch,
+                        &transport_kind,
+                        &session.tx,
+                        ordered_frame,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    // 6. Detach closed pipe immediately; keep session + streams alive on surviving pipe or grace window!
+    link_cancel.cancel();
+    let _ = session.pipe_cmd_tx.send(PipeCommand::Detach {
+        link_id,
+        transport: transport_kind.clone(),
+    });
+
+    let keep_suspended = !session.session_cancel.is_cancelled()
+        && !inner.shutdown.is_cancelled()
+        && !inner.config.session_resume_timeout.is_zero();
+    let unregister_outcome = inner
+        .registry
+        .write()
+        .await
+        .unregister_link_with_grace(&peer_id, &transport_kind, link_id, keep_suspended);
+
+    match unregister_outcome {
+        UnregisterOutcome::Noop => {}
+        UnregisterOutcome::Updated(info) => {
+            info!(
+                peer_id = %info.peer_id,
+                active = %info.active_transport.as_str(),
+                "reliable peer pipe closed; seamlessly migrated to remaining transport"
+            );
+            let _ = inner.events_tx.send(HubEvent::PeerUpdated(info));
+            inner.broadcast_peer_list().await;
+        }
+        UnregisterOutcome::Suspended(info) => {
+            let grace_timeout = inner.config.session_resume_timeout;
+            info!(
+                peer_id = %info.peer_id,
+                ?grace_timeout,
+                "reliable peer last pipe closed; holding session in resume grace window"
+            );
+            let _ = inner.events_tx.send(HubEvent::PeerUpdated(info));
+            let grace_token = session.arm_grace_timer();
+            let grace_inner = inner.clone();
+            let grace_session = session.clone();
+            let grace_peer_id = peer_id.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = grace_token.cancelled() => return,
+                    _ = grace_session.session_cancel.cancelled() => return,
+                    _ = grace_inner.shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(grace_timeout) => {}
+                }
+                let removed = grace_inner
+                    .registry
+                    .write()
+                    .await
+                    .remove_peer_if_suspended(&grace_peer_id, link_id);
+                if removed {
+                    {
+                        let mut sessions = grace_inner.peer_sessions.write().await;
+                        if sessions
+                            .get(&grace_peer_id)
+                            .is_some_and(|s| s.session_epoch == grace_session.session_epoch)
+                        {
+                            sessions.remove(&grace_peer_id);
+                        }
+                    }
+                    grace_session.session_cancel.cancel();
+                    info!(
+                        peer_id = %grace_peer_id,
+                        "reliable session grace window expired; marking peer offline"
+                    );
+                    grace_inner.fail_pending_for_peer(&grace_peer_id).await;
+                    grace_inner.fail_streams_for_peer(&grace_peer_id).await;
+                    let _ = grace_inner.events_tx.send(HubEvent::PeerOffline {
+                        peer_id: grace_peer_id,
+                    });
+                    grace_inner.broadcast_peer_list().await;
+                }
+            });
+        }
+        UnregisterOutcome::Offline { peer_id } => {
+            {
+                let mut sessions = inner.peer_sessions.write().await;
+                if sessions
+                    .get(&peer_id)
+                    .is_some_and(|s| s.session_epoch == session.session_epoch)
+                {
+                    sessions.remove(&peer_id);
+                }
+            }
+            session.session_cancel.cancel();
+            info!(peer_id = %peer_id, "reliable peer offline");
             inner.fail_pending_for_peer(&peer_id).await;
             inner.fail_streams_for_peer(&peer_id).await;
             let _ = inner.events_tx.send(HubEvent::PeerOffline { peer_id });

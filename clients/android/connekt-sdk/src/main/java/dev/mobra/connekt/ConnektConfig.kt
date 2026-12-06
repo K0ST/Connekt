@@ -30,6 +30,12 @@ data class ConnektConfig(
     val defaultRequestTimeoutMs: Long = 5_000L,
     /** Socket read timeout in milliseconds to detect half-open connections. */
     val readTimeoutMs: Int = 35_000,
+    /** Grace window (ms) keeping active streams/RPCs alive after last physical link closes while reconnecting. */
+    val sessionResumeTimeoutMs: Long = 10_000L,
+    /** Maximum unacknowledged bytes retained in the outbound failover replay ring buffer (default 4 MiB). */
+    val replayMaxBytes: Int = 4 * 1024 * 1024,
+    /** Half-open link stall threshold (ms) without ACK progress when a standby backup link is connected. */
+    val ackStallTimeoutMs: Long = 800L,
     /** Pluggable logger for SDK diagnostics. */
     val logger: ConnektLogger = AndroidConnektLogger,
 )

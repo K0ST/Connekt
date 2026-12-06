@@ -690,6 +690,9 @@ mod tests {
                                 os_version: "18.0".to_string(),
                                 transport: TransportKind::Usbmux,
                                 sdk_version: "0.2.0".to_string(),
+                                session_id: String::new(),
+                                caps: Vec::new(),
+                                last_rx_seq: 0,
                             };
                             let frame =
                                 Frame::with_json_header(FrameType::Hello, &hello, &[][..]).unwrap();

@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 pub const PEER_PC: &str = "pc";
 /// Reserved routing address for broadcasting `DATA` frames to all online peers.
 pub const PEER_BROADCAST: &str = "*";
+/// Capability token negotiated in `HELLO` / `HELLO_ACK` enabling zero-loss USB <-> Wi-Fi
+/// session migration (`FLAG_HAS_SEQ` + `FrameType::Ack` + replay buffer).
+pub const CAP_RELIABLE_FAILOVER: &str = "reliable_failover";
 
 /// Underlying physical/network transport kind.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -81,6 +84,29 @@ pub struct HelloHeader {
     pub transport: TransportKind,
     #[serde(default)]
     pub sdk_version: String,
+    /// Stable per-process session epoch ID for zero-loss multi-link migration & resume.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_id: String,
+    /// Optional capability tokens advertised by the client (e.g. `["reliable_failover"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caps: Vec<String>,
+    /// Highest contiguous `seq` already received from the Hub in this `session_id`.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub last_rx_seq: u64,
+}
+
+impl HelloHeader {
+    pub fn supports_reliable_failover(&self) -> bool {
+        !self.session_id.is_empty() && self.caps.iter().any(|c| c == CAP_RELIABLE_FAILOVER)
+    }
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn default_platform() -> String {
@@ -98,6 +124,15 @@ pub struct HelloAckHeader {
     /// so USB-connected clients can automatically prepare Wi-Fi failover without manual IP entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lan_urls: Vec<String>,
+    /// Negotiated capability tokens supported by both Hub and client.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caps: Vec<String>,
+    /// Highest contiguous `seq` already received by the Hub from this client session.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub last_rx_seq: u64,
+    /// `true` when this connection attached to or resumed an existing live/suspended session.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resumed: bool,
 }
 
 /// Public snapshot describing an online peer (an Android App instance).

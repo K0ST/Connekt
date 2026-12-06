@@ -106,6 +106,9 @@ impl MockPeer {
             os_version: "15".into(),
             transport: TransportKind::Lan,
             sdk_version: "0.1.0".into(),
+            session_id: String::new(),
+            caps: Vec::new(),
+            last_rx_seq: 0,
         };
         let hello_frame =
             Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).expect("hello");

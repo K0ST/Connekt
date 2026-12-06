@@ -40,7 +40,8 @@ pub fn is_high_priority_frame(frame: &Frame, payload_threshold: usize) -> bool {
         | FrameType::HelloAck
         | FrameType::Ping
         | FrameType::Pong
-        | FrameType::PeerList => true,
+        | FrameType::PeerList
+        | FrameType::Ack => true,
         FrameType::StreamOpen | FrameType::StreamChunk | FrameType::StreamClose => false,
         FrameType::Data | FrameType::Req | FrameType::Resp => {
             frame.payload.len() <= payload_threshold
@@ -271,6 +272,42 @@ impl LinkRx {
             }
         }
     }
+
+    /// Receives only from the high-priority lane (used when the bulk replay window is full so
+    /// small urgent messages/control frames can still make progress).
+    pub async fn recv_high_only(&mut self) -> Option<Frame> {
+        if self.high_closed {
+            return None;
+        }
+        match self.high.recv().await {
+            Some(frame) => {
+                self.high_streak += 1;
+                Some(frame)
+            }
+            None => {
+                self.high_closed = true;
+                None
+            }
+        }
+    }
+
+    /// Non-blocking receive from the high-priority lane only.
+    pub fn try_recv_high(&mut self) -> Option<Frame> {
+        if self.high_closed {
+            return None;
+        }
+        match self.high.try_recv() {
+            Ok(frame) => {
+                self.high_streak += 1;
+                Some(frame)
+            }
+            Err(mpsc::error::TryRecvError::Empty) => None,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                self.high_closed = true;
+                None
+            }
+        }
+    }
 }
 
 /// Creates a paired dual-lane prioritized outbound channel (`LinkTx`, `LinkRx`) with the default
@@ -333,6 +370,9 @@ pub struct LinkHandle {
 struct PeerEntry {
     info: PeerInfo,
     links: HashMap<TransportKind, LinkHandle>,
+    /// Retained session-level outbound handle while a reliable session is temporarily suspended
+    /// (0 physical pipes) inside its reconnection grace window.
+    suspended_link: Option<LinkHandle>,
 }
 
 /// Outcome of registering a newly authenticated transport link in [`PeerRegistry`].
@@ -352,6 +392,8 @@ pub enum UnregisterOutcome {
     Noop,
     /// Peer still has at least one remaining link (failover occurred).
     Updated(PeerInfo),
+    /// Last physical link closed for a reliable session; peer remains registered in grace window.
+    Suspended(PeerInfo),
     /// Last active link closed; peer is now offline.
     Offline { peer_id: String },
 }
@@ -429,6 +471,7 @@ impl PeerRegistry {
                 .links
                 .insert(transport_override, handle)
                 .map(|old| old.cancel);
+            entry.suspended_link = None;
 
             recompute_transports(&mut entry.info, &entry.links);
             RegisterOutcome::Updated {
@@ -462,6 +505,7 @@ impl PeerRegistry {
                 PeerEntry {
                     info: info.clone(),
                     links,
+                    suspended_link: None,
                 },
             );
             RegisterOutcome::Online(info)
@@ -474,6 +518,20 @@ impl PeerRegistry {
         peer_id: &str,
         transport: &TransportKind,
         link_id: u64,
+    ) -> UnregisterOutcome {
+        self.unregister_link_with_grace(peer_id, transport, link_id, false)
+    }
+
+    /// Unregisters a specific `(peer_id, transport, link_id)`. When `keep_suspended` is `true`
+    /// and this was the last physical link, keeps the peer entry and its session-level sender
+    /// alive in `Suspended` state until either a new link attaches or
+    /// [`remove_peer_if_suspended`](Self::remove_peer_if_suspended) expires the grace window.
+    pub fn unregister_link_with_grace(
+        &mut self,
+        peer_id: &str,
+        transport: &TransportKind,
+        link_id: u64,
+        keep_suspended: bool,
     ) -> UnregisterOutcome {
         let Some(entry) = self.peers.get_mut(peer_id) else {
             return UnregisterOutcome::Noop;
@@ -488,16 +546,52 @@ impl PeerRegistry {
             return UnregisterOutcome::Noop;
         }
 
-        entry.links.remove(transport);
+        let removed = entry.links.remove(transport);
         if entry.links.is_empty() {
-            self.peers.remove(peer_id);
-            UnregisterOutcome::Offline {
-                peer_id: peer_id.to_string(),
+            if keep_suspended {
+                entry.suspended_link = removed;
+                entry.info.transports.clear();
+                UnregisterOutcome::Suspended(entry.info.clone())
+            } else {
+                self.peers.remove(peer_id);
+                UnregisterOutcome::Offline {
+                    peer_id: peer_id.to_string(),
+                }
             }
         } else {
+            entry.suspended_link = None;
             recompute_transports(&mut entry.info, &entry.links);
             UnregisterOutcome::Updated(entry.info.clone())
         }
+    }
+
+    /// Removes a peer only if it is still suspended on `expected_link_id` (ABA-safe grace expiry).
+    pub fn remove_peer_if_suspended(&mut self, peer_id: &str, expected_link_id: u64) -> bool {
+        let should_remove = self.peers.get(peer_id).is_some_and(|entry| {
+            entry.links.is_empty()
+                && entry
+                    .suspended_link
+                    .as_ref()
+                    .map(|h| h.link_id == expected_link_id)
+                    .unwrap_or(false)
+        });
+        if should_remove {
+            self.peers.remove(peer_id);
+        }
+        should_remove
+    }
+
+    /// Immediately removes `peer_id` from the registry and returns all link cancellation tokens.
+    pub fn force_remove_peer(&mut self, peer_id: &str) -> Vec<CancellationToken> {
+        let Some(entry) = self.peers.remove(peer_id) else {
+            return Vec::new();
+        };
+        let mut tokens: Vec<CancellationToken> =
+            entry.links.into_values().map(|h| h.cancel).collect();
+        if let Some(sus) = entry.suspended_link {
+            tokens.push(sus.cancel);
+        }
+        tokens
     }
 
     /// Returns the outbound sender for the highest-priority active transport of `peer_id`.
@@ -520,6 +614,7 @@ impl PeerRegistry {
         entry
             .links
             .get(&entry.info.active_transport)
+            .or(entry.suspended_link.as_ref())
             .map(|h| (h.link_id, h.transport.clone(), h.tx.clone()))
     }
 
@@ -543,6 +638,7 @@ impl PeerRegistry {
                 entry
                     .links
                     .get(&entry.info.active_transport)
+                    .or(entry.suspended_link.as_ref())
                     .map(|h| (id.clone(), h.link_id, h.transport.clone(), h.tx.clone()))
             })
             .collect()
@@ -604,7 +700,11 @@ impl PeerRegistry {
             }
 
             if let Some(entry) = self.peers.get(id) {
-                if let Some(h) = entry.links.get(&entry.info.active_transport) {
+                if let Some(h) = entry
+                    .links
+                    .get(&entry.info.active_transport)
+                    .or(entry.suspended_link.as_ref())
+                {
                     out.push((id.to_string(), h.link_id, h.transport.clone(), h.tx.clone()));
                 }
             }
@@ -663,6 +763,9 @@ mod tests {
             os_version: "14".into(),
             transport,
             sdk_version: "0.1.0".into(),
+            session_id: String::new(),
+            caps: Vec::new(),
+            last_rx_seq: 0,
         }
     }
 

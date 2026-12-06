@@ -5,8 +5,11 @@ internal enum ProtocolConstants {
     static let magic1: UInt8 = 0x4B // 'K'
     static let version: UInt8 = 1
     static let fixedHeaderLen: Int = 19
+    static let seqFieldLen: Int = 8
     static let maxPayloadLen: Int = 16 * 1024 * 1024
     static let flagIsError: UInt8 = 0x01
+    static let flagHasSeq: UInt8 = 0x02
+    static let capReliableFailover: String = "reliable_failover"
     static let sdkVersion: String = "0.2.0"
 }
 
@@ -16,6 +19,7 @@ internal enum FrameType: UInt8, Sendable {
     case ping = 0x03
     case pong = 0x04
     case peerList = 0x05
+    case ack = 0x06
     case data = 0x10
     case req = 0x11
     case resp = 0x12
@@ -30,6 +34,7 @@ internal struct Frame: Sendable {
     let flags: UInt8
     let reqId: UInt32
     let streamId: UInt32
+    let seq: UInt64
     let header: Data
     let payload: Data
 
@@ -38,20 +43,63 @@ internal struct Frame: Sendable {
         flags: UInt8 = 0,
         reqId: UInt32 = 0,
         streamId: UInt32 = 0,
+        seq: UInt64 = 0,
         header: Data = Data(),
         payload: Data = Data()
     ) {
         self.version = ProtocolConstants.version
         self.type = type
-        self.flags = flags
+        self.flags = seq > 0 ? (flags | ProtocolConstants.flagHasSeq) : flags
         self.reqId = reqId
         self.streamId = streamId
+        self.seq = seq
         self.header = header
         self.payload = payload
     }
 
     var isError: Bool {
         (flags & ProtocolConstants.flagIsError) != 0
+    }
+
+    var hasSeq: Bool {
+        (flags & ProtocolConstants.flagHasSeq) != 0 || seq > 0
+    }
+
+    var isReliableBusinessFrame: Bool {
+        switch type {
+        case .data, .req, .resp, .streamOpen, .streamChunk, .streamClose:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func withSeq(_ nextSeq: UInt64) -> Frame {
+        let nextFlags = nextSeq > 0
+            ? (flags | ProtocolConstants.flagHasSeq)
+            : (flags & ~ProtocolConstants.flagHasSeq)
+        return Frame(
+            type: type,
+            flags: nextFlags,
+            reqId: reqId,
+            streamId: streamId,
+            seq: nextSeq,
+            header: header,
+            payload: payload
+        )
+    }
+
+    static func ack(_ ackSeq: UInt64) -> Frame {
+        var payload = Data(capacity: ProtocolConstants.seqFieldLen)
+        appendUInt64BE(&payload, ackSeq)
+        return Frame(type: .ack, payload: payload)
+    }
+
+    func ackSeq() -> UInt64? {
+        guard type == .ack && payload.count == ProtocolConstants.seqFieldLen else {
+            return nil
+        }
+        return readUInt64BE(payload, offset: 0)
     }
 
     static func withJsonHeader<T: Encodable>(
@@ -88,16 +136,22 @@ internal struct Frame: Sendable {
             throw ConnektError(.invalidRequest, "Payload length \(payload.count) exceeds limit")
         }
 
-        var out = Data(capacity: ProtocolConstants.fixedHeaderLen + header.count + payload.count)
+        let includeSeq = hasSeq
+        let wireFlags = includeSeq ? (flags | ProtocolConstants.flagHasSeq) : flags
+        let seqExtra = includeSeq ? ProtocolConstants.seqFieldLen : 0
+        var out = Data(capacity: ProtocolConstants.fixedHeaderLen + seqExtra + header.count + payload.count)
         out.append(ProtocolConstants.magic0)
         out.append(ProtocolConstants.magic1)
         out.append(version)
         out.append(type.rawValue)
-        out.append(flags)
+        out.append(wireFlags)
         appendUInt32BE(&out, reqId)
         appendUInt32BE(&out, streamId)
         appendUInt16BE(&out, UInt16(header.count))
         appendUInt32BE(&out, UInt32(payload.count))
+        if includeSeq {
+            appendUInt64BE(&out, seq)
+        }
         if !header.isEmpty {
             out.append(header)
         }
@@ -127,16 +181,19 @@ internal struct Frame: Sendable {
         let streamId = readUInt32BE(raw, offset: 9)
         let headerLen = Int(readUInt16BE(raw, offset: 13))
         let payloadLen = Int(readUInt32BE(raw, offset: 15))
+        let includeSeq = (flags & ProtocolConstants.flagHasSeq) != 0
+        let seqExtra = includeSeq ? ProtocolConstants.seqFieldLen : 0
 
         guard payloadLen <= ProtocolConstants.maxPayloadLen else {
             throw ConnektError(.invalidRequest, "Payload exceeds max limit")
         }
-        let expected = ProtocolConstants.fixedHeaderLen + headerLen + payloadLen
+        let expected = ProtocolConstants.fixedHeaderLen + seqExtra + headerLen + payloadLen
         guard raw.count == expected else {
             throw ConnektError(.invalidRequest, "Frame length mismatch: got \(raw.count), expected \(expected)")
         }
 
-        let headerStart = base + ProtocolConstants.fixedHeaderLen
+        let seqVal = includeSeq ? readUInt64BE(raw, offset: ProtocolConstants.fixedHeaderLen) : 0
+        let headerStart = base + ProtocolConstants.fixedHeaderLen + seqExtra
         let headerEnd = headerStart + headerLen
         let payloadEnd = headerEnd + payloadLen
         return Frame(
@@ -144,6 +201,7 @@ internal struct Frame: Sendable {
             flags: flags,
             reqId: reqId,
             streamId: streamId,
+            seq: seqVal,
             header: headerLen > 0 ? Data(raw[headerStart..<headerEnd]) : Data(),
             payload: payloadLen > 0 ? Data(raw[headerEnd..<payloadEnd]) : Data()
         )
@@ -166,12 +224,14 @@ internal final class FrameStreamDecoder: @unchecked Sendable {
                 guard buffer[base] == ProtocolConstants.magic0 && buffer[base + 1] == ProtocolConstants.magic1 else {
                     throw ConnektError(.invalidRequest, "Invalid magic in TCP frame stream")
                 }
+                let flags = buffer[base + 4]
+                let seqExtra = (flags & ProtocolConstants.flagHasSeq) != 0 ? ProtocolConstants.seqFieldLen : 0
                 let headerLen = Int(readUInt16BE(buffer, offset: 13))
                 let payloadLen = Int(readUInt32BE(buffer, offset: 15))
                 guard payloadLen <= ProtocolConstants.maxPayloadLen else {
                     throw ConnektError(.invalidRequest, "Oversize frame in TCP stream")
                 }
-                let totalLen = ProtocolConstants.fixedHeaderLen + headerLen + payloadLen
+                let totalLen = ProtocolConstants.fixedHeaderLen + seqExtra + headerLen + payloadLen
                 if buffer.count < totalLen {
                     break
                 }
@@ -199,6 +259,43 @@ internal struct HelloHeader: Codable, Sendable {
     let osVersion: String
     let transport: String
     let sdkVersion: String
+    let sessionId: String?
+    let caps: [String]?
+    let lastRxSeq: UInt64?
+
+    init(
+        peerId: String,
+        deviceId: String,
+        packageName: String,
+        appName: String,
+        processName: String,
+        pid: Int,
+        platform: String,
+        model: String,
+        manufacturer: String,
+        osVersion: String,
+        transport: String,
+        sdkVersion: String,
+        sessionId: String? = nil,
+        caps: [String]? = nil,
+        lastRxSeq: UInt64? = nil
+    ) {
+        self.peerId = peerId
+        self.deviceId = deviceId
+        self.packageName = packageName
+        self.appName = appName
+        self.processName = processName
+        self.pid = pid
+        self.platform = platform
+        self.model = model
+        self.manufacturer = manufacturer
+        self.osVersion = osVersion
+        self.transport = transport
+        self.sdkVersion = sdkVersion
+        self.sessionId = sessionId
+        self.caps = caps
+        self.lastRxSeq = lastRxSeq
+    }
 
     enum CodingKeys: String, CodingKey {
         case peerId = "peer_id"
@@ -213,6 +310,9 @@ internal struct HelloHeader: Codable, Sendable {
         case osVersion = "os_version"
         case transport
         case sdkVersion = "sdk_version"
+        case sessionId = "session_id"
+        case caps
+        case lastRxSeq = "last_rx_seq"
     }
 }
 
@@ -222,6 +322,33 @@ internal struct HelloAckHeader: Codable, Sendable {
     let acceptedPeerId: String
     let heartbeatIntervalMs: Int64
     let lanUrls: [String]?
+    let caps: [String]?
+    let lastRxSeq: UInt64?
+    let resumed: Bool?
+
+    init(
+        hubId: String,
+        hubVersion: String,
+        acceptedPeerId: String,
+        heartbeatIntervalMs: Int64,
+        lanUrls: [String]? = nil,
+        caps: [String]? = nil,
+        lastRxSeq: UInt64? = nil,
+        resumed: Bool? = nil
+    ) {
+        self.hubId = hubId
+        self.hubVersion = hubVersion
+        self.acceptedPeerId = acceptedPeerId
+        self.heartbeatIntervalMs = heartbeatIntervalMs
+        self.lanUrls = lanUrls
+        self.caps = caps
+        self.lastRxSeq = lastRxSeq
+        self.resumed = resumed
+    }
+
+    var supportsReliableFailover: Bool {
+        caps?.contains(ProtocolConstants.capReliableFailover) == true
+    }
 
     enum CodingKeys: String, CodingKey {
         case hubId = "hub_id"
@@ -229,6 +356,9 @@ internal struct HelloAckHeader: Codable, Sendable {
         case acceptedPeerId = "accepted_peer_id"
         case heartbeatIntervalMs = "heartbeat_interval_ms"
         case lanUrls = "lan_urls"
+        case caps
+        case lastRxSeq = "last_rx_seq"
+        case resumed
     }
 }
 
@@ -347,6 +477,18 @@ private func appendUInt32BE(_ data: inout Data, _ value: UInt32) {
 }
 
 @inline(__always)
+private func appendUInt64BE(_ data: inout Data, _ value: UInt64) {
+    data.append(UInt8((value >> 56) & 0xFF))
+    data.append(UInt8((value >> 48) & 0xFF))
+    data.append(UInt8((value >> 40) & 0xFF))
+    data.append(UInt8((value >> 32) & 0xFF))
+    data.append(UInt8((value >> 24) & 0xFF))
+    data.append(UInt8((value >> 16) & 0xFF))
+    data.append(UInt8((value >> 8) & 0xFF))
+    data.append(UInt8(value & 0xFF))
+}
+
+@inline(__always)
 private func readUInt16BE(_ data: Data, offset: Int) -> UInt16 {
     let i = data.startIndex + offset
     return (UInt16(data[i]) << 8) | UInt16(data[i + 1])
@@ -359,4 +501,17 @@ private func readUInt32BE(_ data: Data, offset: Int) -> UInt32 {
         | (UInt32(data[i + 1]) << 16)
         | (UInt32(data[i + 2]) << 8)
         | UInt32(data[i + 3])
+}
+
+@inline(__always)
+private func readUInt64BE(_ data: Data, offset: Int) -> UInt64 {
+    let i = data.startIndex + offset
+    return (UInt64(data[i]) << 56)
+        | (UInt64(data[i + 1]) << 48)
+        | (UInt64(data[i + 2]) << 40)
+        | (UInt64(data[i + 3]) << 32)
+        | (UInt64(data[i + 4]) << 24)
+        | (UInt64(data[i + 5]) << 16)
+        | (UInt64(data[i + 6]) << 8)
+        | UInt64(data[i + 7])
 }
