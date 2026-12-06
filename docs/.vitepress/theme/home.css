@@ -560,6 +560,38 @@
   color: var(--ck-text-2);
 }
 
+.ck-sec-note {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-left: 2px solid var(--ck-ember);
+  background: var(--ck-bg-panel);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ck-text-2);
+}
+
+.ck-sec-note strong {
+  color: var(--ck-text-1);
+  font-weight: 500;
+}
+
+.ck-sec-note code {
+  font-size: 12px;
+  color: var(--ck-text-1);
+}
+
+.ck-sec-note a {
+  display: inline-block;
+  margin-left: 4px;
+  color: var(--ck-ember) !important;
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.ck-sec-note a:hover {
+  text-decoration: underline;
+}
+
 .ck-lang-list {
   margin-top: 28px;
   display: flex;
@@ -600,6 +632,11 @@
 }
 
 .ck-lang-btn:hover { color: var(--ck-text-2); }
+.ck-lang-btn:focus-visible,
+.ck-copy-btn:focus-visible {
+  outline: 2px solid var(--ck-ember);
+  outline-offset: 2px;
+}
 
 .ck-lang-btn.active {
   color: var(--ck-text-1);
@@ -623,8 +660,10 @@
 
 .ck-code-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px 12px;
   padding: 11px 20px;
   border-bottom: 1px solid var(--ck-line);
   background: var(--ck-bg-elev);
@@ -635,8 +674,9 @@
 
 .ck-code-top-left {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
 }
 
 .ck-code-top-tag {
@@ -644,6 +684,42 @@
   color: var(--ck-text-3);
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+.ck-code-kind {
+  font-size: 10px;
+  padding: 2px 6px;
+  border: 1px solid var(--ck-line-strong);
+  border-radius: 2px;
+  color: var(--ck-text-2);
+  background: var(--ck-bg-panel);
+  letter-spacing: 0.05em;
+}
+
+.ck-code-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding: 9px 20px;
+  border-bottom: 1px solid var(--ck-line);
+  background: var(--ck-bg-panel);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ck-text-2);
+}
+
+.ck-code-context a {
+  flex: none;
+  font-family: var(--vp-font-family-mono);
+  font-size: 11px;
+  color: var(--ck-ember) !important;
+  text-decoration: none;
+}
+
+.ck-code-context a:hover {
+  text-decoration: underline;
 }
 
 .ck-copy-btn {
@@ -670,6 +746,7 @@
 
 .ck-copy-btn:hover { color: var(--ck-text-1); }
 .ck-copy-btn.done { color: var(--ck-ember); }
+.ck-copy-btn.warn { color: var(--ck-cyan); }
 
 .ck-code-body-wrap {
   display: flex;
@@ -731,6 +808,30 @@
   color: var(--ck-ember);
   margin-right: 8px;
   user-select: none;
+}
+
+.ck-config-badge {
+  display: inline-block;
+  margin-right: 10px;
+  padding: 1px 6px;
+  border: 1px solid var(--ck-line-strong);
+  border-radius: 2px;
+  background: var(--ck-bg-panel);
+  color: var(--ck-text-3);
+  font-size: 10.5px;
+  user-select: none;
+}
+
+.ck-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .ck-tk { color: var(--ck-code-kw); }
@@ -837,10 +938,23 @@
 /* ---------- SECTION 4: PACKAGES INDEX ---------- */
 .ck-index-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 24px;
+}
+
+.ck-index-sub {
+  margin: 10px 0 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ck-text-2);
+}
+
+.ck-index-sub code {
+  font-size: 12px;
+  color: var(--ck-text-1);
 }
 
 .ck-index-link {

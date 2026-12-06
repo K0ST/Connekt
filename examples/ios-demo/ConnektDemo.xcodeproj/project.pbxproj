@@ -25,6 +25,7 @@
 		A20000070000000000000001 /* jetbrains_mono_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B20000070000000000000001 /* jetbrains_mono_semibold.ttf */; };
 		A20000080000000000000001 /* space_grotesk_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B20000080000000000000001 /* space_grotesk_semibold.ttf */; };
 		A20000090000000000000001 /* oxanium_semibold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B200000A0000000000000001 /* oxanium_semibold.ttf */; };
+		A200000A0000000000000001 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = B200000B0000000000000001 /* THIRD_PARTY_NOTICES.md */; };
 		A30000010000000000000001 /* Connekt in Frameworks */ = {isa = PBXBuildFile; productRef = D30000010000000000000001 /* Connekt */; };
 /* End PBXBuildFile section */
 
@@ -48,6 +49,7 @@
 		B20000070000000000000001 /* jetbrains_mono_semibold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = jetbrains_mono_semibold.ttf; sourceTree = "<group>"; };
 		B20000080000000000000001 /* space_grotesk_semibold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = space_grotesk_semibold.ttf; sourceTree = "<group>"; };
 		B200000A0000000000000001 /* oxanium_semibold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = oxanium_semibold.ttf; sourceTree = "<group>"; };
+		B200000B0000000000000001 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = THIRD_PARTY_NOTICES.md; path = ../../THIRD_PARTY_NOTICES.md; sourceTree = SOURCE_ROOT; };
 		B20000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -134,6 +136,7 @@
 			isa = PBXGroup;
 			children = (
 				C10000080000000000000001 /* Fonts */,
+				B200000B0000000000000001 /* THIRD_PARTY_NOTICES.md */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -226,6 +229,7 @@
 				A20000070000000000000001 /* jetbrains_mono_semibold.ttf in Resources */,
 				A20000080000000000000001 /* space_grotesk_semibold.ttf in Resources */,
 				A20000090000000000000001 /* oxanium_semibold.ttf in Resources */,
+				A200000A0000000000000001 /* THIRD_PARTY_NOTICES.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

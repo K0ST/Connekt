@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This project and its example applications (including the Android Demo APKs and Web Demo) redistribute or embed the following open-source assets. Their respective copyright notices and licenses are reproduced below.
+This project and its example applications (including the Android, iOS and Web demos) redistribute or embed the following open-source assets. Their respective copyright notices and licenses are reproduced below.
 
 ---
 
@@ -35,14 +35,19 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## 2. Bundled Open-Source Fonts (SIL Open Font License 1.1)
 
-Bundled in `examples/android-demo/demo-app/src/main/res/font/`:
+The Android and iOS demos bundle the same font files in these directories.
+
+- `examples/android-demo/demo-app/src/main/res/font/`
+- `examples/ios-demo/ConnektDemo/Resources/Fonts/`
+
+### Font families and copyright notices
 
 - **Inter** (`inter_regular.ttf`, `inter_medium.ttf`, `inter_semibold.ttf`)
-  - Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+  - Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
 - **JetBrains Mono** (`jetbrains_mono_regular.ttf`, `jetbrains_mono_medium.ttf`, `jetbrains_mono_semibold.ttf`)
   - Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 - **Space Grotesk** (`space_grotesk_semibold.ttf`)
-  - Copyright 2018 Florian Karsten (https://github.com/floriankarsten/space-grotesk)
+  - Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
 - **Oxanium** (`oxanium_semibold.ttf`)
   - Copyright 2019 The Oxanium Project Authors (https://github.com/sevmeyer/oxanium)
 

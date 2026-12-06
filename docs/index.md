@@ -2,7 +2,7 @@
 layout: home
 markdownStyles: false
 title: Connekt
-titleTemplate: Zero-Config USB + LAN Cross-Device SDK
+titleTemplate: USB + Optional Wi-Fi Cross-Device SDK
 ---
 
 <HomeLanding />

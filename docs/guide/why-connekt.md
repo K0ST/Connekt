@@ -1,38 +1,44 @@
 # Why Connekt
 
-Cross-device communication between desktops, phones, and browsers is still surprisingly fragmented. Building an in-app inspector, a desktop companion tool, a hardware QA harness, or a multi-screen interactive app usually forces you to juggle ADB port forwarding scripts, `usbmuxd` quirks, mDNS/Bonjour discovery, flaky Wi-Fi reconnects, and ad-hoc JSON WebSocket wrappers across four different languages.
+Building tools that talk between a computer, mobile apps, and browsers usually means stitching together ADB port forwarding scripts, `usbmuxd` tooling, Bonjour/UDP discovery, reconnect loops, and ad-hoc JSON WebSockets across four languages.
 
-**Connekt collapses all of that into one zero-config SDK.**
+**Connekt replaces that plumbing with one local Hub and one channel API.**
 
 <ThemeDiagram name="hero" />
 
-## What Connekt Solves
+## What Connekt is built for
 
-### 1. USB Speed + Wireless Resilience
-- **Android**: Connects automatically through `ADB reverse` — no root access, no manual `adb forward` commands, and zero interference with `adb logcat` or Android Studio.
-- **iOS**: Bridges over native `usbmuxd` USB loopback, with optional LAN WebSocket + Bonjour discovery (`enableLan = false` by default so pure USB debug builds never trigger unexpected iOS Local Network permission dialogs).
-- **Zero-Loss Hot-Standby Failover**: When both USB and LAN are active, Connekt prefers USB for minimum latency and promotes the warm LAN link with sequence replay (`4 MiB` replay buffer, `800ms` stall detection, `10s` offline grace window) so in-flight RPCs and streams survive unplugs with zero dropped frames.
-- **Safe by Default**: `connekt-hub` restricts Control routes (`/`, `/api/v1/*`, `/api/v1/control`) to loopback clients with strict `Origin` checks unless you opt into `--lan-control` / `--auth-token`, protects USB sessions against LAN hijacking, and enforces TLS hostname verification on Android `wss://`.
+- **In-app debuggers & inspectors**: Stream network logs, inspect state trees, toggle feature flags, or inject mock responses between a mobile app and a desktop panel.
+- **Automated QA & device rigs**: Drive multiple Android phones, iPhones, and browser tabs from Node.js or Python test scripts with correlated requests and typed errors.
+- **File & binary transfer**: Stream screenshots, heap dumps, logs, or media frames between desktop tools and mobile apps with early receiver rejection and backpressure.
+- **Multi-screen companion apps**: Keep phones, browsers, and desktop apps synchronized through one Hub without manually tracking IP addresses or ports.
+
+## How it helps
+
+### 1. USB by default, optional Wi-Fi handover
+- **Android**: Connects automatically through `adb reverse` without root access or manual port-forwarding commands, alongside `adb logcat` and Android Studio.
+- **iOS**: Connects over native `usbmuxd` USB loopback without Xcode or `iproxy`.
+- **Optional LAN Wi-Fi**: Both mobile SDKs keep `enableLan = false` by default so USB-only debugging never prompts for iOS Local Network permission. When you opt into LAN Wi-Fi on a trusted network and connect to the same Hub, Connekt prefers USB while tethered and hands over to Wi-Fi when you unplug.
 
 <ThemeDiagram name="failover" />
 
-### 2. Three Orthogonal Primitives
-Every interaction across Rust, Kotlin, Swift, TypeScript, and Python flows through named channels (`channel("...")`) using just three primitives:
+### 2. Three primitives across five runtimes
+Every interaction across Kotlin, Swift, TypeScript, Python, and Rust runs on named channels (`channel("...")`) using three primitives:
 
-| Primitive | Direction & Targeting | Best For |
+| Primitive | Targeting | Best for |
 | :--- | :--- | :--- |
-| **Messages** | Unidirectional · single peer, subset `[a, b]`, or `*` | Telemetry, logs, live state sync, 60fps controller input |
-| **Request / Response** | Bidirectional 1-to-1 RPC with timeouts & typed errors | Remote commands, inspector queries, mock injection, device control |
-| **Binary Streams** | 0-RTT chunked streams with JSON metadata, multicast & early `reject()` / `cancel()` | File transfers, live video/audio frames, heap/profile dumps |
+| **Messages** | Unidirectional · one `peer_id`, a list of IDs, or `broadcast` | Telemetry, logs, live state sync, controller input |
+| **Request / Response** | 1-to-1 RPC with timeouts and typed errors | Remote commands, inspector queries, mock injection |
+| **Binary Streams** | 0-RTT chunked streams with JSON metadata and `reject()` / `cancel()` | File transfers, media frames, heap/profile dumps |
 
-### 3. Multi-App & Multi-Device Native
-Multiple apps on the **same physical phone** (and multiple browser tabs) each get a distinct `peer_id` (`<device_hash>/<bundle_or_package>`), share the underlying USB/LAN link cleanly, and can message both the PC Hub and each other through zero-copy Hub relay.
+### 3. Multiple apps per device, routed through the Hub
+Multiple apps on the **same physical phone** and multiple browser tabs each receive their own opaque `peer_id`. They share the Hub cleanly and can exchange messages with the computer or with each other via **Hub relay** (all traffic passes through the Hub rather than direct phone-to-phone connections). Separate products on the same machine can isolate their Hubs with an `app_id`.
 
-### 4. Built for Production Too
-Core SDK libraries contain **zero demo code** (enforced automatically in CI). On mobile, drop-in No-Op artifacts — `dev.mobra.connekt:connekt-sdk-no-op` (Android) and `ConnektNoOp` (iOS) — compile out every permission, `ContentProvider`, and runtime dependency in Release builds without littering your codebase with `#if DEBUG`.
+### 4. Clean separation for release builds
+Core SDK libraries contain no demo code. For mobile release builds, Connekt provides `dev.mobra.connekt:connekt-sdk-no-op` (Android) and `ConnektNoOp` (iOS) so you can strip permissions, background threads, and network sockets in production builds.
 
-## Next Steps
+## Next steps
 
-- Jump straight into [Getting Started](/guide/getting-started) to connect your first device in under two minutes.
-- Inspect the [Architecture & Failover](/guide/architecture) design.
-- Explore the [Unified API Contract](/api) across all 6 targets.
+- Follow [Getting Started](/guide/getting-started) to run your first desktop-to-browser round trip.
+- Read [Architecture & Failover](/guide/architecture) to see how USB, optional Wi-Fi, and reconnect windows affect your app.
+- Check the [Unified API Contract](/api) for choosing recipients, handling replies, and transferring files.

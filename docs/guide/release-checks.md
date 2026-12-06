@@ -1,80 +1,100 @@
 # Release checks
 
-Run `make check` for the automated suites without phones. For a full release check, run the following from the checkout you plan to tag. Allow it to finish before starting another Hub.
+This guide answers **whether a commit is ready to release**. For packaging side effects and tagging steps, see [`docs/releasing.md`](https://github.com/K0ST/Connekt/blob/main/docs/releasing.md).
+
+Run `make check` for the automated suites without phones. For a full release check on macOS, run the following from the checkout you plan to tag and let it finish before starting another Hub:
 
 ```bash
 make check-release INSTALL=1
 ```
 
-This runs the automated suites, builds the iOS Demo for the simulator, packages the SDKs in a temporary directory, and tests the release Hub with Chrome and three phones. It leaves your staged packages and local Maven repository alone. It does not publish anything.
+This runs the automated suites, builds the iOS Demo for the simulator, verifies packages in a temporary directory (`release-local.sh --verify-only`), and tests the release Hub with Chrome and three physical phones. It does **not** touch `dist/release/`, `~/.m2/repository`, or any remote registry.
+
+## Verification entrypoints & limits
+
+Each command and CI workflow checks a distinct subset:
+
+| Entrypoint | What it actually verifies | Limits (what it does NOT check) |
+| :--- | :--- | :--- |
+| **`make check`** (`tools/check/check-all.sh`) | Builds JS bundle, checks Demo API sync (`sync-demo-api.mjs`), checks Web JS syntax & ASCII-only source, runs Rust workspace tests (full + headless), JS/Python/Android unit tests, Android API 21 lint, No-Op tests/lint/release compile, Android Demo builds, and Swift tests on macOS. | Swift tests are skipped off macOS. Does **not** inspect packaged `.aar`/`.crate`/`.tgz`/`.whl` archives, does **not** check all 8 `VERSION` files, and uses no phones. |
+| **`make check-release`** (`Makefile`) | Runs `make check`, builds iOS Demo for simulator (`make ios-sim`), runs `tools/release/release-local.sh --verify-only`, then runs Chrome (`e2e-browser.mjs`) and three-phone matrix (`device-matrix.mjs --release`). | `INSTALL=1` updates **Android APKs only** — iPhone must be built and launched from Xcode beforehand. `UNPLUG=1` is required to run the manual physical iPhone unplug/reconnect check. |
+| **`tools/release/release-local.sh`** | Verifies `VERSION` consistency across 8 files, checks 6 SDK source trees for demo references, inspects Android `.aar`/`.pom` (`ConnektInitProvider`, `<uses-permission>`, `kotlinx-coroutines-android`), smoke-tests headless Hub, and tests offline npm/Python installs plus (on macOS) an external SwiftPM consumer (`Connekt` + `ConnektNoOp`). | Rust packages with `--no-verify` (no separate Rust consumer compile); Android inspects archive contents (no external Android consumer project); Swift consumer check is skipped off macOS. Contract tests cover exercised symbols, not untested future APIs. |
+| **CI (`.github/workflows/ci.yml`) & Tag Release (`.github/workflows/release.yml`)** | CI runs `make check` across hosted runners. The tag release workflow enforces `VERSION == tag`, runs `check-all.sh`, runs macOS Swift tests, and builds 4-target Hub archives + Android Demo APKs. | Hosted CI has no access to your physical phones and cannot replace `make check-release`. |
+| **Docs deploy (`.github/workflows/docs.yml`)** | Builds and publishes the VitePress site (`make docs-build`). | Does **not** compile-check homepage snippets or markdown examples against the current SDKs. |
 
 ## Prepare the phones
 
-1. Use a Mac with Xcode, Rust, Node.js 22.13+, Python 3.9+, JDK 17, the Android SDK, ADB and Chrome. For a custom Chrome or Chromium install, set `CHROME` to the executable path. Stop any other Hub that owns the phones' USB connections. Leave ADB running.
-2. Connect two unlocked Android phones with USB debugging enabled. `INSTALL=1` updates both debug demos on each phone. Omit it to check that the installed APKs match the local builds. The Hub sets up USB forwarding for every online ADB target. Disconnect extra targets, including emulators and wireless ADB, before starting. To choose the order, set `ANDROIDS=serial1,serial2` using the serials in `adb devices -l`.
-3. Build and launch this checkout's Demo on a paired iPhone using Xcode. Keep the phone unlocked, the app in front and its USB cable connected. If you use a custom bundle ID, set `IOS_BUNDLE=com.example.myapp`. The checker verifies the SDK version and reads a test file back from this app. It cannot tell two iOS builds with the same version apart.
-4. Put the Mac and all phones on the same local network. Allow local network access. The Hub needs to reach the phones over USB, and the phones need to reach the Mac over Wi-Fi.
+1. Use a Mac with Xcode, Rust, Node.js 22.13+, Python 3.9+, JDK 17, the Android SDK, ADB, and Chrome (set `CHROME` to a custom executable path if needed). Leave ADB running.
+2. Stop any other running Hub, then verify that neither Android test reverse port (**`tcp:19527`** nor **`tcp:29527`**) is occupied on either phone:
+   ```bash
+   adb devices -l
+   adb -s <serial> reverse --list
+   ```
+   `tools/check/device-matrix.mjs` fails preflight if either `tcp:19527` or `tcp:29527` already has a mapping. Stop the owning Hub before proceeding.
+3. Connect two unlocked Android phones with USB debugging enabled. `INSTALL=1` builds and installs both debug demos (`appA` and `appB`) on each phone; omitting it checks that the installed APKs match local builds. Disconnect extra ADB targets (including emulators and wireless ADB). Set `ANDROIDS=serial1,serial2` to control test order.
+4. Build and launch this checkout's Demo on a paired iPhone using Xcode. Keep the phone unlocked, the app in front, and its USB cable connected (set `IOS_BUNDLE=com.example.myapp` for a custom bundle ID). The script verifies the SDK version and pulls back a 3 MiB test file via `xcrun devicectl`; it cannot tell two iOS builds with the same version apart.
+5. Put the Mac and all phones on the same trusted local network and allow Local Network access so the Hub reaches phones over USB and phones reach the Mac over Wi-Fi.
 
-The script selects phones by their current USB serial and installed Demo. Models and display names may be identical. It launches each Android demo and waits for it to connect before opening the second one. During the multi-device test, keep A in front on the first phone and B on the second. The Web peer uses the real browser SDK in Node.js.
+The matrix script selects phones by USB serial and installed Demo (identical models are fine). During the multi-device run, keep `appA` in front on the first Android phone and `appB` on the second.
 
 | Command | What it covers |
-| --- | --- |
-| `make check` | Automated tests without phones. Swift runs on macOS. |
-| `make e2e` | Quick check of an Android device. With one app, cross-app relay can be skipped. |
-| `make e2e-matrix` | Repeat the phone tests against the debug Hub. Build the APKs first with `make check`. |
-| `make check-release` | Automated tests, local package verification, Chrome and the full phone suite against the release Hub. |
-| `make check-release INSTALL=1 UNPLUG=1` | Also update the Android apps and perform a real iPhone unplug and reconnect. |
+| :--- | :--- |
+| `make check` | Automated suites without phones (Swift runs on macOS). |
+| `make e2e` | Quick check of one Android device (cross-app relay skipped if only one app is present). |
+| `make e2e-matrix` | Repeat the phone matrix against the debug Hub (build APKs first with `make check`). |
+| `make check-release` | Automated suites, iOS simulator build, `--verify-only` package checks, Chrome, and the full phone matrix against the release Hub. |
+| `make check-release INSTALL=1 UNPLUG=1` | Also reinstall Android demos and run the interactive physical iPhone unplug/reconnect test. |
 
 ## What must work
 
-The automated suites also cover the following failures before the phones are used.
+Before phones are touched, the automated suites (`make check`) and packaging verification (`release-local.sh --verify-only`) cover these gates:
 
-| Area | What would block a release |
-| --- | --- |
-| Discovery and startup | A missing USB forwarding rule cannot recover, another app can take over an existing session, or a failed Hub launch leaves a child process running. |
-| Load and responsiveness | A slow receiver blocks other devices, queued data exceeds its limit, a timed-out message is sent later, or a large transfer prevents small requests from finishing. |
-| Bad input and failures | A truncated message, oversized payload, failed callback or closed socket breaks the next valid request. |
-| Developer setup | The Android or Swift no-op SDK no longer provides the same API, the demo snippets disagree, or a version in a package or connection handshake differs from `VERSION`. |
-| Packages | The full or headless Hub fails its checks, the Android package is incomplete, or a standalone Swift, JavaScript or Python project cannot use the candidate SDK. |
+| Area | What would block a release | Checked by |
+| :--- | :--- | :--- |
+| Discovery and startup | A stale USB reverse rule fails to recover, another app hijacks an existing session, or a failed Hub launch leaves a child process running. | `make check` |
+| Load and responsiveness | A slow receiver blocks healthy devices, queued bytes exceed caps, a timed-out request is still sent later, or a large stream blocks small requests. | `make check` |
+| Bad input and failures | A truncated frame, oversized payload, throwing callback, or closed socket breaks the next valid request. | `make check` |
+| No-Op & demo sync | Exercised Android/Swift No-Op contract tests fail, Android release build breaks, or Demo API reference snippets diverge. | `make check` |
+| Version alignment & packages | Any of the 8 version files disagrees with `VERSION`, demo strings leak into SDK trees, headless Hub checks fail, Android `.aar`/`.pom` is incomplete, or isolated Swift (macOS)/npm/Python smoke tests fail. | `release-local.sh --verify-only` / `release.yml` |
 
 ### Combined scenarios
 
 | Failure to catch | How the test detects it | Where it runs |
-| --- | --- | --- |
-| Two Hubs share data | Start two Hubs and mix local and foreign recipients. Only the intended app receives the messages, requests and files. Switch between Hubs with the same app ID and reuse request and file numbers to catch late replies. | Automated |
-| A connection pretends to be another client | Try to claim a reserved name, impersonate USB over Wi-Fi, answer another client's request, modify its file or cancel it. Check that the original transfer and legitimate replies still work. | Automated |
-| A wrong Hub takes over | Send a handshake for another device, claim to resume on a different Hub or deliver an old USB reply after restart. A real restart and a fresh connection must still work. | Automated |
-| The control client talks to the wrong app | Send messages and requests before confirming the app ID, then supply the wrong ID or a malformed device list. Check that no handlers run and no subscriptions are sent. | Automated |
-| A reply reaches the wrong caller | Four participants send 12 requests on the same channel. The test returns replies in reverse order and matches the caller, receiver and content. | Automated |
-| A message leaks to the wrong app or arrives twice | Three senders use overlapping groups, duplicate IDs, their own ID and an offline recipient. Each inbox and a filtered PC listener must receive the exact expected messages. | Automated |
-| One stalled or reconnecting device breaks another | A file goes to multiple devices while one loses connections repeatedly. The healthy device must still answer and receive each chunk exactly once. | Automated and phones |
-| A new session receives an old command, reply or file | Two peers reuse request or stream numbers. One resumes and the other restarts. Old work must stay with the original session. | Automated |
-| Canceled or timed-out requests run after reconnect | Android and iOS cancel some requests during an outage, resume another and receive late replies. The surviving request must get its own result. | Automated |
-| A partial file replaces a good file | Interrupt a receive, restart and reuse the stream ID. Verify the original file, cleanup and new content. | Automated |
-| A shutdown leaves work stuck | Stop the Hub with live and suspended requests and a shared transfer. Both senders and readers must finish or fail within the test deadlines. | Automated |
-| SDKs disagree on bytes or metadata | Python streams binary data to a Web peer and receives it back. The peer makes a nested request before replying to the original call. | Automated |
-| Reopening a browser tab revives an old transfer | Launch `/m` in two temporary Chrome profiles. Close and reopen one during a shared transfer. Check its device ID persists, its connection ID changes and only the uninterrupted browser confirms the file. Both must handle new requests. | Chrome |
-| A receiver reports success for a failed transfer | On both apps on both Android phones, exercise rejection, truncation, delayed refusal, bad checksums and missing receipts. An absent receipt must remain unconfirmed. | Phones |
-| All links go down | Disable LAN on the test Hub. During a short outage, queue a request and keep a second phone active. After recovery check both files. On a second outage, wait for expiry and verify that the old transfer fails and a new request works. | Phones |
-| USB and Wi-Fi switching damages a transfer | Send one 8 MiB file to both Android phones. Interrupt each USB link in turn, then both together. Restore them one at a time. Check both ends of each link, all 12 request directions during each outage and one correct receipt per phone. | Phones |
-| The iPhone treats a canceled file as complete | Cancel after all bytes reach the temporary file. Verify no finished file appears and the temporary copy is removed. | Phones |
-| The sender finishes but the iPhone stores the wrong file | Copy the 3 MiB file back with Xcode and compare its SHA-256 with the original. | Phones |
+| :--- | :--- | :--- |
+| Two Hubs share data | Start two Hubs and mix local and foreign recipients. Only the intended app receives messages, requests, and files. Switch Hubs with the same `app_id` and reuse IDs to catch late replies. | Automated (`make check`) |
+| A connection pretends to be another client | Claim reserved names, impersonate USB over Wi-Fi, answer another client's request, or tamper with/cancel its stream. Verify original transfers and valid replies still succeed. | Automated (`make check`) |
+| A wrong Hub takes over | Send a handshake for another device, claim resume on a different Hub, or deliver a stale USB reply after restart. Verify real restarts and fresh connections still work. | Automated (`make check`) |
+| Control client talks to the wrong app | Send messages/requests before confirming `app_id`, then supply a wrong `app_id` or malformed peer list. Verify no handlers run and no subscriptions are sent. | Automated (`make check`) |
+| A reply reaches the wrong caller | Four participants send 12 requests on the same channel; replies return in reverse order and must match caller, receiver, and payload. | Automated (`make check`) |
+| A message leaks or arrives twice | Three senders use overlapping groups, duplicate IDs, self ID, and an offline target. Each inbox and filtered PC listener must receive the exact expected messages. | Automated (`make check`) |
+| One stalled/reconnecting peer breaks another | Stream a file to multiple devices while one disconnects repeatedly. The healthy device must keep answering requests and receive every chunk once. | Automated & phones |
+| A new session receives an old command/reply/file | Two peers reuse request/stream IDs while one resumes and the other restarts. Old work must stay with the original session. | Automated (`make check`) |
+| Canceled or timed-out requests run after reconnect | Android and iOS cancel some requests during an outage, resume another, and receive late replies. Only the surviving request receives its result. | Automated (`make check`) |
+| A partial file replaces a good file | Interrupt a receive, restart, and reuse the stream ID. Verify the original file, cleanup, and new content. | Automated (`make check`) |
+| Shutdown leaves work stuck | Stop the Hub with live/suspended requests and a shared stream. Both senders and readers must finish or fail within test deadlines. | Automated (`make check`) |
+| SDKs disagree on bytes or metadata | Python streams binary data to a Web peer and receives it back while the peer makes a nested request before replying. | Automated (`make check`) |
+| Reopening a browser tab revives an old transfer | Launch `/m` in two temporary Chrome profiles; close and reopen one mid-transfer. Verify `device_id` persists, `peer_id` changes, only the uninterrupted tab confirms the file, and both handle new requests. | Chrome (`e2e-browser.mjs`) |
+| Receiver reports success for a failed transfer | On both Android apps across both phones, exercise rejection, truncation, delayed refusal, bad checksums, and missing receipts. Missing receipts must remain unconfirmed. | Phones (`device-matrix.mjs`) |
+| All links go down | Disable LAN on the test Hub. Queue a request during a short outage and verify recovery; then wait past expiry and verify the old transfer fails while a new request succeeds. | Phones (`device-matrix.mjs`) |
+| USB/Wi-Fi switching damages a transfer | Send one 8 MiB file to both Android phones while interrupting each USB link in turn, then both together, then restoring one by one. Verify all 12 request directions and one valid receipt per phone. | Phones (`device-matrix.mjs`) |
+| iPhone treats a canceled file as complete | Cancel after all bytes reach the temp file. Verify no finished file appears and the temp file is removed. | Phones (`device-matrix.mjs`) |
+| Sender finishes but iPhone stores wrong bytes | Pull the 3 MiB file back via `xcrun devicectl` and compare its SHA-256 with the original. | Phones (`device-matrix.mjs`) |
 
-App IDs separate groups. They are public and do not prove identity. These checks assume a trusted local network. A peer that knows all the expected identifiers can impersonate a participant. See the [security model](https://github.com/K0ST/Connekt/blob/main/SECURITY.md).
+App IDs separate groups; they are public and do not prove identity. These checks assume a trusted local network. See the [security model](https://github.com/K0ST/Connekt/blob/main/.github/SECURITY.md).
 
-The automated phone run interrupts only the test Hub's USB connections using temporary forwarding rules. It leaves the system ADB server running. With `UNPLUG=1`, wait for **UNPLUG** before removing the iPhone cable. Wait for **RECONNECT** before inserting it again. The test checks that macOS lost and regained the device, that the app switched to Wi-Fi and back to USB during one transfer, and that the final file matches. It does not trace the route of individual bytes. Each successful run leaves a 3 MiB file in the iPhone Demo’s temporary storage until iOS clears it.
+The automated phone run interrupts only the test Hub's temporary USB forwarding rules and leaves the system ADB server running. With `UNPLUG=1`, wait for **UNPLUG** before pulling the iPhone cable and **RECONNECT** before plugging it back in. Each successful run leaves a 3 MiB file in the iPhone Demo's temporary storage until iOS clears it.
 
 ## Deciding whether to release
 
-A missing phone, a missing Android app, an incorrect version, a failed check or a skipped Android relay stops the release command. Keep the failing output with the candidate commit and device models. After a fix, repeat the failing case and run the whole release command again. GitHub Actions runs the automated suites. It cannot verify your physical devices.
+A missing phone, missing Android app, version mismatch, failed check, or skipped Android relay stops `make check-release`. Keep failing logs with the candidate commit and device models; after fixing, repeat the failing case and rerun the full command.
 
-**Stop the release** for a crash, data loss or corruption, misdelivery, an old command running in a new session, or communication that stays broken after the app returns to the foreground. If the environment prevented a test from running, record it as untested until you can run it.
+**Stop the release** for a crash, data loss or corruption, misdelivery, an old command running in a new session, or communication that stays broken after returning an app to the foreground. Record any skipped environment-dependent check as untested until run.
 
-For changes to USB, discovery, session recovery or file handling, include the physical unplug run. Also check the affected paths manually when a change involves these conditions.
+For changes touching USB, discovery, session recovery, or file handling, include `UNPLUG=1` and check affected manual paths:
 
-- On a supported older phone, background and lock the app, then return to the foreground. Verify a new request and file. Some Android versions freeze background processes.
-- On a throttled or changing network, run a long transfer while sending small requests. Check responsiveness, memory growth and the final file.
-- For file storage changes, test low disk space and access denied. Confirm that an incomplete file is never presented as a success.
-- For browser or app UI changes, open both `/` and `/m` in a real browser. Try the controls and verify the selected recipient and the displayed result.
+- Background and lock the app on a supported older Android phone, return to foreground, and verify a fresh request and file transfer.
+- Run a long transfer on a throttled or changing network alongside small requests; check responsiveness, memory growth, and final checksum.
+- For storage changes, test low disk space and permission errors; confirm incomplete files are never marked saved.
+- For Web UI or mobile UI changes, test `/` and `/m` in a real browser and verify recipient selection and displayed outcomes.
 
-Passing these checks covers the cases above. It cannot rule out every failure on other devices, networks or OS versions.
+Passing these checks covers the scenarios above; it cannot rule out every failure on other devices, networks, or OS versions.

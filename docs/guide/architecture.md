@@ -1,49 +1,68 @@
 # Architecture & Failover
 
-Connekt uses a star-topology **Rust Hub** (`connekt-core` / `connekt-hub`) that abstracts away transport mechanics and exposes one unified peer registry across USB and LAN.
+Connekt uses a star-topology **Rust Hub** (`connekt-core` / `connekt-hub`) on your computer. All traffic between desktop tools, mobile apps, and browser tabs flows through the Hub — app-to-app messages are **relayed by the Hub**, not sent over direct phone-to-phone connections.
 
 <ThemeDiagram name="architecture" />
 
-## Core Design Principles
+## What link switching means for your app
 
-### Multi-App Safe per Physical Device
-Each mobile app uses the same `peer_id` over USB and Wi-Fi. Different apps on the same phone have separate IDs. Each browser peer gets its own `peer_id`, so tabs can connect independently even when they share a stored `device_id`.
+How your app behaves when a cable is unplugged depends on which transports are enabled:
 
-### Link Priority & Automatic Deduplication
-Each peer can maintain multiple simultaneous transports inside `PeerRegistry`. The Hub ranks transports by deterministic priority:
-
-| Transport | Priority | Mechanism |
-| :--- | :---: | :--- |
-| **`adb`** | `100` | Android USB via `adb reverse tcp:19527` |
-| **`usbmux`** | `100` | iOS USB via `usbmuxd` loopback listener |
-| **`lan`** | `50` | LAN WebSocket (`/ws`) discovered via UDP broadcast or Bonjour (`_connekt._tcp`) |
-| **`custom`** | `25` | User-supplied custom `Transport` adapter |
-| **`relay`** | `10` | Future authenticated WAN WebSocket relay |
-
-When a device is reachable over **both** USB and LAN:
-1. Both connections merge under a **single `peer_id`** (never duplicated as two peers).
-2. Outbound traffic routes over the highest-priority active transport (`USB`, priority `100`).
-3. The `LAN` link stays warm in `HOT_STANDBY` mode.
-
-## USB → Wi-Fi Zero-Loss Reliable Failover
+| Setup | What happens when USB is unplugged | Prerequisites |
+| :--- | :--- | :--- |
+| **USB only (mobile default)** | The link drops immediately. The session enters the offline grace window (`10s` default) and resumes only if USB is plugged back in before the window expires. | Default (`enableLan = false` on Android & iOS). Zero iOS Local Network permission prompt. |
+| **USB + optional LAN Wi-Fi (dual-link)** | Traffic promotes onto the warm Wi-Fi link under the same `peer_id`, replaying unacknowledged frames in order so in-flight RPCs and streams continue without dropped frames. Plugging USB back in reclaims primary priority. | Explicitly set `enableLan = true`, grant LAN permission on iOS (`Info.plist` + system prompt), and reach the **same** Hub instance over Wi-Fi. |
+| **All links disconnected (or Browser/H5)** | Mobile reliable sessions pause for up to `session_resume_timeout` (`10s` default); `transports` becomes `[]` in peer lists. Browser/H5 peers do **not** negotiate `reliable_failover`, so reconnecting a browser tab ends any open streams and pending requests. | Registered message/request/stream listeners stay active across reconnects. |
 
 <ThemeDiagram name="failover" />
 
-1. While tethered, messages, RPCs, and binary streams travel over USB (`ADB reverse` / `usbmuxd`). When `reliable_failover` is negotiated in `HELLO` / `HELLO_ACK`, each direction stamps monotonic 64-bit sequence numbers (`FLAG_HAS_SEQ = 0x02`), retains unacknowledged frames in a `4 MiB` replay ring buffer (plus `512 KiB` high-priority headroom), and sends cumulative `ACK` (`0x06`) frames.
-2. The moment the USB cable is unplugged — or if an active link stalls without ACK progress for `800ms` while a standby link is warm, or is replaced by a new physical connection (even of the same transport kind, tracked by physical `link_id`) — the session promotes the surviving link and replays unacknowledged frames in strict order with exact-once receiver deduplication.
-3. If the last physical transport drops temporarily, both Hub and mobile SDK hold the session, replay buffer, and active streams alive for a `10s` offline grace window (`session_resume_timeout`). Reconnecting with the same `(peer_id, session_id)` resumes with zero loss; if the Hub restarts (`resumed = false`), stale cursors are ignored cleanly.
-4. **USB trust & standby Hub isolation**: Once a session authenticates over USB (`adb`/`usbmux`), the Hub protects it for its entire lifetime — while USB is active, after failing over to Wi-Fi, and throughout its offline grace window — rejecting lower-trust (`lan`/`relay`/custom) `HELLO` handshakes carrying a mismatched `session_id` or legacy handshake. On mobile, while a higher-priority USB link is healthy, a standby LAN connection receiving a non-resumed `HELLO_ACK` or mismatched per-instance `hub_id` (`hub-<32 hex>`) from a different Hub is rejected without displacing USB.
-5. When the cable is plugged back in, USB reconnects automatically and reclaims priority `100` seamlessly.
+*The animation above illustrates the **dual-link** setup (`enableLan = true` with `HOT_STANDBY` connected to the same Hub).*
 
-::: info iOS Privacy-First LAN Default
-Both Android and iOS keep `enableLan = false` by default. This guarantees that pure USB debugging sessions on iOS **never** trigger Apple's "Local Network" permission prompt unless your app explicitly opts into wireless failover (`enableLan = true`).
+## Connection recovery vs. request timeout
+
+Session recovery and request timeouts run on **independent timers**:
+
+- **Session resume grace window** (`session_resume_timeout` / `sessionResumeTimeoutMs`): defaults to **`10s`**.
+- **Mobile request timeout** (`defaultRequestTimeoutMs`): defaults to **`5s`** (unless overridden per call via `timeoutMs`).
+
+Because these timers are independent, an app can recover its session while an older request still times out:
+
+| Outage scenario | Session & streams | In-flight requests | What your app should do |
+| :--- | :--- | :--- | :--- |
+| **1. One link drops, standby link is warm** | Session promotes immediately; unacknowledged frames replay in order. | Continue normally. | No action needed. |
+| **2. All links drop, reconnect within grace window (e.g. at second 6)** | Session resumes (`resumed = true`) with streams and replay state intact. | Requests with a `5s` timeout already failed with `TIMEOUT` at second 5 (even though the session survived). Longer timeouts (e.g. `15s`) can still succeed. | Do **not** blindly retry side-effecting operations after a timeout — include an idempotency / operation ID. |
+| **3. Grace window expires (> `10s`)** | Session terminates; peer leaves the peer list (`peer_offline`); open streams fail with `PEER_OFFLINE`. | All pending requests fail. | Wait for reconnect (new session) and start fresh transfers. |
+| **4. Hub restarts (`resumed = false`)** | A brand-new session starts from `seq = 1`. Stale cursors, old streams, and old requests are never carried across a Hub restart. | Pending requests fail or time out. | Re-establish application state and restart any transfers. |
+
+::: tip Checking peer availability
+While a peer is inside its offline grace window, it stays in the peer list with `"transports": []` (while `active_transport` may still display its previous link). Filter by non-empty `transports` before sending new commands, or check `online_peers` vs. `reconnecting_peers` on `/api/v1/health`.
 :::
 
-## Zero-Copy Routing, Stream Multiplexing & Control Security
+## Core routing mechanics
 
-- **Multicast fan-out**: Sending to `[peerA, peerB]` or `"*"` wraps the payload once in `bytes::Bytes` (reference-counted) and fans out across target queues with zero buffer copies, backed by per-peer bounded FIFO forwarding queues so one slow peer never stalls others.
-- **0-RTT Binary Streams**: `STREAM_OPEN` carries optional JSON metadata (`meta`), while every `STREAM_CHUNK` (`0x21`) carries **zero JSON overhead** (only the `19`-byte CK v1 fixed header, or `27` bytes with the optional `8`-byte `seq` when `reliable_failover` is active, plus raw chunk bytes). New clients use odd IDs. The Hub uses [a reserved range of even IDs](../protocol.md#stream-ids-and-direction) to support older clients.
-- **Early Reject & Cancel**: Receivers inspect `stream.meta` immediately on `onStream` and can call `reject(reason)` before reading a single byte, tearing down the stream on the sender cleanly.
-- **Loopback-only Control API by default**: `connekt-hub` restricts Control routes (`/`, `/api/v1/*`, `/api/v1/control`) to loopback clients with strict `Origin` checks unless explicitly opted into `--lan-control` / `--auth-token` / `--allow-origin`, while LAN device routes (`/ws`, `/sdk/connekt-peer.js`, `/m`) stay seamlessly reachable.
+### Multi-app identity per physical device
+Each mobile app keeps the same `peer_id` across USB and Wi-Fi so the Hub merges both links under one peer entry. Separate apps on the same phone get separate `peer_id`s. Each browser tab gets its own `peer_id` even when tabs on the same origin share a stored `device_id`.
 
-See [Wire Protocol (CK v1)](/protocol) and [PC Control API](/control-api) for exact binary framing, failover, and security specifications.
+### Transport priority & link deduplication
+Inside `PeerRegistry`, transports rank by deterministic priority:
+
+| Transport | Priority | Mechanism |
+| :--- | :---: | :--- |
+| **`adb`** | `100` | Android USB via `adb reverse` (default port `19527`, or derived from `app_id`) |
+| **`usbmux`** | `100` | iOS USB via `usbmuxd` loopback listener (`19530..19539`, or derived from `app_id`) |
+| **`lan`** | `50` | LAN WebSocket (`/ws`) via UDP discovery, Bonjour (`_connekt._tcp`), or explicit URL |
+| **`custom`** | `25` | User-supplied custom `Transport` adapter |
+| **`relay`** | `10` | Authenticated WAN WebSocket relay |
+
+When both USB and LAN are connected to the same Hub:
+1. Both links merge under one `peer_id` (never duplicated as two peers).
+2. Outbound traffic uses the highest-priority active transport (`USB`, priority `100`).
+3. The `LAN` link stays warm in `HOT_STANDBY` mode and takes over automatically on cable unplug or an ACK stall (`800ms` default).
+
+### Security & isolation highlights
+- **USB trust precedence**: Once a reliable session authenticates over USB (`adb` / `usbmux`), the Hub protects it across active USB, Wi-Fi failover, and its offline grace window — rejecting lower-trust LAN handshakes with a mismatched `session_id` or legacy non-reliable handshake.
+- **Standby Hub isolation**: While a mobile client has a healthy USB link, a standby LAN connection receiving a non-resumed `HELLO_ACK` or a different `hub_id` from another computer on the LAN is rejected without displacing USB.
+- **Zero-copy Hub fan-out & bounded queues**: Multicast and broadcast payloads are wrapped once in reference-counted `bytes::Bytes` and fanned out through bounded per-peer FIFO queues so one slow receiver cannot block healthy peers.
+- **Loopback-only Control API by default**: `connekt-hub` restricts Control routes to loopback unless `--lan-control` is passed, while keeping device routes (`/ws`, `/sdk/connekt-peer.js`, `/m`) accessible on LAN.
+
+For wire framing, sequence replay, `app_id` isolation, and Control API security rules, see [Wire Protocol (CK v1)](/protocol) and [PC Control API](/control-api).

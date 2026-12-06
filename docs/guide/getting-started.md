@@ -1,56 +1,120 @@
 # Getting Started
 
-Connect your PC, Android, iOS, and Web devices in three steps.
+Run your first round trip on one computer with the full Hub, one browser demo tab, and a short desktop script.
+
+::: info Version notice
+These guides use the SDKs and Hub from the current **`main` source checkout**. The published `v0.1.0` packages predate `sendTo`, `requestTo`, `broadcast`, and `app_id` isolation. Use the Hub and SDK from the same checkout.
+:::
 
 ## 1. Start the Hub
 
-These examples use the SDKs in this checkout. The `v0.1.0` packages predate `sendTo`, `requestTo` and `broadcast`. Use the same source checkout for the Hub and your SDK.
-
-Choose a Hub build for your application.
-
-- **`connekt-hub`** — Full Hub with embedded PC Web Debugger (`http://127.0.0.1:9527`) and zero-install H5 Companion (`/m`).
-- **`connekt-hub-headless`** — Pure Sidecar binary without the Web UI (ideal for Electron, CLIs, and CI rigs).
-
-For this guide, run the full Hub with Node.js 22.13+, Rust and Cargo. In the SDK examples, replace `/path/to/Connekt` with your checkout path.
+You need Git, Make, Rust with Cargo, and Node.js 22.13+ to build the browser bundle from source. Leave this terminal running.
 
 ```bash
 git clone https://github.com/K0ST/Connekt.git
 cd Connekt
-
 make build-js
 make server
 ```
 
-::: info Loopback-Only Control Default & Graceful Shutdown
-Control routes (`/`, `/api/v1/*`, `/api/v1/control`) accept **loopback clients only** (`http://127.0.0.1:9527/`) with strict loopback `Origin` checks by default (opening `examples/web-demo/index.html` directly via `file://` sends `Origin: null` and is rejected with `403`). Mobile device routes (`/ws`, `/sdk/connekt-peer.js`, `/m`) remain open on LAN. Pass `--lan-control` / `--auth-token` / `--allow-origin` to enable authenticated LAN Control access (see [PC Control API](/control-api)). On `SIGINT` or Unix `SIGTERM`, `connekt-hub` drains cleanly within `2s` (reaping Bonjour advertisers and `adb reverse` tunnels).
-:::
+This starts the full `connekt-hub` on `http://127.0.0.1:9527` with the Web Debugger (`/`) and the browser peer demo (`/m`).
 
-**Try it on one computer.** Keep the full Hub running and open [the browser peer](http://127.0.0.1:9527/m) in a tab. It connects automatically and echoes requests. Skip to step 3 and run the Node.js or Python example in a second terminal. With only this tab connected, you should see `ping`.
+## 2. Open one browser peer tab
 
-## 2. Connect your own app (optional)
+Open [http://127.0.0.1:9527/m](http://127.0.0.1:9527/m) in a single browser tab. It connects to the Hub automatically and echoes requests sent to the `echo` channel.
 
-Use one of these alternatives to the browser demo. Register the handler once and keep the app running. Call `echo.cancel()` to stop handling requests.
+You can also open the [Web Debugger](http://127.0.0.1:9527/) in another tab to view connected peers and copy any `peer_id`. (Always open the served URL rather than opening `examples/web-demo/index.html` via `file://`, which sends `Origin: null` and is rejected with `403`.)
+
+## 3. Send a request from the PC
+
+In a second terminal, install the matching client SDK from your checkout (replace `/path/to/Connekt` with your repository path) and run a request against the `/m` tab.
+
+The examples below filter for a connected browser tab (`platform === "web"` and non-empty `transports`) so an attached phone is not picked by mistake. If you have more than one tab or device open, pass the specific `peer_id` shown in the Web Debugger.
 
 ::: code-group
 
-```swift [iOS (SwiftPM)]
-// Package.swift:
-// .package(path: "../Connekt")
-// Link Connekt. A target using the stub imports ConnektNoOp instead.
+```js [Node.js (22.6+)]
+// Run in your app folder:
+//   npm install /path/to/Connekt/clients/js
+// Save as ping.mjs and run:
+//   node ping.mjs
+// Optional: TARGET_PEER_ID=<peer_id> node ping.mjs
 
-import Connekt
+import { ConnektClient } from "@connekt/client";
 
-let echo = Connekt.channel("echo").onRequest { request in
-    request.payload
+const client = await ConnektClient.connect();
+try {
+  const peers = (await client.refreshPeers()).filter((p) => p.transports.length > 0);
+  const targetId = process.env.TARGET_PEER_ID;
+  const peer = targetId
+    ? peers.find((p) => p.peer_id === targetId)
+    : (() => {
+        const webTabs = peers.filter((p) => p.platform === "web");
+        if (webTabs.length !== 1) {
+          throw new Error(
+            `Expected 1 online /m tab, found ${webTabs.length}. Set TARGET_PEER_ID to choose a specific peer_id.`,
+          );
+        }
+        return webTabs[0];
+      })();
+
+  if (!peer) throw new Error(`Peer ${targetId} is not online.`);
+  const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");
+  console.log(reply.text); // Expected output: ping
+} finally {
+  client.close();
 }
-Connekt.start()
 ```
 
+```python [Python (3.9+)]
+# Run in your app folder:
+#   python3 -m venv .venv && source .venv/bin/activate
+#   python -m pip install /path/to/Connekt/clients/python
+# Save as ping.py and run:
+#   python ping.py
+# Optional: TARGET_PEER_ID=<peer_id> python ping.py
+
+import os
+from connekt import ConnektClient
+
+with ConnektClient("http://127.0.0.1:9527") as client:
+    peers = [p for p in client.refresh_peers() if p.transports]
+    target_id = os.environ.get("TARGET_PEER_ID")
+    if target_id:
+        peer = next((p for p in peers if p.peer_id == target_id), None)
+        if peer is None:
+            raise SystemExit(f"Peer {target_id} is not online.")
+    else:
+        web_tabs = [p for p in peers if p.platform == "web"]
+        if len(web_tabs) != 1:
+            raise SystemExit(
+                f"Expected 1 online /m tab, found {len(web_tabs)}. Set TARGET_PEER_ID to choose a specific peer_id."
+            )
+        peer = web_tabs[0]
+
+    reply = client.channel("echo").request_to(peer.peer_id, "ping")
+    print(reply.text)  # Expected output: ping
+```
+
+:::
+
+**Expected output:** `ping`.
+
+## Next steps
+
+Once the local round trip works, pick the integration path that fits your project:
+
+### Connect your own mobile or browser app
+
+Register a handler once and keep the app open in the foreground. Call `echo.cancel()` when you no longer want to handle requests.
+
+::: code-group
+
 ```kotlin [Android (Kotlin)]
-// Include the local SDK as shown in examples/android-demo/settings.gradle.kts.
-// In the app dependencies block:
-// debugImplementation("dev.mobra.connekt:connekt-sdk:local")
-// releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:local")
+// Include the local checkout in settings.gradle.kts (see the Android SDK guide).
+// In app/build.gradle.kts:
+//   debugImplementation("dev.mobra.connekt:connekt-sdk:local")
+//   releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:local")
 
 import dev.mobra.connekt.Connekt
 
@@ -58,84 +122,53 @@ import dev.mobra.connekt.Connekt
 val echo = Connekt.channel("echo").onRequest { request -> request.payload }
 ```
 
-```ts [Browser / H5 (TS)]
+```swift [iOS (SwiftPM)]
+// Package.swift:
+//   .package(name: "Connekt", path: "../Connekt")
+// Link the Connekt product in your Debug target.
+
+import Connekt
+
+let echo = Connekt.channel("echo").onRequest { request in
+    request.payload
+}
+Connekt.start() // USB-only by default
+```
+
+```ts [Browser / H5]
 // npm install /path/to/Connekt/clients/js
-// (or import directly from `/sdk/connekt-peer.js` served by connekt-hub)
+// (or import `/sdk/connekt-peer.js` directly from connekt-hub)
 
 import { Connekt } from "@connekt/client/peer";
 
-// On a phone, replace 127.0.0.1 with the PC's LAN address.
-const echo = Connekt.channel("echo").onRequest(request => request.payload);
+// On a phone browser, replace 127.0.0.1 with your computer's LAN IP.
+const echo = Connekt.channel("echo").onRequest((request) => request.payload);
 await Connekt.connect({ url: "ws://127.0.0.1:9527/ws" });
 ```
 
 :::
 
-## 3. Send a request from the PC
+- Full mobile guides: [Android SDK](/sdks/android) · [iOS & macOS SDK](/sdks/ios) · [Production No-Op Builds](/guide/no-op)
+- Full host/browser guides: [TypeScript & Web](/sdks/typescript) · [Python](/sdks/python)
 
-In your own project, replace `/path/to/Connekt` with the path to your checkout. These examples call the first connected peer on the Hub from step 1. With multiple devices, select the intended `peer_id` from the list.
+### Embed the Hub in Rust or run headless
 
-::: code-group
+- **Embedded Rust Hub**: Hosting `connekt-core` inside your own Tokio process starts an independent Hub (stop the standalone `make server` Hub first if both use USB). See [Rust Core Library](/sdks/rust) for USB-only, LAN WebSocket (`with_lan_ws`), and standalone options.
+- **Headless Sidecar**: Use `make server-headless` (`connekt-hub-headless`) when you do not need the Web Debugger (`/`) or `/m` demo page, or launch it programmatically with Node.js `spawnDaemon` / Python `spawn_daemon`.
 
-```ts [TypeScript (npm)]
-// npm install /path/to/Connekt/clients/js
-// Save as ping.mjs and run node ping.mjs.
-import { ConnektClient } from "@connekt/client";
+### Default access rules & shutdown
 
-const client = await ConnektClient.connect();
-try {
-  const peer = (await client.refreshPeers()).find(p => p.transports.length > 0);
-  if (!peer) throw new Error("Open http://127.0.0.1:9527/m first");
-  const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");
-  console.log(reply.text); // ping
-} finally {
-  client.close();
-}
-```
-
-```python [Python]
-# python3 -m venv .venv
-# source .venv/bin/activate
-# python -m pip install /path/to/Connekt/clients/python
-from connekt import ConnektClient
-
-with ConnektClient() as client:
-    peer = next((p for p in client.refresh_peers() if p.transports), None)
-    if peer is None:
-        raise SystemExit("Open http://127.0.0.1:9527/m first")
-    reply = client.channel("echo").request_to(peer.peer_id, "ping")
-    print(reply.text)  # ping
-```
-
-```rust [Rust]
-// This program hosts its own USB Hub. Stop the standalone Hub first.
-// Send an echo request from a mobile app to this PC.
-// cargo add --path /path/to/Connekt/server/connekt-core
-// cargo add tokio --features full
-use connekt_core::{AdbConfig, ConnektHub, UsbmuxConfig};
-use std::time::Duration;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let hub = ConnektHub::builder()
-        .with_adb(AdbConfig::default())
-        .with_usbmux(UsbmuxConfig::default())
-        .start()
-        .await?;
-    hub.channel("echo").on_request(|req| async move { Ok(req.payload) }).await;
-    tokio::signal::ctrl_c().await?;
-    hub.shutdown_and_wait(Duration::from_secs(2)).await;
-    Ok(())
-}
-```
-
-:::
+- By default, `connekt-hub` accepts Control requests (`/`, `/api/v1/*`, `/api/v1/control`) from **loopback only** while keeping device routes (`/ws`, `/sdk/connekt-peer.js`, `/m`) open on LAN.
+- To allow remote LAN Control clients, pass `--lan-control` (Bearer auth is enforced automatically). Setting `--auth-token` or `--allow-origin` alone does **not** enable remote LAN Control access. See [PC Control API](/control-api) for the full policy.
+- On `SIGINT` or Unix `SIGTERM`, `connekt-hub` stops accepting new traffic and waits up to a bounded `2s` cleanup timeout to tear down ADB reverse tunnels and Bonjour advertisers before exiting.
 
 ## If the request fails
 
-- **No peers** — Keep the `/m` tab open. A headless Hub has no demo pages. For USB, check that the phone trusts this computer and the app is running.
-- **Android is visible in `adb devices` and missing from the Hub** — Bring the debug app to the foreground first. Android can pause a background app while its process still exists. A paused app cannot reconnect until Android lets it run again.
-- **The app is open and USB still fails** — Check `adb reverse --list`. The default Hub uses `tcp:19527` on the phone. If another Hub owns that port, stop it or connect your client to that Hub. The waiting Hub retries every two seconds by default, so you can leave the cable connected.
-- **`NO_HANDLER`** — Register `echo` on the receiving device. Channel names are case-sensitive.
-- **Another app is connected** — Select its `peer_id` explicitly. To keep different products on separate Hubs, set the same [app ID](/control-api#separate-products) on both sides.
-- **Running your own Hub process** — Use [Node.js `spawnDaemon`](/sdks/typescript) or [Python `spawn_daemon`](/sdks/python) to start and stop it with your application. Each call starts a new Hub.
+- **No peers found** — Keep the `/m` tab open (`connekt-hub-headless` does not serve `/m`). For USB phones, confirm the device trusts this computer, USB debugging is enabled (Android), and the app is running.
+- **Android is visible in `adb devices` but missing from the Hub** — Bring the debug app to the foreground. Android can suspend background apps while their process still exists, preventing reconnects until resumed.
+- **Android USB still fails (`adb reverse`)** — Run `adb reverse --list` to check port ownership. The default Hub uses `tcp:19527` on the phone and refuses to steal a mapping owned by another running Hub. Stop the other Hub (or connect your client to it) and wait for the 2-second retry — avoid running `adb reverse --remove-all` if other tools use ADB forwarding.
+- **iOS cannot discover the Hub over Wi-Fi (`Bonjour`)** — Mobile SDKs keep `enableLan = false` by default. Enable `config.enableLan = true`, add `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_connekt._tcp`) to your app's `Info.plist`, and confirm Local Network permission is granted in iOS Settings. See [iOS & macOS SDK](/sdks/ios#local-network-and-info-plist).
+- **`NO_HANDLER`** — No handler is registered for that channel on the receiving peer or PC. Channel names are case-sensitive. When a **phone** sends an `echo` request to the PC Web Debugger (`/`), click **Enable demo replies** in the debugger (or register an `echo` handler in your PC script).
+- **`APP_ID_MISMATCH` (HTTP `409`)** — Your Hub and client have different `app_id` values (for example, a named Hub `--app-id demo` with a default client). Set the exact same `app_id` on the Hub, control client, and peers. See [Multiple Hubs & App IDs](/control-api#separate-products).
+- **Request went to the wrong app (`peer_id`)** — Multiple apps or tabs can be connected at once, and two tabs on the same browser can share a `device_id`. Always address recipients by their `peer_id` from the peer list (filtered to non-empty `transports`), never by `device_id` or list index `0`.
+- **Connected to the wrong Hub (sidecar vs `make server`)** — `spawnDaemon` / `spawn_daemon` starts a separate Hub on an ephemeral loopback port (`127.0.0.1:0`) by default. A `/m` tab connected to `:9527` does not migrate to the new sidecar. Either connect `ConnektClient` to the existing Hub or point your peer at the sidecar's `device_ws_url`.

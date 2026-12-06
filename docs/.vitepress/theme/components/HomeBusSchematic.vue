@@ -53,7 +53,7 @@ onUnmounted(() => {
       viewBox="0 0 1120 290"
       xmlns="http://www.w3.org/2000/svg"
       role="img"
-      aria-label="Connekt live multi-device USB and Wi-Fi routing bus"
+      aria-label="Illustrative animation showing Android, iOS, and Web peers routing through connekt-hub over USB, optional Wi-Fi handover, and WebSocket"
     >
       <defs>
         <linearGradient id="ck-hub-grad" x1="0" y1="0" x2="0" y2="1">
@@ -161,7 +161,7 @@ onUnmounted(() => {
         <path class="ck-hub-corner" d="M 187 142 H 200 V 129" />
 
         <text class="ck-hub-title" x="100" y="54">connekt-hub</text>
-        <text class="ck-hub-sub" x="100" y="74">MERGE &middot; MULTICAST &middot; P2P</text>
+        <text class="ck-hub-sub" x="100" y="74">MERGE &middot; MULTICAST &middot; RELAY</text>
         <line x1="20" y1="92" x2="180" y2="92" stroke="var(--ck-line)" stroke-width="1" />
         <text class="ck-hub-telemetry" x="100" y="116">
           <template v-if="usbCount > 0">
@@ -217,7 +217,7 @@ onUnmounted(() => {
     </svg>
 
     <div class="ck-schematic-foot">
-      <span>ZERO ROOT &middot; MULTI-APP SAFE &middot; SEAMLESS PER-DEVICE HANDOVER</span>
+      <span>ILLUSTRATIVE ANIMATION &middot; ZERO ROOT &middot; MULTI-APP SAFE &middot; OPTIONAL WI-FI HANDOVER</span>
       <div class="ck-legend">
         <span class="ck-legend-item ck-legend-usb"><svg><use href="#lu-usb" /></svg>USB</span>
         <span class="ck-legend-item ck-legend-wifi"><svg><use href="#lu-wifi" /></svg>WI-FI</span>

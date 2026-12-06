@@ -231,7 +231,7 @@
       <rect x="14" y="14" width="7" height="7" rx="1.5" />
     </g>
     <text x="771" y="190" class="sans pillar-title" fill="#0E0E10">Multi-App Peer Registry</text>
-    <text x="771" y="207" class="sans pillar-sub" fill="#52525C">Targets any device, app, subset, or P2P</text>
+    <text x="771" y="207" class="sans pillar-sub" fill="#52525C">Targets any device, app, subset, or hub relay</text>
 
     <!-- Bottom Port Anchors -->
     <circle cx="140" cy="232" r="3.2" fill="#FFFFFF" stroke="#FF5A1F" stroke-width="1.5" />

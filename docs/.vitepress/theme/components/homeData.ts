@@ -1,6 +1,6 @@
 // Pure ASCII homepage code snippets, packages table, and minimal highlighter.
 
-export type LangId = 'kotlin' | 'swift' | 'ts' | 'python' | 'rust'
+export type LangId = 'ts' | 'python' | 'kotlin' | 'swift' | 'rust'
 
 export interface LangItem {
   id: LangId
@@ -9,111 +9,171 @@ export interface LangItem {
   icon: string
   file: string
   tag: string
+  snippetBadge: string
+  contextNote: string
+  installKind: 'shell' | 'config'
+  installPrefix: string
   install: string
+  guideHref: string
   raw: string
 }
 
 export const LANG_ITEMS: LangItem[] = [
   {
-    id: 'kotlin',
-    label: 'Kotlin',
-    meta: 'Android',
-    icon: '#si-kotlin',
-    file: 'MainActivity.kt',
-    tag: 'ANDROID SDK',
-    install: 'debugImplementation("dev.mobra.connekt:connekt-sdk:0.1.0")',
-    raw: `// Messages (routed to PC by default, or broadcast to "*")
-Connekt.channel("telemetry").post("""{"fps":60}""")
-Connekt.channel("sync").send("reload", to = Target.ALL)
-
-// Correlated RPC
-val reply = Connekt.channel("echo").request("ping", timeoutMs = 5_000)
-
-// 0-RTT binary stream
-Connekt.channel("files")
-    .openStream(to = Target.PC, meta = mapOf("mime" to "image/png"))
-    .use { it.writeFrom(file.inputStream()) }`,
-  },
-  {
-    id: 'swift',
-    label: 'Swift',
-    meta: 'iOS / macOS',
-    icon: '#si-swift',
-    file: 'AppDelegate.swift',
-    tag: 'IOS / MACOS SDK',
-    install: '.package(url: "https://github.com/K0ST/Connekt.git", from: "0.1.0")',
-    raw: `Connekt.start() // USB-only by default, zero Local Network prompt
-
-// Fire-and-forget & broadcast
-Connekt.channel("telemetry").post("{\\"fps\\":60}")
-try await Connekt.channel("sync").send("reload", to: Target.all)
-
-// Correlated RPC
-let reply = try await Connekt.channel("echo").request("ping", timeoutMs: 5_000)
-
-// 0-RTT binary stream
-let stream = try await Connekt.channel("files")
-    .openStream(to: Target.pc, meta: ["mime": "image/png"])
-try await stream.writeFrom(fileURL: fileURL)
-stream.close()`,
-  },
-  {
     id: 'ts',
     label: 'TypeScript',
     meta: 'Node / Web',
     icon: '#si-typescript',
-    file: 'host.ts',
-    tag: 'NODE / ELECTRON / WEB',
-    install: 'npm install @connekt/client',
-    raw: `const client = await ConnektClient.connect({ baseUrl: "http://127.0.0.1:9527" });
+    file: 'ping.mjs',
+    tag: 'NODE 22.6+ CONTROL',
+    snippetBadge: 'RUNNABLE SCRIPT',
+    contextNote:
+      'Build from the main checkout (make build-js && make server), open http://127.0.0.1:9527/m in one tab, then run: node ping.mjs',
+    installKind: 'shell',
+    installPrefix: '$',
+    install: 'npm install /path/to/Connekt/clients/js',
+    guideHref: '/sdks/typescript',
+    raw: `import { ConnektClient } from "@connekt/client";
 
-// Subset multicast & broadcast
-await client.channel("notice").send(Target.ALL, "reload");
-
-// Strict 1-to-1 RPC
-const resp = await client.channel("echo").request(peerId, "hello");
-
-// 0-RTT binary stream (auto-chunked into 64 KiB frames)
-const out = client.channel("files").openStream(peerId, { mime: "image/png" });
-await out.write(pngBytes);
-out.close();`,
+// Connects to the Hub started with \`make server\` (main checkout).
+const client = await ConnektClient.connect();
+try {
+  const peer = (await client.refreshPeers()).find(
+    (p) => p.platform === "web" && p.transports.length > 0,
+  );
+  if (!peer) {
+    throw new Error("Open http://127.0.0.1:9527/m first.");
+  }
+  const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");
+  console.log(reply.text); // ping
+  await client.channel("notice").broadcast("reload");
+} finally {
+  client.close();
+}`,
   },
   {
     id: 'python',
     label: 'Python',
     meta: 'Host / QA',
     icon: '#si-python',
-    file: 'qa_rig.py',
+    file: 'ping.py',
     tag: 'PYTHON 3.9+',
-    install: 'pip install connekt',
-    raw: `with ConnektClient("http://127.0.0.1:9527") as client:
-    peers = client.refresh_peers()
-    client.channel("notice").send(Target.ALL, "reload")
+    snippetBadge: 'RUNNABLE SCRIPT',
+    contextNote:
+      'Start the Hub (make server), open http://127.0.0.1:9527/m in one tab, then run: python ping.py',
+    installKind: 'shell',
+    installPrefix: '$',
+    install: 'python -m pip install /path/to/Connekt/clients/python',
+    guideHref: '/sdks/python',
+    raw: `from connekt import ConnektClient
 
-    # Correlated RPC
-    resp = client.channel("echo").request(peers[0].peer_id, "hello")
+# Connects to the Hub started with \`make server\` (main checkout).
+with ConnektClient("http://127.0.0.1:9527") as client:
+    peer = next(
+        (p for p in client.refresh_peers() if p.platform == "web" and p.transports),
+        None,
+    )
+    if peer is None:
+        raise SystemExit("Open http://127.0.0.1:9527/m first.")
+    reply = client.channel("echo").request_to(peer.peer_id, "ping")
+    print(reply.text)  # ping
+    client.channel("notice").broadcast("reload")`,
+  },
+  {
+    id: 'kotlin',
+    label: 'Kotlin',
+    meta: 'Android',
+    icon: '#si-kotlin',
+    file: 'MainActivity.kt',
+    tag: 'ANDROID API 21+',
+    snippetBadge: 'IN COROUTINE',
+    contextNote:
+      'Add includeBuild("../Connekt/clients/android") in settings.gradle.kts. Open http://127.0.0.1:9527/ and click Enable demo replies before calling pingComputer().',
+    installKind: 'config',
+    installPrefix: 'app/build.gradle.kts',
+    install: 'debugImplementation("dev.mobra.connekt:connekt-sdk:local")',
+    guideHref: '/sdks/android',
+    raw: `import dev.mobra.connekt.Connekt
 
-    # 0-RTT binary stream
-    with client.channel("files").open_stream(peers[0].peer_id, {"mime": "image/png"}) as s:
-        s.write(png_bytes)`,
+// Call from a coroutine after USB auto-init (enableLan is false by default).
+// Enable demo replies at http://127.0.0.1:9527/ or register a PC echo handler.
+suspend fun pingComputer(): String {
+    if (!Connekt.isConnected) {
+        error("Connect USB with debugging enabled and start the Hub.")
+    }
+    val reply = Connekt.channel("echo").request("ping", timeoutMs = 5_000)
+    Connekt.channel("sync").broadcast("reload")
+    return reply.text // ping
+}`,
+  },
+  {
+    id: 'swift',
+    label: 'Swift',
+    meta: 'iOS / macOS',
+    icon: '#si-swift',
+    file: 'ConnektExample.swift',
+    tag: 'IOS 15+ / SWIFTPM',
+    snippetBadge: 'IN ASYNC TASK',
+    contextNote:
+      'Link the Connekt product from your local checkout. Open http://127.0.0.1:9527/ and click Enable demo replies before calling pingComputer().',
+    installKind: 'config',
+    installPrefix: 'Package.swift',
+    install: '.package(name: "Connekt", path: "../Connekt")',
+    guideHref: '/sdks/ios',
+    raw: `import Connekt
+
+// Call once at app startup (USB-only by default; zero Local Network prompt).
+func startConnekt() {
+    Connekt.start()
+}
+
+// Call from an async Task once connected over USB.
+func pingComputer() async throws -> String {
+    guard Connekt.isConnected else {
+        throw ConnektError(.peerOffline, "Start the Hub and connect iPhone over USB.")
+    }
+    let reply = try await Connekt.channel("echo").request("ping", timeoutMs: 5_000)
+    try await Connekt.channel("sync").broadcast("reload")
+    return reply.text // ping
+}`,
   },
   {
     id: 'rust',
     label: 'Rust',
-    meta: 'Core',
+    meta: 'Core Hub',
     icon: '#si-rust',
-    file: 'main.rs',
+    file: 'src/main.rs',
     tag: 'CONNEKT-CORE',
-    install: 'cargo add connekt-core',
-    raw: `let hub = ConnektHub::builder()
-    .with_adb(AdbConfig::default())
-    .with_usbmux(UsbmuxConfig::default())
-    .start().await?;
+    snippetBadge: 'RUNNABLE BINARY',
+    contextNote:
+      'Also run: cargo add tokio --features full. Stop any standalone Hub first. This example hosts USB transports; add with_lan_ws() for browsers.',
+    installKind: 'shell',
+    installPrefix: '$',
+    install: 'cargo add --path /path/to/Connekt/server/connekt-core',
+    guideHref: '/sdks/rust',
+    raw: `use std::time::Duration;
+use connekt_core::{AdbConfig, ConnektHub, UsbmuxConfig};
 
-hub.channel("notice").send(&peer.peer_id, "sync").await?;
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Stop any standalone Hub before embedding a USB Hub in your process.
+    let hub = ConnektHub::builder()
+        .with_adb(AdbConfig::default())
+        .with_usbmux(UsbmuxConfig::default())
+        .start().await?;
 
-let resp = hub.channel("ping")
-    .request(&peer.peer_id, "hello", Duration::from_secs(5)).await?;`,
+    let peers = hub.list_peers().await;
+    if let Some(peer) = peers.iter().find(|p| !p.transports.is_empty()) {
+        hub.channel("notice").send_to(&peer.peer_id, "sync").await?;
+        let resp = hub.channel("echo")
+            .request_to(&peer.peer_id, "ping", Duration::from_secs(5)).await?;
+        println!("{}", String::from_utf8_lossy(&resp));
+    } else {
+        println!("No USB peers yet. Connect a phone or see the Rust guide.");
+    }
+    hub.shutdown_and_wait(Duration::from_secs(2)).await;
+    Ok(())
+}`,
   },
 ]
 
@@ -130,24 +190,24 @@ export const PACKAGES: PackageRow[] = [
   {
     name: 'Android',
     runtime: 'Kotlin / API 21+',
-    pkg: 'dev.mobra.connekt:connekt-sdk:0.1.0',
-    registry: 'Maven Central',
+    pkg: 'dev.mobra.connekt:connekt-sdk',
+    registry: 'Source / Maven',
     href: '/sdks/android',
     icon: '#si-android',
   },
   {
     name: 'iOS & macOS',
     runtime: 'Swift / iOS 15+',
-    pkg: 'github.com/K0ST/Connekt @ 0.1.0',
-    registry: 'SwiftPM',
+    pkg: 'github.com/K0ST/Connekt',
+    registry: 'Source / SwiftPM',
     href: '/sdks/ios',
     icon: '#si-apple',
   },
   {
     name: 'TypeScript & Web',
-    runtime: 'Node / Electron / H5',
+    runtime: 'Node 22.6+ / Web',
     pkg: '@connekt/client',
-    registry: 'npm',
+    registry: 'Source / npm',
     href: '/sdks/typescript',
     icon: '#si-typescript',
   },
@@ -155,7 +215,7 @@ export const PACKAGES: PackageRow[] = [
     name: 'Python',
     runtime: '3.9+ / stdlib only',
     pkg: 'connekt',
-    registry: 'PyPI',
+    registry: 'Source / PyPI',
     href: '/sdks/python',
     icon: '#si-python',
   },
@@ -163,18 +223,18 @@ export const PACKAGES: PackageRow[] = [
     name: 'Rust Core',
     runtime: 'Tokio async hub',
     pkg: 'connekt-core',
-    registry: 'crates.io',
+    registry: 'Source / crates.io',
     href: '/sdks/rust',
     icon: '#si-rust',
   },
 ]
 
 const KEYWORDS: Record<LangId, string[]> = {
-  kotlin: ['val', 'var', 'fun', 'if', 'return', 'to'],
-  swift: ['let', 'var', 'try', 'await', 'if', 'return'],
-  ts: ['const', 'let', 'await', 'async', 'return', 'if'],
-  python: ['with', 'as', 'def', 'if', 'return', 'for', 'in'],
-  rust: ['let', 'mut', 'async', 'move', 'await'],
+  kotlin: ['import', 'val', 'var', 'fun', 'suspend', 'if', 'return', 'to'],
+  swift: ['import', 'let', 'var', 'func', 'try', 'await', 'async', 'throws', 'throw', 'guard', 'else', 'if', 'return'],
+  ts: ['import', 'from', 'const', 'let', 'await', 'async', 'return', 'if', 'try', 'finally', 'throw', 'new'],
+  python: ['from', 'import', 'with', 'as', 'def', 'if', 'else', 'is', 'raise', 'return', 'for', 'in', 'and'],
+  rust: ['use', 'let', 'mut', 'async', 'fn', 'move', 'await', 'if', 'else'],
 }
 
 function escapeHtml(input: string): string {

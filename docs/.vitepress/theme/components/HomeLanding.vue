@@ -1,27 +1,109 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { withBase } from 'vitepress'
 import HomeBusSchematic from './HomeBusSchematic.vue'
 import { LANG_ITEMS, PACKAGES, highlightCode, type LangId } from './homeData'
 
-const activeLang = ref<LangId>('kotlin')
+type CopyState = 'idle' | 'copied' | 'fallback'
+
+const activeLang = ref<LangId>('ts')
 const currentItem = computed(() => LANG_ITEMS.find((l) => l.id === activeLang.value) || LANG_ITEMS[0])
 const highlighted = computed(() => highlightCode(currentItem.value.raw, currentItem.value.id))
 const lineCount = computed(() => currentItem.value.raw.split('\n').length)
 
-const copiedCode = ref(false)
-const copiedInstall = ref(false)
+const tabRefs = ref<(HTMLButtonElement | null)[]>([])
+const codeEl = ref<HTMLElement | null>(null)
+const installEl = ref<HTMLElement | null>(null)
 
-async function copyText(text: string, flag: typeof copiedCode) {
+const codeCopyState = ref<CopyState>('idle')
+const installCopyState = ref<CopyState>('idle')
+const liveAnnouncement = ref('')
+
+let codeTimer: ReturnType<typeof setTimeout> | null = null
+let installTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearCopyStates() {
+  if (codeTimer) clearTimeout(codeTimer)
+  if (installTimer) clearTimeout(installTimer)
+  codeTimer = null
+  installTimer = null
+  codeCopyState.value = 'idle'
+  installCopyState.value = 'idle'
+}
+
+watch(activeLang, () => {
+  clearCopyStates()
+})
+
+onUnmounted(() => {
+  clearCopyStates()
+})
+
+function selectElementText(el: HTMLElement | null) {
+  if (!el || typeof window === 'undefined') return
+  const selection = window.getSelection()
+  if (!selection) return
+  const range = document.createRange()
+  range.selectNodeContents(el)
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+async function copyText(target: 'code' | 'install') {
+  const isCode = target === 'code'
+  const text = isCode ? currentItem.value.raw : currentItem.value.install
+  const stateRef = isCode ? codeCopyState : installCopyState
+  const el = isCode ? codeEl.value : installEl.value
+  const itemLabel = isCode
+    ? `${currentItem.value.label} example code`
+    : `${currentItem.value.label} ${currentItem.value.installKind === 'shell' ? 'install command' : 'configuration snippet'}`
+
+  if (isCode && codeTimer) clearTimeout(codeTimer)
+  if (!isCode && installTimer) clearTimeout(installTimer)
+
   try {
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      throw new Error('Clipboard API unavailable')
+    }
     await navigator.clipboard.writeText(text)
-    flag.value = true
-    setTimeout(() => {
-      flag.value = false
-    }, 1200)
+    stateRef.value = 'copied'
+    liveAnnouncement.value = `Copied ${itemLabel}.`
   } catch {
-    // clipboard unavailable
+    stateRef.value = 'fallback'
+    selectElementText(el)
+    liveAnnouncement.value = `Clipboard blocked. Selected ${itemLabel}; press Ctrl+C or Cmd+C to copy.`
   }
+
+  const timer = setTimeout(() => {
+    stateRef.value = 'idle'
+  }, 2400)
+  if (isCode) codeTimer = timer
+  else installTimer = timer
+}
+
+function onTabKeydown(event: KeyboardEvent, index: number) {
+  const last = LANG_ITEMS.length - 1
+  let nextIndex = index
+  if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+    nextIndex = index === last ? 0 : index + 1
+  } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+    nextIndex = index === 0 ? last : index - 1
+  } else if (event.key === 'Home') {
+    nextIndex = 0
+  } else if (event.key === 'End') {
+    nextIndex = last
+  } else {
+    return
+  }
+  event.preventDefault()
+  activeLang.value = LANG_ITEMS[nextIndex].id
+  tabRefs.value[nextIndex]?.focus()
+}
+
+function copyButtonLabel(state: CopyState, idleLabel: string): string {
+  if (state === 'copied') return 'COPIED'
+  if (state === 'fallback') return 'SELECTED'
+  return idleLabel
 }
 </script>
 
@@ -86,12 +168,12 @@ async function copyText(text: string, flag: typeof copiedCode) {
 
           <h1 class="ck-h1">
             <span class="ck-line-1">Cross-device communication,</span><br />
-            <span class="ck-line-2">zero configuration<em>.</em></span>
+            <span class="ck-line-2">USB first, Wi-Fi ready<em>.</em></span>
           </h1>
 
           <p class="ck-lede">
-            Unified <strong>USB + Wi-Fi</strong> SDK for PC, Android, iOS, and Web.<br />
-            Cable speed when tethered, automatic Wi-Fi handover on unplug.
+            Unified SDK for PC, Android, iOS, and Web routed through one local Hub.<br />
+            Mobile SDKs use <strong>USB by default</strong>; opt into <strong>LAN Wi-Fi</strong> on a trusted network for handover when unplugged.
           </p>
 
           <div class="ck-actions">
@@ -114,61 +196,92 @@ async function copyText(text: string, flag: typeof copiedCode) {
           <div class="ck-sec-kicker">UNIFIED CONTRACT</div>
           <h2 class="ck-sec-title">One channel API.<br />Five runtimes.</h2>
           <p class="ck-sec-desc">
-            Send messages, await RPC replies, or stream raw binary chunks using the exact same primitives across every platform.
+            Send messages, await RPC replies, or stream binary files using the same channel primitives across every platform.
+          </p>
+          <p class="ck-sec-note">
+            These examples match the <strong>current <code>main</code> source checkout</strong> used across all guides. Published <code>v0.1.0</code> registry packages use earlier method names.
+            <a :href="withBase('/guide/getting-started')">See local setup &rarr;</a>
           </p>
 
-          <div class="ck-lang-list" role="tablist">
+          <div class="ck-lang-list" role="tablist" aria-label="SDK languages">
             <button
-              v-for="item in LANG_ITEMS"
+              v-for="(item, idx) in LANG_ITEMS"
+              :id="'ck-tab-' + item.id"
               :key="item.id"
+              :ref="(el) => { tabRefs[idx] = el as HTMLButtonElement | null }"
+              type="button"
               role="tab"
               :aria-selected="activeLang === item.id"
+              :aria-controls="'ck-panel-' + item.id"
+              :tabindex="activeLang === item.id ? 0 : -1"
               class="ck-lang-btn"
               :class="{ active: activeLang === item.id }"
               @click="activeLang = item.id"
+              @keydown="onTabKeydown($event, idx)"
             >
               <span class="ck-lang-left">
-                <svg><use :href="item.icon" /></svg>{{ item.label }}
+                <svg aria-hidden="true"><use :href="item.icon" /></svg>{{ item.label }}
               </span>
               <span class="ck-lang-meta">{{ item.meta }}</span>
             </button>
           </div>
         </div>
 
-        <div class="ck-code-panel">
+        <div
+          :id="'ck-panel-' + currentItem.id"
+          class="ck-code-panel"
+          role="tabpanel"
+          :aria-labelledby="'ck-tab-' + currentItem.id"
+        >
           <div class="ck-code-top">
             <span class="ck-code-top-left">
               <span>{{ currentItem.file }}</span>
               <span class="ck-code-top-tag">{{ currentItem.tag }}</span>
+              <span class="ck-code-kind">{{ currentItem.snippetBadge }}</span>
             </span>
             <button
+              type="button"
               class="ck-copy-btn"
-              :class="{ done: copiedCode }"
-              @click="copyText(currentItem.raw, copiedCode)"
+              :class="{ done: codeCopyState === 'copied', warn: codeCopyState === 'fallback' }"
+              :aria-label="'Copy ' + currentItem.label + ' example code'"
+              @click="copyText('code')"
             >
-              <svg><use :href="copiedCode ? '#lu-check' : '#lu-copy'" /></svg>
-              <span>{{ copiedCode ? 'COPIED' : 'COPY' }}</span>
+              <svg aria-hidden="true"><use :href="codeCopyState === 'copied' ? '#lu-check' : '#lu-copy'" /></svg>
+              <span>{{ copyButtonLabel(codeCopyState, 'COPY CODE') }}</span>
             </button>
+          </div>
+
+          <div class="ck-code-context">
+            <span>{{ currentItem.contextNote }}</span>
+            <a :href="withBase(currentItem.guideHref)">Full guide &amp; file streams &rarr;</a>
           </div>
 
           <div class="ck-code-body-wrap">
             <div class="ck-gutter" aria-hidden="true">
               <span v-for="n in lineCount" :key="n">{{ n }}</span>
             </div>
-            <pre class="ck-code-pre"><code v-html="highlighted" /></pre>
+            <pre class="ck-code-pre"><code ref="codeEl" v-html="highlighted" /></pre>
           </div>
 
           <div class="ck-code-install">
-            <span class="ck-install-text"><span class="ck-prompt">$</span>{{ currentItem.install }}</span>
+            <span class="ck-install-text">
+              <span
+                :class="currentItem.installKind === 'shell' ? 'ck-prompt' : 'ck-config-badge'"
+                aria-hidden="true"
+              >{{ currentItem.installPrefix }}</span><code ref="installEl">{{ currentItem.install }}</code>
+            </span>
             <button
+              type="button"
               class="ck-copy-btn"
-              :class="{ done: copiedInstall }"
-              @click="copyText(currentItem.install, copiedInstall)"
+              :class="{ done: installCopyState === 'copied', warn: installCopyState === 'fallback' }"
+              :aria-label="currentItem.installKind === 'shell' ? 'Copy ' + currentItem.label + ' install command' : 'Copy ' + currentItem.label + ' config line'"
+              @click="copyText('install')"
             >
-              <svg><use :href="copiedInstall ? '#lu-check' : '#lu-copy'" /></svg>
-              <span>{{ copiedInstall ? 'COPIED' : 'COPY' }}</span>
+              <svg aria-hidden="true"><use :href="installCopyState === 'copied' ? '#lu-check' : '#lu-copy'" /></svg>
+              <span>{{ copyButtonLabel(installCopyState, currentItem.installKind === 'shell' ? 'COPY CMD' : 'COPY CONFIG') }}</span>
             </button>
           </div>
+          <span class="ck-sr-only" aria-live="polite">{{ liveAnnouncement }}</span>
         </div>
       </div>
     </section>
@@ -181,8 +294,8 @@ async function copyText(text: string, flag: typeof copiedCode) {
             <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-cable" /></svg></span>
             <span class="ck-pillar-num">01</span>
           </div>
-          <h3>USB + Wi-Fi continuity</h3>
-          <p>Bridges Android via ADB reverse and iOS via usbmuxd without root. Unplugging fails over with zero-loss replay and a 10s grace window under the same peer ID.</p>
+          <h3>USB + optional Wi-Fi continuity</h3>
+          <p>Bridges Android via ADB reverse and iOS via usbmuxd without root. Enable optional LAN Wi-Fi (<code>enableLan = true</code>) to the same Hub for sequence-replayed handover and a 10s grace window under the same peer ID.</p>
         </div>
 
         <div class="ck-pillar">
@@ -190,8 +303,8 @@ async function copyText(text: string, flag: typeof copiedCode) {
             <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-network" /></svg></span>
             <span class="ck-pillar-num">02</span>
           </div>
-          <h3>Zero-copy multicast &amp; streams</h3>
-          <p>Target one peer, a subset array, or <code>*</code> broadcast. Open 0-RTT binary streams with backpressure and receiver early reject.</p>
+          <h3>Hub-relayed multicast &amp; streams</h3>
+          <p>Address one peer ID, a subset array, or <code>broadcast</code> through the Hub. Open 0-RTT binary streams with bounded queues and receiver early reject.</p>
         </div>
 
         <div class="ck-pillar">
@@ -199,8 +312,8 @@ async function copyText(text: string, flag: typeof copiedCode) {
             <span class="ck-pillar-glyph" aria-hidden="true"><svg><use href="#lu-unlink" /></svg></span>
             <span class="ck-pillar-num">03</span>
           </div>
-          <h3>Zero-cost production No-Op</h3>
-          <p>Swap in <code>connekt-sdk-no-op</code> or <code>ConnektNoOp</code> for release builds &mdash; identical API surface with zero permissions or overhead.</p>
+          <h3>Release No-Op artifacts</h3>
+          <p>Link <code>connekt-sdk-no-op</code> (Android) or <code>ConnektNoOp</code> (iOS) in release builds to strip permissions, background threads, and network sockets while keeping matching public types.</p>
         </div>
       </div>
     </section>
@@ -212,6 +325,7 @@ async function copyText(text: string, flag: typeof copiedCode) {
           <div>
             <div class="ck-sec-kicker">DISTRIBUTIONS</div>
             <h2 class="ck-sec-title">Packages</h2>
+            <p class="ck-index-sub">All guides target the current <code>main</code> checkout. Published <code>0.1.0</code> registry artifacts predate <code>sendTo</code> / <code>requestTo</code> / <code>broadcast</code>.</p>
           </div>
           <a class="ck-index-link" :href="withBase('/api')">Full API Contract &rarr;</a>
         </div>
@@ -219,7 +333,7 @@ async function copyText(text: string, flag: typeof copiedCode) {
         <div class="ck-sdk-table">
           <a v-for="pkg in PACKAGES" :key="pkg.href" class="ck-sdk-row" :href="withBase(pkg.href)">
             <span class="ck-sdk-name">
-              <svg class="ck-sdk-ico"><use :href="pkg.icon" /></svg>{{ pkg.name }}
+              <svg class="ck-sdk-ico" aria-hidden="true"><use :href="pkg.icon" /></svg>{{ pkg.name }}
             </span>
             <span class="ck-sdk-runtime">{{ pkg.runtime }}</span>
             <span class="ck-sdk-pkg">{{ pkg.pkg }}</span>
