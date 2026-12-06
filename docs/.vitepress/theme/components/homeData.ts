@@ -1,136 +1,158 @@
 // Pure ASCII homepage code snippets, packages table, and minimal highlighter.
 
 export type LangId = 'kotlin' | 'swift' | 'ts' | 'python' | 'rust'
+export type ActionId = 'send' | 'request' | 'stream'
+
+export interface ActionDef {
+  id: ActionId
+  label: string
+  opcode: string
+  hint: string
+}
+
+export const ACTION_DEFS: ActionDef[] = [
+  { id: 'send', label: 'Send', opcode: 'DATA 0x01', hint: 'Message or broadcast' },
+  { id: 'request', label: 'Request', opcode: 'REQ / RESP 0x02', hint: 'Async RPC' },
+  { id: 'stream', label: 'Stream', opcode: 'STREAM 0x04', hint: '0-RTT binary chunks' },
+]
+
+export interface SnippetEntry {
+  code: string
+  note: string
+}
 
 export interface LangItem {
   id: LangId
   label: string
   meta: string
   icon: string
-  file: string
-  tag: string
+  docsHref: string
   installKind: 'shell' | 'config'
   installPrefix: string
   install: string
-  raw: string
+  snippets: Record<ActionId, SnippetEntry>
 }
 
 export const LANG_ITEMS: LangItem[] = [
   {
     id: 'kotlin',
-    label: 'Kotlin',
-    meta: 'Android',
-    icon: '#si-kotlin',
-    file: 'MainActivity.kt',
-    tag: 'ANDROID SDK',
+    label: 'Android',
+    meta: 'Kotlin',
+    icon: '#si-android',
+    docsHref: '/sdks/android',
     installKind: 'config',
-    installPrefix: 'build.gradle.kts',
+    installPrefix: 'Gradle',
     install: 'debugImplementation("dev.mobra.connekt:connekt-sdk:0.2.0")',
-    raw: `// Message & broadcast
-Connekt.channel("telemetry").post("""{"fps":60}""")
-Connekt.channel("sync").broadcast("reload")
-
-// Request / response
-val reply = Connekt.channel("echo").request("ping")
-
-// Binary stream
-val out = Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png"))
-out.write(pngBytes)
-out.close()`,
+    snippets: {
+      send: {
+        code: 'Connekt.channel("cmd").post("""{"theme":"dark"}""")',
+        note: 'Auto-starts over USB in debug builds. Zero setup required.',
+      },
+      request: {
+        code: 'val reply = Connekt.channel("echo").request("ping")',
+        note: 'Suspends cleanly until the target replies or times out.',
+      },
+      stream: {
+        code: 'val out = Connekt.channel("files").openStream()\nout.write(fileBytes); out.close()',
+        note: '64 KiB chunked streams with backpressure and early receiver reject.',
+      },
+    },
   },
   {
     id: 'swift',
-    label: 'Swift',
-    meta: 'iOS / macOS',
-    icon: '#si-swift',
-    file: 'AppDelegate.swift',
-    tag: 'IOS / MACOS SDK',
+    label: 'iOS',
+    meta: 'Swift',
+    icon: '#si-apple',
+    docsHref: '/sdks/ios',
     installKind: 'config',
-    installPrefix: 'Package.swift',
+    installPrefix: 'SwiftPM',
     install: '.package(url: "https://github.com/K0ST/Connekt.git", from: "0.2.0")',
-    raw: `Connekt.start()
-
-// Message & broadcast
-Connekt.channel("telemetry").post("{\\"fps\\":60}")
-try await Connekt.channel("sync").broadcast("reload")
-
-// Request / response
-let reply = try await Connekt.channel("echo").request("ping")
-
-// Binary stream
-let out = try await Connekt.channel("files").openStream(meta: ["mime": "image/png"])
-try await out.writeFrom(fileURL: fileURL)
-out.close()`,
+    snippets: {
+      send: {
+        code: 'Connekt.channel("cmd").post(#"{"theme":"dark"}"#)',
+        note: 'Connects over usbmuxd with zero Local Network permission prompt.',
+      },
+      request: {
+        code: 'let reply = try await Connekt.channel("echo").request("ping")',
+        note: 'Native Swift async/await RPC with structured cancellation.',
+      },
+      stream: {
+        code: 'let out = try await Connekt.channel("files").openStream()\ntry await out.writeFrom(fileURL: fileURL); out.close()',
+        note: 'Streams directly from disk with bounded memory usage.',
+      },
+    },
   },
   {
     id: 'ts',
     label: 'TypeScript',
     meta: 'Node / Web',
     icon: '#si-typescript',
-    file: 'host.ts',
-    tag: 'NODE / ELECTRON / WEB',
+    docsHref: '/sdks/typescript',
     installKind: 'shell',
     installPrefix: '$',
     install: 'npm install @connekt/client',
-    raw: `const client = await ConnektClient.connect();
-
-// Multicast & broadcast
-await client.channel("notice").sendTo([peerA, peerB], "sync");
-await client.channel("notice").broadcast("reload");
-
-// Request / response
-const reply = await client.channel("echo").requestTo(peerId, "ping");
-
-// Binary stream
-const out = client.channel("files").openStream(peerId, { mime: "image/png" });
-await out.write(pngBytes);
-out.close();`,
+    snippets: {
+      send: {
+        code: 'await client.channel("cmd").broadcast(\'{"theme":"dark"}\')',
+        note: 'Target a single peer_id, a subset array, or broadcast to all.',
+      },
+      request: {
+        code: 'const reply = await client.channel("echo").requestTo(peerId, "ping")',
+        note: 'Zero-dependency ESM SDK for Node 22.6+, Electron, and browsers.',
+      },
+      stream: {
+        code: 'const out = client.channel("files").openStream(peerId)\nawait out.write(fileBytes); out.close()',
+        note: 'Zero-copy Hub fan-out when streaming to multiple peers at once.',
+      },
+    },
   },
   {
     id: 'python',
     label: 'Python',
     meta: 'Host / QA',
     icon: '#si-python',
-    file: 'host.py',
-    tag: 'PYTHON 3.9+',
+    docsHref: '/sdks/python',
     installKind: 'shell',
     installPrefix: '$',
     install: 'pip install connekt',
-    raw: `with ConnektClient("http://127.0.0.1:9527") as client:
-    # Multicast & broadcast
-    client.channel("notice").send_to([peer_a, peer_b], "sync")
-    client.channel("notice").broadcast("reload")
-
-    # Request / response
-    reply = client.channel("echo").request_to(peer_id, "ping")
-
-    # Binary stream
-    with client.channel("files").open_stream(peer_id, {"mime": "image/png"}) as out:
-        out.write(png_bytes)`,
+    snippets: {
+      send: {
+        code: 'client.channel("cmd").broadcast(\'{"theme":"dark"}\')',
+        note: 'Pure Python stdlib client for QA scripts and desktop tooling.',
+      },
+      request: {
+        code: 'reply = client.channel("echo").request_to(peer_id, "ping")',
+        note: 'Synchronous RPC with per-call timeout_ms and typed errors.',
+      },
+      stream: {
+        code: 'with client.channel("files").open_stream(peer_id) as out:\n    out.write(file_bytes)',
+        note: 'Context-managed stream closes cleanly or aborts automatically on error.',
+      },
+    },
   },
   {
     id: 'rust',
     label: 'Rust',
     meta: 'Core Hub',
     icon: '#si-rust',
-    file: 'main.rs',
-    tag: 'CONNEKT-CORE',
+    docsHref: '/sdks/rust',
     installKind: 'shell',
     installPrefix: '$',
     install: 'cargo add connekt-core',
-    raw: `let hub = ConnektHub::builder()
-    .with_adb(AdbConfig::default())
-    .with_usbmux(UsbmuxConfig::default())
-    .start().await?;
-
-// Broadcast & request
-hub.channel("notice").broadcast("reload").await?;
-let reply = hub.channel("echo").request_to(peer_id, "ping", Duration::from_secs(5)).await?;
-
-// Binary stream
-let stream = hub.channel("files").open_stream(peer_id, meta).await?;
-stream.write(png_bytes).await?;
-stream.close().await?;`,
+    snippets: {
+      send: {
+        code: 'hub.channel("cmd").broadcast(r#"{"theme":"dark"}"#).await?;',
+        note: 'Embed the async Tokio Hub directly inside your desktop app or CLI.',
+      },
+      request: {
+        code: 'let reply = hub.channel("echo").request_to(peer, "ping", t).await?;',
+        note: 'Zero-copy Bytes framing over ADB, usbmuxd, and LAN WebSocket.',
+      },
+      stream: {
+        code: 'let out = hub.channel("files").open_stream(peer, meta).await?;\nout.write(bytes).await?; out.close().await?;',
+        note: 'Direct async stream writer backed by per-peer flow control.',
+      },
+    },
   },
 ]
 
@@ -203,10 +225,15 @@ export function highlightCode(code: string, lang: LangId): string {
   const str =
     lang === 'kotlin'
       ? '"""[\\s\\S]*?"""|"(?:\\\\.|[^"\\\\])*"'
-      : '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\''
+      : lang === 'swift'
+        ? '#"[\\s\\S]*?"#|"(?:\\\\.|[^"\\\\])*"'
+        : lang === 'rust'
+          ? 'r#"[\\s\\S]*?"#|"(?:\\\\.|[^"\\\\])*"'
+          : '"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\''
   const kw = '\\b(?:' + KEYWORDS[lang].join('|') + ')\\b'
+  const fnCall = '\\.(?:[a-z_][A-Za-z0-9_]*)(?=\\()'
   const re = new RegExp(
-    '(' + comment + ')|(' + str + ')|(' + kw + ')|(\\b[A-Z][A-Za-z0-9_]*\\b)|(\\b\\d[\\d_.]*\\b)',
+    '(' + comment + ')|(' + str + ')|(' + kw + ')|(' + fnCall + ')|(\\b[A-Z][A-Za-z0-9_]*\\b)|(\\b\\d[\\d_.]*\\b)',
     'g',
   )
   let out = ''
@@ -218,7 +245,8 @@ export function highlightCode(code: string, lang: LangId): string {
     if (match[1]) out += '<span class="ck-tc">' + token + '</span>'
     else if (match[2]) out += '<span class="ck-ts">' + token + '</span>'
     else if (match[3]) out += '<span class="ck-tk">' + token + '</span>'
-    else if (match[4]) out += '<span class="ck-tt">' + token + '</span>'
+    else if (match[4]) out += '.<span class="ck-tf">' + escapeHtml(match[0].slice(1)) + '</span>'
+    else if (match[5]) out += '<span class="ck-tt">' + token + '</span>'
     else out += '<span class="ck-tn">' + token + '</span>'
     last = match.index + match[0].length
   }

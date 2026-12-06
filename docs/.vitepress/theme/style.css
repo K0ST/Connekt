@@ -84,3 +84,56 @@
 .dark .ck-only-light {
   display: none !important;
 }
+
+/* Interactive Demos video cards */
+.ck-video-card {
+  margin: 20px 0 28px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--vp-c-border);
+  background: var(--vp-c-bg-elv);
+  box-shadow: 0 18px 40px -28px rgba(0, 0, 0, 0.25);
+}
+
+.dark .ck-video-card {
+  box-shadow: 0 22px 54px -30px rgba(0, 0, 0, 0.72);
+}
+
+.ck-video-card video {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #09090b;
+}
+
+.ck-video-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--vp-c-border);
+  font-size: 13px;
+  color: var(--vp-c-text-2);
+}
+
+.ck-video-meta > span:first-child {
+  flex: 1 1 280px;
+}
+
+.ck-video-meta strong {
+  color: var(--vp-c-text-1);
+  font-weight: 600;
+}
+
+.ck-video-pill {
+  font-family: var(--vp-font-family-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--vp-c-border);
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-2);
+}
