@@ -13,6 +13,7 @@ export { ConnektClient, ConnektError, InboundStream, OutboundStream, Payload, Ta
 export interface SpawnDaemonOptions {
   binaryPath?: string;
   listen?: string;
+  appId?: string;
   noAdb?: boolean;
   noUsbmux?: boolean;
   noLanWs?: boolean;
@@ -20,6 +21,7 @@ export interface SpawnDaemonOptions {
   noBonjour?: boolean;
   adbReversePort?: number;
   startupTimeoutMs?: number;
+  token?: string;
 }
 
 export interface DaemonReadyInfo {
@@ -36,6 +38,10 @@ export interface DaemonReadyInfo {
   usbmux_enabled?: boolean;
   lan_ws_enabled: boolean;
   bonjour_enabled?: boolean;
+  auth_token?: string;
+  app_id?: string;
+  adb_reverse_port?: number;
+  usbmux_port_range?: [number, number];
 }
 
 export declare class ManagedDaemon {

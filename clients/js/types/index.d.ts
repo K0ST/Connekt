@@ -33,7 +33,9 @@ export interface HealthInfo {
   version: string;
   web_ui?: boolean;
   uptime_ms: number;
+  app_id?: string;
   online_peers: number;
+  reconnecting_peers?: number;
   transports: {
     adb: { enabled: boolean; reverse_port: number };
     usbmux?: { enabled: boolean; port_range: [number, number] };
@@ -64,7 +66,9 @@ export interface IncomingRequest {
 
 export interface ConnektClientOptions {
   baseUrl?: string;
+  appId?: string;
   defaultTimeoutMs?: number;
+  token?: string;
 }
 
 export declare class OutboundStream {
@@ -73,6 +77,7 @@ export declare class OutboundStream {
   constructor(client: ConnektClient, streamId: number, channel: string);
   get isClosed(): boolean;
   write(data: PayloadInput): Promise<void>;
+  /** False means no chunks were sent. A failed send aborts the stream and throws STREAM_CANCELLED. */
   tryWrite(data: PayloadInput): boolean;
   close(): void;
   abort(reason?: string): void;
@@ -112,7 +117,7 @@ export declare class ConnektClient {
   static connect(options?: ConnektClientOptions): Promise<ConnektClient>;
   get peers(): PeerInfo[];
   channel(name: string): ConnektChannel;
-  connect(): Promise<void>;
+  connect(timeoutMs?: number): Promise<void>;
   close(): void;
   health(): Promise<HealthInfo>;
   refreshPeers(): Promise<PeerInfo[]>;

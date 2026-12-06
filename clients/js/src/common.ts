@@ -13,6 +13,9 @@ export type ErrorCode =
   | "NO_HANDLER"
   | "HANDLER_ERROR"
   | "INVALID_REQUEST"
+  | "APP_ID_MISMATCH"
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
   | "INTERNAL_ERROR"
   | "STREAM_REJECTED"
   | "STREAM_CANCELLED"
@@ -28,6 +31,17 @@ export const Target = {
 
 /** Single `peer_id`, `Target.PC`, `Target.ALL`, or array of `peer_id`s for multicast routing. */
 export type TargetInput = string | readonly string[];
+
+/** @internal Reject missing destinations before sending or reserving a request/stream ID. */
+export function validateTarget(to: TargetInput, single = false): void {
+  if (typeof to === "string" && to.trim() && (!single || to !== Target.ALL)) return;
+  if (!single && Array.isArray(to) && to.length > 0 &&
+      to.every((id) => typeof id === "string" && id.trim().length > 0)) return;
+  throw new ConnektError(
+    "INVALID_REQUEST",
+    single ? "Select one connected peer for this request" : "Select at least one destination",
+  );
+}
 
 export type StreamMeta = Record<string, string>;
 
@@ -129,6 +143,29 @@ export function toRawBytes(input: PayloadInput): Uint8Array {
   if (Payload.isPayload(input)) return input.bytes;
   if (typeof input === "string") return textEncoder.encode(input);
   return input;
+}
+
+/** Send a batch after its capacity check. Once a send starts, a retry could duplicate data. */
+export function sendStreamBatch(
+  bytes: Uint8Array,
+  stream: { readonly isClosed: boolean; abort(reason: string): void },
+  send: (chunk: Uint8Array) => void,
+): boolean {
+  try {
+    for (let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE) {
+      if (stream.isClosed) throw new Error("Stream closed mid-write");
+      send(bytes.subarray(offset, offset + DEFAULT_STREAM_CHUNK_SIZE));
+    }
+    return true;
+  } catch (err) {
+    const reason = "Write interrupted. The stream may contain partial data";
+    try {
+      stream.abort(reason);
+    } catch {
+      // The same transport may also be unable to deliver the cancellation.
+    }
+    throw new ConnektError("STREAM_CANCELLED", `${reason}. ${err instanceof Error ? err.message : err}`);
+  }
 }
 
 export interface PeerInfo {

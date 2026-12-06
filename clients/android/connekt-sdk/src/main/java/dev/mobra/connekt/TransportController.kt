@@ -3,6 +3,7 @@ package dev.mobra.connekt
 import dev.mobra.connekt.protocol.TransportKind
 import dev.mobra.connekt.transport.LanWsTransportClient
 import dev.mobra.connekt.transport.TransportClient
+import dev.mobra.connekt.transport.asFrameTransport
 
 /**
  * Isolated runtime controller for managing underlying transport links without cluttering
@@ -12,19 +13,16 @@ class TransportController internal constructor(
     private val readTimeoutMsProvider: () -> Int,
     private val replaceFn: (TransportClient) -> Unit,
     private val removeFn: (TransportKind) -> Unit,
-    private val rememberLanUrlFn: (String) -> Unit = {},
     private val cachedLanUrlsFn: () -> List<String> = { emptyList() },
     private val clearLanCacheFn: () -> Unit = {},
 ) {
     /** Connects (or switches) the LAN/Relay WebSocket transport using [serverUrl] and caches it for future launches. */
     fun connectLan(serverUrl: String) {
         val trimmed = serverUrl.trim()
-        rememberLanUrlFn(trimmed)
         replaceFn(
             LanWsTransportClient(
                 serverUrl = trimmed,
                 readTimeoutMs = readTimeoutMsProvider(),
-                onConnectedUrl = rememberLanUrlFn,
             ),
         )
     }
@@ -44,7 +42,7 @@ class TransportController internal constructor(
 
     /** Registers or replaces any built-in or custom [TransportClient] at runtime. */
     fun register(transport: TransportClient) {
-        replaceFn(transport)
+        replaceFn(transport.asFrameTransport())
     }
 
     /** Disconnects and removes the transport matching [kind] at runtime. */

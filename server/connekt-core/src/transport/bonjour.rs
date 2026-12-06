@@ -76,11 +76,42 @@ pub fn spawn_bonjour_advertiser(
     config: BonjourConfig,
     shutdown: CancellationToken,
 ) -> Result<()> {
+    let _ = spawn_bonjour_advertiser_task(config, shutdown);
+    Ok(())
+}
+
+/// Spawns the Bonjour / mDNS advertiser task and returns its [`tokio::task::JoinHandle`] so
+/// callers (such as `connekt-hub`) can await clean child-process termination on graceful shutdown.
+pub fn spawn_bonjour_advertiser_task(
+    config: BonjourConfig,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    spawn_bonjour_for_app(config, shutdown, "")
+}
+
+/// Advertise the product in TXT metadata, keeping the service type unchanged.
+pub fn spawn_bonjour_for_app(
+    config: BonjourConfig,
+    shutdown: CancellationToken,
+    app_id: &str,
+) -> tokio::task::JoinHandle<()> {
+    let app_id = app_id.trim().to_owned();
     tokio::spawn(async move {
         let reg_type = config.reg_type().to_string();
         let port_str = config.ws_port.to_string();
-        let txt_records = config.txt_records();
-        let service_name = sanitize_service_name(&config.hub_name);
+        let mut txt_records = config.txt_records();
+        let mut service_name = sanitize_service_name(&config.hub_name);
+        if !app_id.is_empty() {
+            // DNS-SD limits each individual TXT string to 255 bytes. Never
+            // truncate a product id or silently publish an unscoped service.
+            let txt = format!("app_id={app_id}");
+            if txt.len() > 255 || txt.contains('\0') {
+                warn!("app_id cannot be represented as a Bonjour TXT entry");
+                return;
+            }
+            txt_records.push(txt);
+            service_name = format!("{} {service_name}", config.ws_port);
+        }
 
         let mut cmd = build_os_register_command(&service_name, &reg_type, &port_str, &txt_records);
         let Some(mut cmd) = cmd.take() else {
@@ -88,6 +119,10 @@ pub fn spawn_bonjour_advertiser(
             shutdown.cancelled().await;
             return;
         };
+
+        if shutdown.is_cancelled() {
+            return;
+        }
 
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -121,8 +156,7 @@ pub fn spawn_bonjour_advertiser(
                 shutdown.cancelled().await;
             }
         }
-    });
-    Ok(())
+    })
 }
 
 fn sanitize_service_name(name: &str) -> String {

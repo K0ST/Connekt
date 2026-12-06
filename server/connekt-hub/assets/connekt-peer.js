@@ -6,6 +6,11 @@ const Target = {
     PC: "pc",
     ALL: "*"
 };
+function validateTarget(to, single = false) {
+    if (typeof to === "string" && to.trim() && (!single || to !== Target.ALL)) return;
+    if (!single && Array.isArray(to) && to.length > 0 && to.every((id)=>typeof id === "string" && id.trim().length > 0)) return;
+    throw new ConnektError("INVALID_REQUEST", single ? "Select one connected peer for this request" : "Select at least one destination");
+}
 const DEFAULT_STREAM_CHUNK_SIZE = 64 * 1024;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -79,6 +84,21 @@ function toRawBytes(input) {
     if (typeof input === "string") return textEncoder.encode(input);
     return input;
 }
+function sendStreamBatch(bytes, stream, send) {
+    try {
+        for(let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE){
+            if (stream.isClosed) throw new Error("Stream closed mid-write");
+            send(bytes.subarray(offset, offset + DEFAULT_STREAM_CHUNK_SIZE));
+        }
+        return true;
+    } catch (err) {
+        const reason = "Write interrupted. The stream may contain partial data";
+        try {
+            stream.abort(reason);
+        } catch  {}
+        throw new ConnektError("STREAM_CANCELLED", `${reason}. ${err instanceof Error ? err.message : err}`);
+    }
+}
 class ConnektError extends Error {
     code;
     constructor(code, message){
@@ -93,14 +113,18 @@ const MAGIC_0 = 0x43;
 const MAGIC_1 = 0x4b;
 const PROTOCOL_VERSION = 1;
 const FIXED_HEADER_LEN = 19;
+const SEQ_FIELD_LEN = 8;
 const DEFAULT_MAX_PAYLOAD_LEN = 16 * 1024 * 1024;
 const FLAG_IS_ERROR = 0x01;
+const FLAG_HAS_SEQ = 0x02;
+const MAX_U64 = 0xffffffffffffffffn;
 const FrameType = {
     HELLO: 0x01,
     HELLO_ACK: 0x02,
     PING: 0x03,
     PONG: 0x04,
     PEER_LIST: 0x05,
+    ACK: 0x06,
     DATA: 0x10,
     REQ: 0x11,
     RESP: 0x12,
@@ -110,42 +134,65 @@ const FrameType = {
 };
 const VALID_FRAME_TYPES = new Set(Object.values(FrameType));
 const EMPTY_BYTES = new Uint8Array(0);
+function validateSeq(seq) {
+    if (seq !== undefined && (seq < 0n || seq > MAX_U64)) {
+        throw new ConnektError("INVALID_REQUEST", `sequence number out of u64 range: ${seq}`);
+    }
+}
 function makeFrame(opts) {
+    validateSeq(opts.seq);
     const header = opts.headerObj !== undefined ? textEncoder.encode(JSON.stringify(opts.headerObj)) : EMPTY_BYTES;
-    return {
+    let flags = opts.flags ?? 0;
+    if (opts.seq !== undefined && opts.seq > 0n) {
+        flags |= FLAG_HAS_SEQ;
+    }
+    const hasSeq = (flags & FLAG_HAS_SEQ) !== 0;
+    const frame = {
         version: PROTOCOL_VERSION,
         frameType: opts.frameType,
-        flags: opts.flags ?? 0,
+        flags,
         reqId: opts.reqId ?? 0,
         streamId: opts.streamId ?? 0,
         header,
         payload: opts.payload ?? EMPTY_BYTES
     };
+    if (hasSeq) {
+        frame.seq = opts.seq ?? 0n;
+    }
+    return frame;
 }
 function encodeFrame(frame, maxPayloadLen = DEFAULT_MAX_PAYLOAD_LEN) {
+    validateSeq(frame.seq);
     if (frame.header.byteLength > 0xffff) {
         throw new ConnektError("INVALID_REQUEST", `header length ${frame.header.byteLength} exceeds 65535`);
     }
     if (frame.payload.byteLength > maxPayloadLen) {
         throw new ConnektError("INVALID_REQUEST", `payload length ${frame.payload.byteLength} exceeds limit ${maxPayloadLen}`);
     }
-    const totalLen = FIXED_HEADER_LEN + frame.header.byteLength + frame.payload.byteLength;
+    const hasSeq = (frame.flags & FLAG_HAS_SEQ) !== 0 || frame.seq !== undefined && frame.seq > 0n;
+    const wireFlags = hasSeq ? frame.flags | FLAG_HAS_SEQ : frame.flags;
+    const seqExtra = hasSeq ? SEQ_FIELD_LEN : 0;
+    const totalLen = FIXED_HEADER_LEN + seqExtra + frame.header.byteLength + frame.payload.byteLength;
     const out = new Uint8Array(totalLen);
     const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
     out[0] = MAGIC_0;
     out[1] = MAGIC_1;
     out[2] = frame.version;
     out[3] = frame.frameType;
-    out[4] = frame.flags;
+    out[4] = wireFlags;
     view.setUint32(5, frame.reqId >>> 0, false);
     view.setUint32(9, frame.streamId >>> 0, false);
     view.setUint16(13, frame.header.byteLength, false);
     view.setUint32(15, frame.payload.byteLength >>> 0, false);
+    if (hasSeq) {
+        view.setBigUint64(FIXED_HEADER_LEN, frame.seq ?? 0n, false);
+    }
+    const headerStart = FIXED_HEADER_LEN + seqExtra;
     if (frame.header.byteLength > 0) {
-        out.set(frame.header, FIXED_HEADER_LEN);
+        out.set(frame.header, headerStart);
     }
     if (frame.payload.byteLength > 0) {
-        out.set(frame.payload, FIXED_HEADER_LEN + frame.header.byteLength);
+        out.set(frame.payload, headerStart + frame.header.byteLength);
     }
     return out;
 }
@@ -173,34 +220,52 @@ function decodeFrame(raw, maxPayloadLen = DEFAULT_MAX_PAYLOAD_LEN) {
     if (payloadLen > maxPayloadLen) {
         throw new ConnektError("INVALID_REQUEST", `payload length ${payloadLen} exceeds limit ${maxPayloadLen}`);
     }
-    const expectedLen = FIXED_HEADER_LEN + headerLen + payloadLen;
+    const hasSeq = (flags & FLAG_HAS_SEQ) !== 0;
+    const seqExtra = hasSeq ? SEQ_FIELD_LEN : 0;
+    const expectedLen = FIXED_HEADER_LEN + seqExtra + headerLen + payloadLen;
     if (raw.byteLength !== expectedLen) {
         throw new ConnektError("INVALID_REQUEST", `frame length mismatch: got ${raw.byteLength}, expected ${expectedLen}`);
     }
-    const headerEnd = FIXED_HEADER_LEN + headerLen;
-    return {
+    const headerStart = FIXED_HEADER_LEN + seqExtra;
+    const headerEnd = headerStart + headerLen;
+    const frame = {
         version,
         frameType: rawType,
         flags,
         reqId,
         streamId,
-        header: raw.subarray(FIXED_HEADER_LEN, headerEnd),
+        header: raw.subarray(headerStart, headerEnd),
         payload: raw.subarray(headerEnd, expectedLen)
     };
+    if (hasSeq) {
+        frame.seq = view.getBigUint64(FIXED_HEADER_LEN, false);
+    }
+    return frame;
 }
 function parseFrameHeader(frame) {
     if (frame.header.byteLength === 0) {
         throw new ConnektError("INVALID_REQUEST", "missing JSON header");
     }
-    return JSON.parse(textDecoder.decode(frame.header));
+    try {
+        return JSON.parse(textDecoder.decode(frame.header));
+    } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new ConnektError("INVALID_REQUEST", `invalid JSON header: ${detail}`);
+    }
 }
 function isFrameError(frame) {
     return (frame.flags & FLAG_IS_ERROR) !== 0;
 }
+function hasFrameSeq(frame) {
+    return (frame.flags & FLAG_HAS_SEQ) !== 0 || frame.seq !== undefined && frame.seq > 0n;
+}
 
 // --- peer.ts ---
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS = 4096;
 const SDK_VERSION = "0.1.0";
+const INBOUND_IDLE_TIMEOUT_MS = 30_000;
 export class BrowserWsAdapter {
     kind = "lan";
     ws = null;
@@ -266,9 +331,20 @@ export class BrowserWsAdapter {
     canSend() {
         return this.ws !== null && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount < MAX_WS_BUFFERED_BYTES;
     }
+    availableSendBytes() {
+        if (this.ws === null || this.ws.readyState !== WebSocket.OPEN) {
+            return 0;
+        }
+        const buffered = typeof this.ws.bufferedAmount === "number" ? this.ws.bufferedAmount : 0;
+        return Math.max(0, MAX_WS_BUFFERED_BYTES - buffered);
+    }
 }
-const STORAGE_PEER_ID_KEY = "connekt.peer.id";
+const STORAGE_DEVICE_ID_KEY = "connekt.peer.id";
 const STORAGE_LAST_HUB_KEY = "connekt.peer.last_hub_url";
+function storageKey(key, appId) {
+    const id = appId?.trim();
+    return id ? key + ":" + id : key;
+}
 function getSafeStorage() {
     try {
         if (typeof globalThis !== "undefined" && "localStorage" in globalThis && globalThis.localStorage) {
@@ -327,7 +403,7 @@ function detectClientEnvironment(options) {
         osVersion
     };
 }
-export function resolveHubUrl(explicitUrl) {
+export function resolveHubUrl(explicitUrl, useCache = true, appId = "") {
     if (explicitUrl && explicitUrl.trim().length > 0) {
         return explicitUrl.trim();
     }
@@ -337,15 +413,14 @@ export function resolveHubUrl(explicitUrl) {
         const fromQuery = params.get("hub")?.trim();
         if (fromQuery) return fromQuery;
     }
-    const storage = getSafeStorage();
-    const cached = storage?.getItem(STORAGE_LAST_HUB_KEY)?.trim();
     if (loc && (loc.protocol === "http:" || loc.protocol === "https:") && loc.host) {
         const wsProto = loc.protocol === "https:" ? "wss:" : "ws:";
         return `${wsProto}//${loc.host}/ws`;
     }
-    return cached || null;
+    return useCache ? getSafeStorage()?.getItem(storageKey(STORAGE_LAST_HUB_KEY, appId))?.trim() || null : null;
 }
 function buildTargetFields(to) {
+    validateTarget(to);
     if (typeof to === "string") {
         return {
             dst: to
@@ -392,18 +467,12 @@ class PeerOutboundStream {
         }
     }
     tryWrite(data) {
-        if (this.closed || !this.peer._canSend()) return false;
+        if (this.closed) return false;
         const bytes = toRawBytes(data);
-        for(let offset = 0; offset < bytes.byteLength; offset += DEFAULT_STREAM_CHUNK_SIZE){
-            if (this.closed || !this.peer._canSend()) return false;
-            const slice = bytes.subarray(offset, Math.min(offset + DEFAULT_STREAM_CHUNK_SIZE, bytes.byteLength));
-            try {
-                this.peer._sendStreamChunk(this.streamId, slice);
-            } catch  {
-                return false;
-            }
-        }
-        return true;
+        const chunkCount = Math.ceil(bytes.byteLength / DEFAULT_STREAM_CHUNK_SIZE);
+        const totalWireBytes = bytes.byteLength + chunkCount * FIXED_HEADER_LEN;
+        if (!this.peer._canSendBatch(totalWireBytes, chunkCount)) return false;
+        return sendStreamBatch(bytes, this, (chunk)=>this.peer._sendStreamChunk(this.streamId, chunk));
     }
     async writeFromBlob(blob, chunkSize = DEFAULT_STREAM_CHUNK_SIZE) {
         const step = Math.max(1024, chunkSize);
@@ -436,41 +505,76 @@ class PeerInboundStream {
     channel;
     meta;
     peer;
+    maxBufferedBytes;
+    maxBufferedChunks;
     queue = [];
+    queueHead = 0;
+    queuedBytes = 0;
+    queuedChunks = 0;
     waiter = null;
     finished = false;
-    constructor(peer, streamId, src, channel, meta){
+    constructor(peer, streamId, src, channel, meta, maxBufferedBytes = DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES, maxBufferedChunks = DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS){
         this.peer = peer;
         this.streamId = streamId;
         this.src = src;
         this.channel = channel;
         this.meta = meta;
+        this.maxBufferedBytes = Math.max(1, maxBufferedBytes);
+        this.maxBufferedChunks = Math.max(1, maxBufferedChunks);
     }
     get isFinished() {
         return this.finished;
     }
     _pushChunk(bytes) {
         if (this.finished) return;
-        this.enqueue({
+        const item = {
             kind: "chunk",
             payload: new Payload(bytes, "base64")
-        });
+        };
+        if (this.waiter) {
+            const resolve = this.waiter;
+            this.waiter = null;
+            resolve(item);
+            return;
+        }
+        const nextBytes = this.queuedBytes + bytes.byteLength;
+        const nextChunks = this.queuedChunks + 1;
+        if (nextChunks > this.maxBufferedChunks || nextBytes > this.maxBufferedBytes) {
+            const reason = `Inbound stream ${this.streamId} receive buffer overflow ` + `(${nextBytes} bytes / ${nextChunks} chunks exceeds limit ` + `${this.maxBufferedBytes} bytes / ${this.maxBufferedChunks} chunks)`;
+            this.finished = true;
+            this.clearQueue();
+            this.enqueueControl({
+                kind: "error",
+                err: new ConnektError("STREAM_CANCELLED", reason)
+            });
+            this.peer._terminateInboundStream(this.streamId, this.channel, "STREAM_CANCELLED", reason);
+            return;
+        }
+        this.queue.push(item);
+        this.queuedBytes = nextBytes;
+        this.queuedChunks = nextChunks;
     }
     _pushClose(ok, errCode, errMsg) {
         if (this.finished) return;
         this.finished = true;
         if (ok) {
-            this.enqueue({
+            this.enqueueControl({
                 kind: "eof"
             });
         } else {
-            this.enqueue({
+            this.enqueueControl({
                 kind: "error",
                 err: new ConnektError(errCode ?? "INTERNAL_ERROR", errMsg ?? "Stream closed with error")
             });
         }
     }
-    enqueue(item) {
+    clearQueue() {
+        this.queue = [];
+        this.queueHead = 0;
+        this.queuedBytes = 0;
+        this.queuedChunks = 0;
+    }
+    enqueueControl(item) {
         if (this.waiter) {
             const resolve = this.waiter;
             this.waiter = null;
@@ -480,8 +584,22 @@ class PeerInboundStream {
         }
     }
     nextItem() {
-        if (this.queue.length > 0) {
-            return Promise.resolve(this.queue.shift());
+        if (this.queueHead < this.queue.length) {
+            const item = this.queue[this.queueHead];
+            this.queue[this.queueHead] = undefined;
+            this.queueHead += 1;
+            if (item.kind === "chunk") {
+                this.queuedBytes -= item.payload.bytes.byteLength;
+                this.queuedChunks -= 1;
+            }
+            if (this.queueHead >= this.queue.length) {
+                this.queue = [];
+                this.queueHead = 0;
+            } else if (this.queueHead >= 64 && this.queueHead * 2 >= this.queue.length) {
+                this.queue = this.queue.slice(this.queueHead);
+                this.queueHead = 0;
+            }
+            return Promise.resolve(item);
         }
         return new Promise((resolve)=>{
             this.waiter = resolve;
@@ -490,8 +608,8 @@ class PeerInboundStream {
     reject(reason = "rejected") {
         if (this.finished) return;
         this.finished = true;
-        this.queue.length = 0;
-        this.enqueue({
+        this.clearQueue();
+        this.enqueueControl({
             kind: "eof"
         });
         this.peer._terminateInboundStream(this.streamId, this.channel, "STREAM_REJECTED", reason);
@@ -499,8 +617,8 @@ class PeerInboundStream {
     cancel(reason = "cancelled") {
         if (this.finished) return;
         this.finished = true;
-        this.queue.length = 0;
-        this.enqueue({
+        this.clearQueue();
+        this.enqueueControl({
             kind: "eof"
         });
         this.peer._terminateInboundStream(this.streamId, this.channel, "STREAM_CANCELLED", reason);
@@ -532,6 +650,8 @@ class PeerInboundStream {
         } finally{
             if (!this.finished) {
                 this.cancel("iterator exited before EOF");
+            } else {
+                this.clearQueue();
             }
         }
     }
@@ -566,7 +686,7 @@ export class ConnektPeerChannel {
     }
 }
 export class ConnektPeer {
-    peerId;
+    peerId = `web:${generateRandomId()}`;
     deviceId;
     options;
     adapter = null;
@@ -579,7 +699,11 @@ export class ConnektPeer {
     reconnectAttempt = 0;
     reconnectTimer = null;
     heartbeatTimer = null;
+    idleTimer = null;
+    lastFrameAt = 0;
     connectionGeneration = 0;
+    verifiedGeneration = -1;
+    activeConnectAttempts = 0;
     reqSeq = 1;
     streamSeq = 1;
     pendingHandshake = null;
@@ -596,8 +720,6 @@ export class ConnektPeer {
         this.options = {
             ...options
         };
-        this.peerId = this.loadOrCreatePeerId(options.persistIdentity !== false);
-        this.deviceId = this.peerId;
     }
     get isConnected() {
         return this.currentState.status === "connected";
@@ -611,7 +733,7 @@ export class ConnektPeer {
         ];
     }
     async connect(url) {
-        const resolved = resolveHubUrl(url ?? this.options.url);
+        const resolved = resolveHubUrl(url ?? this.options.url, this.options.persistIdentity !== false, this.options.appId);
         if (!resolved) {
             throw new ConnektError("INVALID_REQUEST", "Unable to resolve Hub WebSocket URL; pass { url } or open with ?hub=ws://<ip>:9527/ws");
         }
@@ -620,9 +742,16 @@ export class ConnektPeer {
         this.reconnectAttempt = 0;
         this.clearReconnectTimer();
         if (this.options.persistIdentity !== false) {
-            getSafeStorage()?.setItem(STORAGE_LAST_HUB_KEY, resolved);
+            this.deviceId ??= this.loadOrCreateDeviceId();
+        } else {
+            this.deviceId = this.peerId;
         }
-        await this.openOnce(resolved);
+        this.activeConnectAttempts++;
+        try {
+            await this.openOnce(resolved);
+        } finally{
+            this.activeConnectAttempts--;
+        }
     }
     disconnect() {
         this.shouldRun = false;
@@ -649,9 +778,28 @@ export class ConnektPeer {
         await this.connect(url);
     }
     _configure(options) {
+        const currentId = this.options.appId?.trim() ?? "";
+        const appId = options.appId?.trim() ?? currentId;
+        if (appId !== currentId) {
+            if (this.verifiedGeneration >= 0 || this.activeConnectAttempts > 0) {
+                throw new ConnektError("APP_ID_MISMATCH", "Connekt is already bound to another appId. Use a separate ConnektPeer for each appId.");
+            }
+            if (this.shouldRun) this.disconnect();
+            this.options = {
+                ...options,
+                appId
+            };
+            this.deviceId = undefined;
+            this.activeUrl = null;
+            return;
+        }
+        if (options.persistIdentity !== undefined && options.persistIdentity !== this.options.persistIdentity) {
+            this.deviceId = undefined;
+        }
         this.options = {
             ...this.options,
-            ...options
+            ...options,
+            appId
         };
     }
     channel(name) {
@@ -697,8 +845,9 @@ export class ConnektPeer {
         if (!this.isConnected || !this.adapter?.isOpen) {
             throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
         }
+        const gen = this.connectionGeneration;
         await this._waitWritable();
-        if (!this.isConnected || !this.adapter?.isOpen) {
+        if (gen !== this.connectionGeneration || !this.isConnected || !this.adapter?.isOpen) {
             throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
         }
         const frame = makeFrame({
@@ -713,6 +862,7 @@ export class ConnektPeer {
         this.sendWireFrame(frame);
     }
     async _request(channel, data, to, timeoutMs) {
+        validateTarget(to, true);
         if (!this.isConnected || !this.adapter?.isOpen) {
             throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
         }
@@ -748,6 +898,7 @@ export class ConnektPeer {
         });
     }
     _openStream(channel, to, meta) {
+        const target = buildTargetFields(to);
         if (!this.isConnected || !this.adapter?.isOpen) {
             throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
         }
@@ -756,7 +907,7 @@ export class ConnektPeer {
         this.outboundStreams.set(streamId, stream);
         const header = {
             src: this.peerId,
-            ...buildTargetFields(to),
+            ...target,
             ch: channel
         };
         if (Object.keys(meta).length > 0) {
@@ -777,8 +928,21 @@ export class ConnektPeer {
     _canSend() {
         return this.adapter?.canSend() ?? false;
     }
+    _canSendBatch(totalWireBytes, chunkCount) {
+        if (!this.isConnected || !this.adapter?.isOpen || !this.adapter.canSend()) {
+            return false;
+        }
+        if (chunkCount === 0) {
+            return true;
+        }
+        if (typeof this.adapter.availableSendBytes === "function") {
+            return totalWireBytes <= this.adapter.availableSendBytes();
+        }
+        return chunkCount <= 1;
+    }
     async _waitWritable() {
-        while(this.adapter?.isOpen && !this.adapter.canSend()){
+        const gen = this.connectionGeneration;
+        while(gen === this.connectionGeneration && this.adapter?.isOpen && !this.adapter.canSend()){
             await new Promise((r)=>setTimeout(r, 4));
         }
     }
@@ -870,6 +1034,7 @@ export class ConnektPeer {
         const gen = ++this.connectionGeneration;
         this.clearHeartbeatTimer();
         this.rejectHandshake(new ConnektError("PEER_OFFLINE", "Replaced by new connection attempt"));
+        this.failInFlight("Replaced by new connection attempt");
         this.adapter?.disconnect();
         const adapter = this.options.transportAdapter ?? new BrowserWsAdapter();
         this.adapter = adapter;
@@ -887,15 +1052,16 @@ export class ConnektPeer {
             }
         });
         if (gen !== this.connectionGeneration) {
-            adapter.disconnect();
-            return;
+            if (adapter !== this.adapter) adapter.disconnect();
+            throw new ConnektError("PEER_OFFLINE", "Connection attempt superseded");
         }
         const env = detectClientEnvironment(this.options);
         const hello = {
             peer_id: this.peerId,
-            device_id: this.deviceId,
+            device_id: this.deviceId ?? this.peerId,
             package_name: env.packageName,
             app_name: env.appName,
+            app_id: this.options.appId?.trim() || undefined,
             process_name: "browser",
             pid: 0,
             platform: "web",
@@ -903,7 +1069,10 @@ export class ConnektPeer {
             manufacturer: env.manufacturer,
             os_version: env.osVersion,
             transport: adapter.kind,
-            sdk_version: SDK_VERSION
+            sdk_version: SDK_VERSION,
+            caps: [
+                "strict_stream_ids"
+            ]
         };
         const handshakeTimeout = this.options.handshakeTimeoutMs ?? 5_000;
         const ack = await new Promise((resolve, reject)=>{
@@ -928,8 +1097,16 @@ export class ConnektPeer {
                 reject(err);
             }
         });
-        if (gen !== this.connectionGeneration) return;
+        if (gen !== this.connectionGeneration) {
+            throw new ConnektError("PEER_OFFLINE", "Connection attempt superseded");
+        }
         this.reconnectAttempt = 0;
+        if (this.options.persistIdentity !== false) {
+            try {
+                getSafeStorage()?.setItem(storageKey(STORAGE_LAST_HUB_KEY, this.options.appId), url);
+            } catch  {}
+        }
+        this.startHeartbeat(ack.heartbeat_interval_ms);
         this.setState({
             status: "connected",
             activeTransport: adapter.kind,
@@ -937,10 +1114,13 @@ export class ConnektPeer {
                 adapter.kind
             ]
         });
-        this.startHeartbeat(ack.heartbeat_interval_ms);
     }
-    handleTransportClosed() {
+    handleTransportClosed(disconnect = false) {
+        this.connectionGeneration += 1;
+        const adapter = this.adapter;
+        this.adapter = null;
         this.clearHeartbeatTimer();
+        if (disconnect) adapter?.disconnect();
         this.rejectHandshake(new ConnektError("PEER_OFFLINE", "Transport closed during handshake"));
         this.failInFlight("Connection closed");
         if (this.shouldRun && this.options.autoReconnect !== false && this.activeUrl) {
@@ -964,8 +1144,10 @@ export class ConnektPeer {
         this.reconnectTimer = setTimeout(()=>{
             this.reconnectTimer = null;
             if (!this.shouldRun || !this.activeUrl) return;
-            void this.openOnce(this.activeUrl).catch(()=>{
-                if (this.shouldRun && this.options.autoReconnect !== false) {
+            const attempt = this.openOnce(this.activeUrl);
+            const gen = this.connectionGeneration;
+            void attempt.catch(()=>{
+                if (gen === this.connectionGeneration && this.shouldRun && this.options.autoReconnect !== false) {
                     this.scheduleReconnect();
                 }
             });
@@ -973,9 +1155,20 @@ export class ConnektPeer {
     }
     startHeartbeat(intervalMs) {
         this.clearHeartbeatTimer();
-        const period = Math.max(2_000, intervalMs || 10_000);
+        const period = Math.min(10_000, Math.max(2_000, intervalMs || 10_000));
+        const generation = this.connectionGeneration;
+        const checkIdle = ()=>{
+            if (generation !== this.connectionGeneration) return;
+            const remaining = INBOUND_IDLE_TIMEOUT_MS - (Date.now() - this.lastFrameAt);
+            if (remaining > 0) {
+                this.idleTimer = setTimeout(checkIdle, remaining);
+            } else {
+                this.handleTransportClosed(true);
+            }
+        };
+        this.idleTimer = setTimeout(checkIdle, INBOUND_IDLE_TIMEOUT_MS);
         this.heartbeatTimer = setInterval(()=>{
-            if (!this.adapter?.isOpen) return;
+            if (generation !== this.connectionGeneration || !this.adapter?.isOpen) return;
             try {
                 this.sendWireFrame(makeFrame({
                     frameType: FrameType.PING
@@ -983,13 +1176,29 @@ export class ConnektPeer {
             } catch  {}
         }, period);
     }
+    reportProtocolError(context, err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        if (typeof console !== "undefined" && typeof console.warn === "function") {
+            console.warn(`[connekt/peer] ${context}: ${detail}`);
+        }
+        const hook = this.options.onProtocolError;
+        if (typeof hook === "function") {
+            const protocolErr = err instanceof ConnektError ? err : new ConnektError("INVALID_REQUEST", `${context}: ${detail}`);
+            try {
+                hook(protocolErr);
+            } catch  {}
+        }
+    }
     handleRawFrame(bytes) {
         let frame;
         try {
             frame = decodeFrame(bytes);
-        } catch  {
+        } catch (err) {
+            this.reportProtocolError("dropping malformed inbound frame", err);
             return;
         }
+        if (frame.frameType !== FrameType.HELLO_ACK && this.verifiedGeneration !== this.connectionGeneration) return;
+        this.lastFrameAt = Date.now();
         switch(frame.frameType){
             case FrameType.HELLO_ACK:
                 {
@@ -998,9 +1207,15 @@ export class ConnektPeer {
                     clearTimeout(pending.timer);
                     this.pendingHandshake = null;
                     try {
-                        pending.resolve(parseFrameHeader(frame));
+                        const ack = parseFrameHeader(frame);
+                        if ((ack.app_id ?? "") !== (this.options.appId?.trim() ?? "")) {
+                            throw new ConnektError("APP_ID_MISMATCH", "The app ID does not match this Hub");
+                        }
+                        this.verifiedGeneration = this.connectionGeneration;
+                        pending.resolve(ack);
                     } catch (err) {
                         pending.reject(err instanceof Error ? err : new Error(String(err)));
+                        this.handleTransportClosed(true);
                     }
                     break;
                 }
@@ -1014,14 +1229,19 @@ export class ConnektPeer {
                     break;
                 }
             case FrameType.PONG:
+            case FrameType.ACK:
                 break;
             case FrameType.PEER_LIST:
                 {
+                    let parsed;
                     try {
-                        const parsed = parseFrameHeader(frame);
-                        this.peersCache = parsed.peers ?? [];
-                        this.emitPeers();
-                    } catch  {}
+                        parsed = parseFrameHeader(frame);
+                    } catch (err) {
+                        this.reportProtocolError("ignoring malformed PEER_LIST header", err);
+                        break;
+                    }
+                    this.peersCache = parsed.peers ?? [];
+                    this.emitPeers();
                     break;
                 }
             case FrameType.DATA:
@@ -1029,7 +1249,8 @@ export class ConnektPeer {
                     let route;
                     try {
                         route = parseFrameHeader(frame);
-                    } catch  {
+                    } catch (err) {
+                        this.reportProtocolError("ignoring malformed DATA header", err);
                         break;
                     }
                     const payload = new Payload(frame.payload, "base64");
@@ -1041,10 +1262,14 @@ export class ConnektPeer {
                         text: payload.text,
                         bytes: payload.bytes
                     };
-                    for (const l of this.anyMessageListeners)l(msg);
+                    for (const l of Array.from(this.anyMessageListeners)){
+                        this.invokeListener("onAnyMessage", l, msg);
+                    }
                     const set = this.messageListeners.get(msg.channel);
                     if (set) {
-                        for (const l of set)l(msg);
+                        for (const l of Array.from(set)){
+                            this.invokeListener(`onMessage(${msg.channel})`, l, msg);
+                        }
                     }
                     break;
                 }
@@ -1053,7 +1278,8 @@ export class ConnektPeer {
                     let route;
                     try {
                         route = parseFrameHeader(frame);
-                    } catch  {
+                    } catch (err) {
+                        this.reportProtocolError("ignoring malformed REQ header", err);
                         break;
                     }
                     const payload = new Payload(frame.payload, "base64");
@@ -1082,7 +1308,9 @@ export class ConnektPeer {
                                 const hdr = parseFrameHeader(frame);
                                 code = hdr.err_code ?? code;
                                 message = hdr.err_msg ?? message;
-                            } catch  {}
+                            } catch (err) {
+                                this.reportProtocolError("malformed error RESP header", err);
+                            }
                         }
                         pending.reject(new ConnektError(code, message));
                     } else {
@@ -1095,7 +1323,8 @@ export class ConnektPeer {
                     let route;
                     try {
                         route = parseFrameHeader(frame);
-                    } catch  {
+                    } catch (err) {
+                        this.reportProtocolError("ignoring malformed STREAM_OPEN header", err);
                         break;
                     }
                     const sid = frame.streamId;
@@ -1107,7 +1336,20 @@ export class ConnektPeer {
                     }
                     const stream = new PeerInboundStream(this, sid, route.src ?? "", ch, route.meta ?? {});
                     this.inboundStreams.set(sid, stream);
-                    void Promise.resolve(handler(stream)).catch(()=>{
+                    let result;
+                    try {
+                        result = handler(stream);
+                    } catch (err) {
+                        if (typeof console !== "undefined" && typeof console.warn === "function") {
+                            console.warn(`[connekt/peer] onStream(${ch}) handler threw:`, err);
+                        }
+                        if (!stream.isFinished) stream.cancel("stream handler threw");
+                        break;
+                    }
+                    void Promise.resolve(result).catch((err)=>{
+                        if (typeof console !== "undefined" && typeof console.warn === "function") {
+                            console.warn(`[connekt/peer] onStream(${ch}) handler threw:`, err);
+                        }
                         if (!stream.isFinished) stream.cancel("stream handler threw");
                     }).finally(()=>{
                         if (!stream.isFinished) stream.cancel("stream handler returned before EOF");
@@ -1133,7 +1375,9 @@ export class ConnektPeer {
                             const hdr = parseFrameHeader(frame);
                             errCode = hdr.err_code;
                             errMsg = hdr.err_msg;
-                        } catch  {}
+                        } catch (err) {
+                            this.reportProtocolError("malformed error STREAM_CLOSE header", err);
+                        }
                     }
                     if (!isErr) {
                         const inbound = this.inboundStreams.get(sid);
@@ -1174,6 +1418,7 @@ export class ConnektPeer {
         }
     }
     async dispatchIncomingRequest(req) {
+        const gen = this.connectionGeneration;
         const handler = this.requestHandlers.get(req.channel);
         if (!handler) {
             this.sendResponseError(req, "NO_HANDLER", `No request handler registered for '${req.channel}'`);
@@ -1181,7 +1426,7 @@ export class ConnektPeer {
         }
         try {
             const result = await handler(req);
-            if (!this.adapter?.isOpen) return;
+            if (gen !== this.connectionGeneration || !this.adapter?.isOpen) return;
             this.sendWireFrame(makeFrame({
                 frameType: FrameType.RESP,
                 reqId: req.reqId,
@@ -1193,6 +1438,7 @@ export class ConnektPeer {
                 payload: toRawBytes(result)
             }));
         } catch (err) {
+            if (gen !== this.connectionGeneration) return;
             const code = err instanceof ConnektError ? err.code : "HANDLER_ERROR";
             const msg = err instanceof Error ? err.message : String(err);
             this.sendResponseError(req, code, msg);
@@ -1239,6 +1485,10 @@ export class ConnektPeer {
         }
     }
     clearHeartbeatTimer() {
+        if (this.idleTimer !== null) {
+            clearTimeout(this.idleTimer);
+            this.idleTimer = null;
+        }
         if (this.heartbeatTimer !== null) {
             clearInterval(this.heartbeatTimer);
             this.heartbeatTimer = null;
@@ -1267,26 +1517,35 @@ export class ConnektPeer {
             this.inboundStreams.delete(sid);
         }
     }
+    invokeListener(context, listener, arg) {
+        try {
+            listener(arg);
+        } catch (err) {
+            if (typeof console !== "undefined" && typeof console.warn === "function") {
+                console.warn(`[connekt/peer] ${context} listener threw:`, err);
+            }
+        }
+    }
     setState(next) {
         this.currentState = next;
-        for (const listener of this.stateListeners){
-            listener(next);
+        for (const listener of Array.from(this.stateListeners)){
+            this.invokeListener("onStateChanged", listener, next);
         }
     }
     emitPeers() {
         const snapshot = [
             ...this.peersCache
         ];
-        for (const listener of this.peersListeners){
-            listener(snapshot);
+        for (const listener of Array.from(this.peersListeners)){
+            this.invokeListener("onPeersChanged", listener, snapshot);
         }
     }
-    loadOrCreatePeerId(persist) {
-        const storage = persist ? getSafeStorage() : null;
-        const existing = storage?.getItem(STORAGE_PEER_ID_KEY)?.trim();
+    loadOrCreateDeviceId() {
+        const storage = getSafeStorage();
+        const existing = storage?.getItem(storageKey(STORAGE_DEVICE_ID_KEY, this.options.appId))?.trim();
         if (existing) return existing;
         const created = `web:${generateRandomId()}`;
-        storage?.setItem(STORAGE_PEER_ID_KEY, created);
+        storage?.setItem(storageKey(STORAGE_DEVICE_ID_KEY, this.options.appId), created);
         return created;
     }
 }

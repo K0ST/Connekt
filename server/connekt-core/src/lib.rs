@@ -12,8 +12,8 @@ pub use hub::{
     IncomingRequest, IntoTargets, Targets, TrafficEvent, TrafficKind,
 };
 pub use protocol::{
-    Frame, FrameType, HelloAckHeader, HelloHeader, PeerInfo, PeerListHeader, RouteHeader,
-    TransportKind, PEER_BROADCAST, PEER_PC,
+    AppHeader, Frame, FrameType, HelloAckHeader, HelloHeader, PeerInfo, PeerListHeader,
+    RouteHeader, TransportKind, PEER_BROADCAST, PEER_PC,
 };
 pub use stream::{
     InboundStream, OutboundStream, StreamMeta, DEFAULT_MAX_ACTIVE_STREAMS,

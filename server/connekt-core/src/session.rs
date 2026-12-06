@@ -15,9 +15,16 @@ pub const ACK_EVERY_N_FRAMES: usize = 8;
 pub const ACK_FLUSH_INTERVAL: Duration = Duration::from_millis(20);
 /// Hard cap on buffered out-of-order frames to bound receiver memory.
 pub const MAX_REORDER_BUFFER_FRAMES: usize = 512;
+/// Default hard cap on total buffered out-of-order payload/header bytes per session (16 MiB).
+pub const DEFAULT_MAX_REORDER_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 /// Extra byte headroom reserved so high-priority small frames can still transmit when bulk
 /// traffic hits `max_replay_bytes`.
 const HIGH_PRIORITY_REPLAY_HEADROOM: usize = 512 * 1024;
+
+#[inline]
+pub(crate) fn frame_accounted_bytes(frame: &Frame) -> usize {
+    frame.payload.len().saturating_add(frame.header.len()).max(1)
+}
 
 #[derive(Debug, Clone)]
 struct BufferedFrame {
@@ -70,11 +77,7 @@ impl OutboundReplayBuffer {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
         let sequenced = frame.with_seq(seq);
-        let bytes = sequenced
-            .payload
-            .len()
-            .saturating_add(sequenced.header.len())
-            .max(1);
+        let bytes = frame_accounted_bytes(&sequenced);
         self.unacked.push_back(BufferedFrame {
             seq,
             frame: sequenced.clone(),
@@ -85,12 +88,21 @@ impl OutboundReplayBuffer {
         sequenced
     }
 
+    /// Highest `seq` assigned and sent in this session (`0` if no sequenced frame sent yet).
+    pub fn last_sent_seq(&self) -> u64 {
+        self.next_seq.saturating_sub(1)
+    }
+
     /// Processes a cumulative `ACK(ack_seq)` from the remote peer, freeing all acknowledged frames.
+    /// Rejects out-of-range ACKs (`ack_seq > last_sent_seq()`) so stale cursors from a previous
+    /// Hub epoch or corrupt ACKs can never advance `acked_seq` ahead of sent frames.
     /// Returns the number of frames acknowledged and freed.
     pub fn on_ack(&mut self, ack_seq: u64) -> usize {
-        if ack_seq > self.acked_seq {
-            self.acked_seq = ack_seq;
+        let max_sent = self.last_sent_seq();
+        if ack_seq > max_sent || ack_seq <= self.acked_seq {
+            return 0;
         }
+        self.acked_seq = ack_seq;
         let mut freed = 0usize;
         while let Some(front) = self.unacked.front() {
             if front.seq <= self.acked_seq {
@@ -143,10 +155,29 @@ impl OutboundReplayBuffer {
         self.unacked.is_empty() || self.unacked_bytes < self.max_replay_bytes
     }
 
+    /// Returns `true` when a bulk frame of `next_frame_bytes` fits within `max_replay_bytes`.
+    /// Explicitly allows a single frame larger than `max_replay_bytes` ONLY when `unacked` is
+    /// empty so valid frames up to `DEFAULT_MAX_PAYLOAD_LEN` never deadlock.
+    pub fn can_fit_new_bulk(&self, next_frame_bytes: usize) -> bool {
+        self.unacked.is_empty()
+            || self.unacked_bytes.saturating_add(next_frame_bytes) <= self.max_replay_bytes
+    }
+
     /// Allows high-priority small frames a small extra headroom above `max_replay_bytes`.
     pub fn can_send_new_high(&self) -> bool {
         self.unacked.is_empty()
             || self.unacked_bytes < self.max_replay_bytes.saturating_add(HIGH_PRIORITY_REPLAY_HEADROOM)
+    }
+
+    /// Returns `true` when a high-priority frame of `next_frame_bytes` fits within
+    /// `max_replay_bytes + HIGH_PRIORITY_REPLAY_HEADROOM`. Always allows a single frame when
+    /// `unacked` is empty.
+    pub fn can_fit_new_high(&self, next_frame_bytes: usize) -> bool {
+        self.unacked.is_empty()
+            || self.unacked_bytes.saturating_add(next_frame_bytes)
+                <= self
+                    .max_replay_bytes
+                    .saturating_add(HIGH_PRIORITY_REPLAY_HEADROOM)
     }
 
     /// Elapsed time since the oldest unacknowledged frame was sent on the current active link.
@@ -196,6 +227,9 @@ impl OutboundReplayBuffer {
 pub struct InboundReorderBuffer {
     next_expected_seq: u64,
     buffered: BTreeMap<u64, Frame>,
+    buffered_bytes: usize,
+    max_frames: usize,
+    max_bytes: usize,
     unacked_since_last_ack: usize,
     last_ack_sent: u64,
 }
@@ -208,9 +242,16 @@ impl Default for InboundReorderBuffer {
 
 impl InboundReorderBuffer {
     pub fn new() -> Self {
+        Self::with_limits(MAX_REORDER_BUFFER_FRAMES, DEFAULT_MAX_REORDER_BUFFER_BYTES)
+    }
+
+    pub fn with_limits(max_frames: usize, max_bytes: usize) -> Self {
         Self {
             next_expected_seq: 1,
             buffered: BTreeMap::new(),
+            buffered_bytes: 0,
+            max_frames: max_frames.max(1),
+            max_bytes: max_bytes.max(1),
             unacked_since_last_ack: 0,
             last_ack_sent: 0,
         }
@@ -231,6 +272,9 @@ impl InboundReorderBuffer {
             out.push(frame);
             self.next_expected_seq = self.next_expected_seq.saturating_add(1);
             while let Some(next) = self.buffered.remove(&self.next_expected_seq) {
+                self.buffered_bytes = self
+                    .buffered_bytes
+                    .saturating_sub(frame_accounted_bytes(&next));
                 out.push(next);
                 self.next_expected_seq = self.next_expected_seq.saturating_add(1);
             }
@@ -243,9 +287,17 @@ impl InboundReorderBuffer {
             return (out, should_ack);
         }
 
-        // Future frame arrived early across dual links: hold until the gap closes.
-        if self.buffered.len() < MAX_REORDER_BUFFER_FRAMES {
-            self.buffered.entry(seq).or_insert(frame);
+        // Future frame arrived early across dual links: hold until the gap closes, bounded by
+        // both frame count and total buffered bytes. Dropped excess frames recover cleanly via
+        // cumulative ACK + sender replay once the missing gap closes.
+        if !self.buffered.contains_key(&seq) {
+            let bytes = frame_accounted_bytes(&frame);
+            if self.buffered.len() < self.max_frames
+                && self.buffered_bytes.saturating_add(bytes) <= self.max_bytes
+            {
+                self.buffered.insert(seq, frame);
+                self.buffered_bytes = self.buffered_bytes.saturating_add(bytes);
+            }
         }
         (Vec::new(), true)
     }
@@ -281,6 +333,10 @@ impl InboundReorderBuffer {
 
     pub fn buffered_out_of_order_count(&self) -> usize {
         self.buffered.len()
+    }
+
+    pub fn buffered_out_of_order_bytes(&self) -> usize {
+        self.buffered_bytes
     }
 }
 
@@ -369,7 +425,118 @@ mod tests {
         assert_eq!(seqs, vec![2, 3, 4]);
         assert_eq!(rx.last_contiguous_seq(), 4);
         assert_eq!(rx.buffered_out_of_order_count(), 0);
+        assert_eq!(rx.buffered_out_of_order_bytes(), 0);
         assert_eq!(rx.take_pending_periodic_ack(), Some(4));
         assert_eq!(rx.take_pending_periodic_ack(), None);
+    }
+
+    #[test]
+    fn replay_buffer_rejects_out_of_range_and_stale_acks() {
+        let mut tx = OutboundReplayBuffer::new(128 * 1024);
+
+        // Fresh buffer (`last_sent_seq == 0`) must ignore stale cursor from a previous Hub.
+        assert_eq!(tx.last_sent_seq(), 0);
+        assert_eq!(tx.on_ack(30), 0);
+        assert_eq!(tx.acked_seq(), 0);
+
+        let f1 = tx.stamp_and_record(data_frame(b"one"));
+        let f2 = tx.stamp_and_record(data_frame(b"two"));
+        assert_eq!(f1.seq, 1);
+        assert_eq!(f2.seq, 2);
+        assert_eq!(tx.last_sent_seq(), 2);
+
+        // Out-of-range ACK (> 2) must be rejected without advancing acked_seq or dropping frames.
+        assert_eq!(tx.on_ack(30), 0);
+        assert_eq!(tx.acked_seq(), 0);
+        assert_eq!(tx.unacked_count(), 2);
+
+        // Valid ACK(1) frees only seq 1, keeping seq 2 for replay.
+        assert_eq!(tx.on_ack(1), 1);
+        assert_eq!(tx.acked_seq(), 1);
+        assert_eq!(tx.unacked_count(), 1);
+
+        // Duplicate/older ACK(1) or ACK(0) is a no-op; out-of-range ACK(5) is rejected.
+        assert_eq!(tx.on_ack(0), 0);
+        assert_eq!(tx.on_ack(1), 0);
+        assert_eq!(tx.on_ack(5), 0);
+        assert_eq!(tx.prepare_replay(5), 1);
+        assert_eq!(tx.pop_replay().unwrap().seq, 2);
+        assert!(tx.pop_replay().is_none());
+    }
+
+    #[test]
+    fn replay_buffer_enforces_next_frame_byte_budget_with_single_oversize_exception() {
+        let mut tx = OutboundReplayBuffer::new(128 * 1024);
+
+        // Empty buffer permits a single frame larger than max_replay_bytes so large frames never deadlock.
+        assert!(tx.can_fit_new_bulk(512 * 1024));
+        let big = tx.stamp_and_record(Frame {
+            payload: Bytes::from(vec![0xAA; 512 * 1024]),
+            ..Frame::new(FrameType::Data)
+        });
+        assert_eq!(big.seq, 1);
+        assert!(!tx.can_fit_new_bulk(1));
+        assert!(!tx.can_fit_new_high(200 * 1024));
+        assert!(tx.can_fit_new_high(1024)); // 512 KiB + 1 KiB <= 128 KiB + 512 KiB headroom
+
+        // Freeing the oversized frame returns to normal budget accounting.
+        assert_eq!(tx.on_ack(1), 1);
+        assert_eq!(tx.unacked_bytes(), 0);
+
+        // With 100 KiB unacked out of 128 KiB budget, a 64 KiB frame MUST NOT fit (164 > 128),
+        // while a 20 KiB frame DOES fit (120 <= 128).
+        tx.stamp_and_record(Frame {
+            payload: Bytes::from(vec![1; 100 * 1024]),
+            ..Frame::new(FrameType::StreamChunk)
+        });
+        assert!(!tx.can_fit_new_bulk(64 * 1024));
+        assert!(tx.can_fit_new_bulk(20 * 1024));
+    }
+
+    #[test]
+    fn reorder_buffer_enforces_byte_cap_and_recovers_after_gap_closes() {
+        let mut rx = InboundReorderBuffer::with_limits(8, 128 * 1024);
+
+        // Gap at seq=1: seq=2 (64 KiB) and seq=3 (64 KiB) fit exactly within 128 KiB cap.
+        let make_chunk = |seq: u64, len: usize| {
+            Frame {
+                payload: Bytes::from(vec![seq as u8; len]),
+                ..Frame::new(FrameType::StreamChunk)
+            }
+            .with_seq(seq)
+        };
+
+        let (out2, ack2) = rx.on_frame(make_chunk(2, 64 * 1024));
+        assert!(out2.is_empty() && ack2);
+        let (out3, ack3) = rx.on_frame(make_chunk(3, 64 * 1024));
+        assert!(out3.is_empty() && ack3);
+        assert_eq!(rx.buffered_out_of_order_count(), 2);
+        assert_eq!(rx.buffered_out_of_order_bytes(), 128 * 1024);
+
+        // Duplicate future seq=2 must NOT double-count bytes.
+        let (dup2, ack_dup2) = rx.on_frame(make_chunk(2, 64 * 1024));
+        assert!(dup2.is_empty() && ack_dup2);
+        assert_eq!(rx.buffered_out_of_order_bytes(), 128 * 1024);
+
+        // seq=4 (1 KiB) exceeds 128 KiB byte cap -> dropped cleanly with reminder ACK(0).
+        let (out4, ack4) = rx.on_frame(make_chunk(4, 1024));
+        assert!(out4.is_empty() && ack4);
+        assert_eq!(rx.buffered_out_of_order_count(), 2);
+        assert_eq!(rx.buffered_out_of_order_bytes(), 128 * 1024);
+        assert_eq!(rx.last_contiguous_seq(), 0);
+
+        // Gap closes when seq=1 arrives -> drains 1, 2, 3 and resets buffered_bytes to 0.
+        let (drained, _) = rx.on_frame(make_chunk(1, 1024));
+        let seqs: Vec<u64> = drained.iter().map(|f| f.seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
+        assert_eq!(rx.last_contiguous_seq(), 3);
+        assert_eq!(rx.buffered_out_of_order_count(), 0);
+        assert_eq!(rx.buffered_out_of_order_bytes(), 0);
+
+        // Replayed seq=4 now lands cleanly in order.
+        let (replayed4, _) = rx.on_frame(make_chunk(4, 1024));
+        assert_eq!(replayed4.len(), 1);
+        assert_eq!(replayed4[0].seq, 4);
+        assert_eq!(rx.last_contiguous_seq(), 4);
     }
 }

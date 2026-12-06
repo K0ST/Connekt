@@ -24,7 +24,11 @@ object Connekt {
     /** Mutable DSL builder for configuring [ConnektConfig]. */
     class ConfigBuilder {
         var enableAdb: Boolean = true
-        var adbReversePort: Int = 19527
+        var appId: String? = null
+        private var explicitAdbPort: Int? = null
+        var adbReversePort: Int
+            get() = explicitAdbPort ?: defaultAdbPort(appId)
+            set(value) { explicitAdbPort = value }
         var enableLan: Boolean = false
         var lanAutoSwitch: LanAutoSwitch = LanAutoSwitch.HOT_STANDBY
         var lanServerUrl: String? = null
@@ -36,11 +40,15 @@ object Connekt {
         var handshakeTimeoutMs: Long = 5_000L
         var defaultRequestTimeoutMs: Long = 5_000L
         var readTimeoutMs: Int = 35_000
+        var sessionResumeTimeoutMs: Long = 10_000L
+        var replayMaxBytes: Int = 4 * 1024 * 1024
+        var ackStallTimeoutMs: Long = 800L
         var logger: ConnektLogger = AndroidConnektLogger
 
         fun build(): ConnektConfig = ConnektConfig(
             enableAdb = enableAdb,
-            adbReversePort = adbReversePort,
+            appId = appId,
+            adbReversePort = explicitAdbPort,
             enableLan = enableLan,
             lanAutoSwitch = lanAutoSwitch,
             lanServerUrl = lanServerUrl,
@@ -52,6 +60,9 @@ object Connekt {
             handshakeTimeoutMs = handshakeTimeoutMs,
             defaultRequestTimeoutMs = defaultRequestTimeoutMs,
             readTimeoutMs = readTimeoutMs,
+            sessionResumeTimeoutMs = sessionResumeTimeoutMs,
+            replayMaxBytes = replayMaxBytes,
+            ackStallTimeoutMs = ackStallTimeoutMs,
             logger = logger,
         )
     }
@@ -104,7 +115,6 @@ object Connekt {
         readTimeoutMsProvider = { 35_000 },
         replaceFn = { ConnektClient.getInstance()?.transports?.register(it) },
         removeFn = { ConnektClient.getInstance()?.transports?.remove(it) },
-        rememberLanUrlFn = { ConnektClient.getInstance()?.rememberLanUrlInternal(it) },
         cachedLanUrlsFn = { ConnektClient.getInstance()?.transports?.cachedLanUrls().orEmpty() },
         clearLanCacheFn = { ConnektClient.getInstance()?.transports?.clearLanCache() },
     )

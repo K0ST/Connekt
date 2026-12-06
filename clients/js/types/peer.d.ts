@@ -56,6 +56,7 @@ export interface OutboundStream {
   readonly channel: string;
   readonly isClosed: boolean;
   write(data: PayloadInput): Promise<void>;
+  /** False means no chunks were sent. A failed send aborts the stream and throws STREAM_CANCELLED. */
   tryWrite(data: PayloadInput): boolean;
   writeFromBlob(blob: Blob, chunkSize?: number): Promise<number>;
   close(): void;
@@ -91,6 +92,7 @@ export interface PeerTransportAdapter {
   disconnect(): void;
   sendFrame(bytes: Uint8Array): void;
   canSend(): boolean;
+  availableSendBytes?(): number;
 }
 
 export declare class BrowserWsAdapter implements PeerTransportAdapter {
@@ -100,21 +102,25 @@ export declare class BrowserWsAdapter implements PeerTransportAdapter {
   disconnect(): void;
   sendFrame(bytes: Uint8Array): void;
   canSend(): boolean;
+  availableSendBytes(): number;
 }
 
 export interface ConnektPeerOptions {
+  appId?: string;
   url?: string;
   appName?: string;
   packageName?: string;
+  /** Share a device ID and remember the Hub URL in localStorage. Each instance has its own peerId. */
   persistIdentity?: boolean;
   autoReconnect?: boolean;
   maxReconnectDelayMs?: number;
   handshakeTimeoutMs?: number;
   defaultRequestTimeoutMs?: number;
   transportAdapter?: PeerTransportAdapter;
+  onProtocolError?: (err: ConnektError) => void;
 }
 
-export declare function resolveHubUrl(explicitUrl?: string): string | null;
+export declare function resolveHubUrl(explicitUrl?: string, useCache?: boolean, appId?: string): string | null;
 
 export declare class ConnektPeerChannel {
   readonly name: string;
@@ -134,6 +140,7 @@ export declare class ConnektPeer {
   get isConnected(): boolean;
   get state(): ConnectionState;
   get peers(): PeerInfo[];
+  /** Replacing a connection ends its streams and pending requests. Listeners stay registered. */
   connect(url?: string): Promise<void>;
   disconnect(): void;
   switchHub(url: string): Promise<void>;

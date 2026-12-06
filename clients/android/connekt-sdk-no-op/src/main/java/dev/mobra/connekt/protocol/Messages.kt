@@ -1,9 +1,17 @@
 package dev.mobra.connekt.protocol
 
 import dev.mobra.connekt.Payload
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class TransportKind(val wireName: String) {
-    val priority: Int = 0
+    val priority: Int
+        get() = when (wireName) {
+            "adb", "usbmux" -> 100
+            "lan" -> 50
+            "relay" -> 10
+            else -> 25
+        }
 
     companion object {
         val ADB = TransportKind("adb")
@@ -36,7 +44,36 @@ data class PeerInfo(
     val transports: List<TransportKind>,
     val activeTransport: TransportKind,
     val connectedAtMs: Long,
-)
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): PeerInfo {
+            val transportsArr = obj.optJSONArray("transports") ?: JSONArray()
+            val transports = buildList {
+                for (i in 0 until transportsArr.length()) {
+                    add(TransportKind(transportsArr.getString(i)))
+                }
+            }
+            val serial = if (obj.isNull("serial")) null else obj.optString("serial", "").ifEmpty { null }
+            return PeerInfo(
+                peerId = obj.getString("peer_id"),
+                deviceId = obj.optString("device_id", ""),
+                serial = serial,
+                packageName = obj.optString("package_name", ""),
+                appName = obj.optString("app_name", ""),
+                processName = obj.optString("process_name", ""),
+                pid = obj.optInt("pid", 0),
+                platform = obj.optString("platform", "android"),
+                model = obj.optString("model", ""),
+                manufacturer = obj.optString("manufacturer", ""),
+                osVersion = obj.optString("os_version", ""),
+                sdkVersion = obj.optString("sdk_version", ""),
+                transports = transports,
+                activeTransport = TransportKind(obj.optString("active_transport", "adb")),
+                connectedAtMs = obj.optLong("connected_at_ms", 0L),
+            )
+        }
+    }
+}
 
 data class IncomingMessage(
     val src: String,

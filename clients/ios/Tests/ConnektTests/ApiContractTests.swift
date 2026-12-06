@@ -1,10 +1,19 @@
+import Foundation
 import XCTest
 @testable import Connekt
 
+/// Category 1: Public API contract, value types, config defaults, and pre-start lifecycle.
 final class ApiContractTests: XCTestCase {
     private struct DemoPayload: Codable, Equatable {
         let ok: Bool
         let count: Int
+    }
+
+    private struct SilentTestLogger: ConnektLogger {
+        func debug(_ message: String) {}
+        func info(_ message: String) {}
+        func warn(_ message: String) {}
+        func error(_ message: String, error: Error?) {}
     }
 
     func testValueTypesAndPriorities() throws {
@@ -15,11 +24,104 @@ final class ApiContractTests: XCTestCase {
         XCTAssertEqual(TransportKind.lan.priority, 50)
         XCTAssertEqual(TransportKind.relay.priority, 10)
         XCTAssertEqual(TransportKind("ble").priority, 25)
+        XCTAssertEqual(TransportKind.usbmux.description, "usbmux")
+
+        XCTAssertEqual(ErrorCode.fromWire("PEER_OFFLINE"), .peerOffline)
+        XCTAssertEqual(ErrorCode.fromWire("STREAM_CANCELLED"), .streamCancelled)
+        XCTAssertEqual(ErrorCode.fromWire("UNKNOWN_CODE"), .internalError)
+        XCTAssertEqual(ErrorCode.fromWire(nil), .internalError)
+
+        let err = ConnektError(.timeout, "expired")
+        XCTAssertEqual(err.errorDescription, "[TIMEOUT] expired")
 
         let encoded = try Payload.json(DemoPayload(ok: true, count: 7))
         let decoded = try encoded.json(DemoPayload.self)
         XCTAssertEqual(decoded, DemoPayload(ok: true, count: 7))
         XCTAssertTrue(Payload.empty.isEmpty)
+        XCTAssertEqual(Payload.of("abc").text, "abc")
+        XCTAssertEqual(Payload.of(Data([1, 2, 3])).size, 3)
+        XCTAssertEqual(defaultStreamChunkSize, 64 * 1024)
+        XCTAssertEqual(ProtocolConstants.sdkVersion, "0.1.0")
+        XCTAssertEqual(ProtocolConstants.capReliableFailover, "reliable_failover")
+
+        // Subscription default-arg symmetry with ConnektNoOp.Subscription.
+        let defaultSub = Subscription()
+        defaultSub.cancel()
+        defaultSub.cancel()
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var value = 0
+            func inc() { lock.withLock { value += 1 } }
+            var current: Int { lock.withLock { value } }
+        }
+        let counter = Counter()
+        let customSub = Subscription { counter.inc() }
+        customSub.cancel()
+        customSub.cancel()
+        XCTAssertEqual(counter.current, 1)
+    }
+
+    func testAppIdSelectsUsbPortsUnlessExplicitlyOverridden() {
+        var cfg = ConnektConfig()
+        XCTAssertNil(cfg.appId)
+        cfg.appId = "  com.example.productA\n"
+        XCTAssertEqual(cfg.appId, "com.example.productA")
+        XCTAssertEqual(cfg.usbPortRange, 34191...34200)
+        cfg.appId = "\u{e9}"
+        XCTAssertEqual(cfg.usbPortRange, 33388...33397)
+        cfg.appId = "e\u{301}"
+        XCTAssertEqual(cfg.usbPortRange, 31606...31615)
+        cfg.appId = "\u{200B}"
+        XCTAssertFalse(appIdsMatch(cfg.appId, nil))
+        cfg.appId = " \t "
+        XCTAssertNil(cfg.appId)
+        XCTAssertEqual(cfg.usbPortRange, 19530...19539)
+        cfg.usbPortRange = 19530...19539
+        cfg.appId = "com.example.productB"
+        XCTAssertEqual(cfg.usbPortRange, 19530...19539)
+    }
+
+    func testConfigDefaultsCoverAllFieldsIncludingReliableFailoverKnobs() {
+        var cfg = ConnektConfig()
+        XCTAssertTrue(cfg.enableUsb)
+        XCTAssertEqual(cfg.usbPortRange, 19530...19539)
+        XCTAssertFalse(cfg.enableLan)
+        XCTAssertEqual(cfg.lanAutoSwitch, .hotStandby)
+        XCTAssertNil(cfg.lanServerUrl)
+        XCTAssertTrue(cfg.enableLanDiscovery)
+        XCTAssertTrue(cfg.rememberLastLanUrl)
+        XCTAssertNil(cfg.appName)
+        XCTAssertEqual(cfg.maxReconnectDelayMs, 5_000)
+        XCTAssertEqual(cfg.handshakeTimeoutMs, 5_000)
+        XCTAssertEqual(cfg.defaultRequestTimeoutMs, 5_000)
+        XCTAssertEqual(cfg.readTimeoutMs, 35_000)
+        XCTAssertEqual(cfg.sessionResumeTimeoutMs, 10_000)
+        XCTAssertEqual(cfg.replayMaxBytes, 4 * 1024 * 1024)
+        XCTAssertEqual(cfg.ackStallTimeoutMs, 800)
+
+        // Verify every single field is publicly mutable.
+        cfg.enableUsb = false
+        cfg.usbPortRange = 19540...19549
+        cfg.enableLan = true
+        cfg.lanAutoSwitch = .onUsbDisconnect
+        cfg.lanServerUrl = "ws://127.0.0.1:9527/ws"
+        cfg.enableLanDiscovery = false
+        cfg.rememberLastLanUrl = false
+        cfg.appName = "ParityApp"
+        cfg.maxReconnectDelayMs = 2_000
+        cfg.handshakeTimeoutMs = 3_000
+        cfg.defaultRequestTimeoutMs = 4_000
+        cfg.readTimeoutMs = 15_000
+        cfg.sessionResumeTimeoutMs = 12_000
+        cfg.replayMaxBytes = 2 * 1024 * 1024
+        cfg.ackStallTimeoutMs = 1_200
+        cfg.logger = SilentTestLogger()
+
+        XCTAssertEqual(cfg.sessionResumeTimeoutMs, 12_000)
+        XCTAssertEqual(cfg.replayMaxBytes, 2 * 1024 * 1024)
+        XCTAssertEqual(cfg.ackStallTimeoutMs, 1_200)
+        XCTAssertEqual(cfg.lanAutoSwitch, .onUsbDisconnect)
     }
 
     func testPreStartListenerRegistrationAndLifecycle() async {
@@ -33,13 +135,20 @@ final class ApiContractTests: XCTestCase {
 
         XCTAssertFalse(Connekt.isConnected)
         XCTAssertFalse(ch.post("hello"))
+        XCTAssertFalse(ch.post(Data("hello".utf8)))
+        XCTAssertFalse(ch.post(Payload.of("hello")))
         XCTAssertFalse(ch.post("hello", to: ["p1", "p2"]))
+        XCTAssertFalse(ch.post(Data("hello".utf8), to: ["p1"]))
+        XCTAssertFalse(ch.post(Payload.of("hello"), to: ["p1"]))
 
         Connekt.start { cfg in
             XCTAssertTrue(cfg.enableUsb)
             XCTAssertFalse(cfg.enableLan)
             XCTAssertEqual(cfg.usbPortRange, 19530...19539)
             cfg.appName = "DemoIOS"
+            cfg.sessionResumeTimeoutMs = 8_000
+            cfg.replayMaxBytes = 1024 * 1024
+            cfg.ackStallTimeoutMs = 600
         }
         XCTAssertEqual(Connekt.state, .connecting)
 
@@ -70,9 +179,9 @@ final class ApiContractTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
 
-        Connekt.transports.connectLan("ws://192.168.1.10:9527/ws")
-        XCTAssertEqual(Connekt.transports.cachedLanUrls(), ["ws://192.168.1.10:9527/ws"])
         Connekt.transports.clearLanCache()
+        Connekt.transports.connectLan("ws://127.0.0.1:1/ws")
+        // A typed URL is a candidate until the Hub confirms the app ID.
         XCTAssertEqual(Connekt.transports.cachedLanUrls(), [])
 
         Connekt.stop()

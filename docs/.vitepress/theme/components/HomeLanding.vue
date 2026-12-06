@@ -182,7 +182,7 @@ async function copyText(text: string, flag: typeof copiedCode) {
             <span class="ck-pillar-num">01</span>
           </div>
           <h3>USB + Wi-Fi continuity</h3>
-          <p>Bridges Android via ADB reverse and iOS via usbmuxd without root. Unplugging fails over silently to Wi-Fi under the same peer ID.</p>
+          <p>Bridges Android via ADB reverse and iOS via usbmuxd without root. Unplugging fails over with zero-loss replay and a 10s grace window under the same peer ID.</p>
         </div>
 
         <div class="ck-pillar">

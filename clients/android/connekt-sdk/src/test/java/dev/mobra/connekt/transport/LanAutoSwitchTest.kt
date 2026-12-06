@@ -1,14 +1,47 @@
-package dev.mobra.connekt
+package dev.mobra.connekt.transport
 
 import dev.mobra.connekt.internal.LanEndpointStore
 import dev.mobra.connekt.protocol.HelloAckHeader
-import dev.mobra.connekt.transport.DiscoveredHub
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LanAutoSwitchTest {
+
+    @Test
+    fun discoveryProbesAndBeaconsStayWithinTheConfiguredAppId() {
+        val host = "192.168.1.10"
+        val legacy = """{"magic":"connekt","version":1,"ws_port":9527}"""
+        val named = JSONObject(legacy).put("app_id", "com.example.a").toString()
+        assertNotNull(DiscoveredHub.parseBeacon(legacy, host))
+        assertNull(DiscoveredHub.parseBeacon(named, host))
+        assertNull(DiscoveredHub.parseBeacon(legacy, host, "com.example.a"))
+        assertNull(DiscoveredHub.parseBeacon(named, host, "com.example.b"))
+        assertNotNull(DiscoveredHub.parseBeacon(named, host, "com.example.a"))
+        val invalid = JSONObject(legacy).put("app_id", 123).toString()
+        assertNull(DiscoveredHub.parseBeacon(invalid, host, "123"))
+        assertFalse(JSONObject(LanWsTransportClient.probePayload("")).has("app_id"))
+        val probe = JSONObject(LanWsTransportClient.probePayload("com.example.a"))
+        assertEquals("discover", probe.getString("kind"))
+        assertEquals("com.example.a", probe.getString("app_id"))
+    }
+
+    @Test
+    fun lanCacheKeepsTheLegacyKeyAndSeparatesNamedProducts() {
+        assertEquals("lan_urls", LanEndpointStore.cacheKey(null))
+        assertEquals("lan_urls", LanEndpointStore.cacheKey("  "))
+        assertNotEquals(LanEndpointStore.cacheKey("a"), LanEndpointStore.cacheKey("b"))
+        assertEquals(LanEndpointStore.cacheKey("a"), LanEndpointStore.cacheKey(" a "))
+        val store = LanEndpointStore(persist = false, appId = "a")
+        store.remember(listOf("ws://a/ws", "ws://b/ws"))
+        store.forget("ws://a/ws")
+        assertEquals(listOf("ws://b/ws"), store.load())
+    }
 
     @Test
     fun parsesHelloAckLanUrlsAndIgnoresInvalidOnes() {

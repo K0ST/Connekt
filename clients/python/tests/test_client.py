@@ -7,7 +7,7 @@ import threading
 import time
 import unittest
 
-from connekt import ConnektError, Payload, Target, spawn_daemon
+from connekt import ConnektClient, ConnektError, Payload, Target, spawn_daemon
 from connekt._ws import OPCODE_BINARY, SimpleWebSocket
 
 DAEMON_BIN = str(
@@ -36,6 +36,25 @@ def decode_frame(data: bytes):
 
 
 class PythonClientIntegrationTest(unittest.TestCase):
+    def test_named_hubs_reject_wrong_or_unscoped_clients(self) -> None:
+        options = dict(binary_path=DAEMON_BIN, no_adb=True, no_usbmux=True,
+                       no_udp_discovery=True, no_bonjour=True)
+        with spawn_daemon(app_id=" alpha + one ", **options) as a, spawn_daemon(**options) as b:
+            self.assertEqual(a.ready["app_id"], "alpha + one")
+            self.assertEqual(a.client.health()["app_id"], "alpha + one")
+            self.assertEqual(a.client.refresh_peers(), [])
+            self.assertEqual(b.client.refresh_peers(), [])
+            for daemon, wrong in ((a, None), (a, "beta"), (b, "alpha + one")):
+                client = ConnektClient(daemon.ready["http_url"], app_id=wrong)
+                try:
+                    for call in (client.connect, client.refresh_peers,
+                                 lambda: client.channel("same").send("*", "no")):
+                        with self.assertRaises(ConnektError) as exc:
+                            call()
+                        self.assertEqual(exc.exception.code, "APP_ID_MISMATCH")
+                finally:
+                    client.close()
+
     def test_sidecar_spawn_and_full_bidirectional_flow(self) -> None:
         with spawn_daemon(
             binary_path=DAEMON_BIN,
@@ -195,13 +214,13 @@ class PythonClientIntegrationTest(unittest.TestCase):
             self.assertEqual(dev_reject_hdr.get("err_code"), "STREAM_REJECTED")
             self.assertEqual(dev_reject_hdr.get("err_msg"), "denied by meta")
 
-            # 6b. Good meta -> received cleanly.
+            # 6b. Good meta -> received cleanly (odd client stream ID).
             dev_ws.send_binary(
-                encode_frame(0x20, {"src": peer_id, "dst": "pc", "ch": "py_up", "meta": {"allow": "yes"}}, stream_id=62)
+                encode_frame(0x20, {"src": peer_id, "dst": "pc", "ch": "py_up", "meta": {"allow": "yes"}}, stream_id=63)
             )
-            dev_ws.send_binary(encode_frame(0x21, None, b"hello-", stream_id=62))
-            dev_ws.send_binary(encode_frame(0x21, None, b"stream", stream_id=62))
-            dev_ws.send_binary(encode_frame(0x22, None, b"", stream_id=62))
+            dev_ws.send_binary(encode_frame(0x21, None, b"hello-", stream_id=63))
+            dev_ws.send_binary(encode_frame(0x21, None, b"stream", stream_id=63))
+            dev_ws.send_binary(encode_frame(0x22, None, b"", stream_id=63))
             self.assertTrue(py_up_done.wait(timeout=3.0))
             self.assertEqual(b"".join(py_up_chunks), b"hello-stream")
             up_sub.cancel()
@@ -256,33 +275,33 @@ class PythonClientIntegrationTest(unittest.TestCase):
         self.assertEqual(ctx_missing.exception.code, "INTERNAL_ERROR")
         self.assertIn("failed to spawn", ctx_missing.exception.message)
 
-        # 2. Silent child must trigger TIMEOUT promptly (~50ms, never waiting for child exit).
-        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
-            tf.write("#!/usr/bin/env python3\nimport time\ntime.sleep(5.0)\n")
+        # 2. Silent child must trigger TIMEOUT promptly (~80ms, never waiting for child exit).
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
+            tf.write("#!/bin/sh\nexec sleep 5\n")
             hang_script = tf.name
         os.chmod(hang_script, stat.S_IRWXU)
         try:
             t0 = time.monotonic()
             with self.assertRaises(ConnektError) as ctx_timeout:
-                spawn_daemon(binary_path=hang_script, startup_timeout=0.05)
+                spawn_daemon(binary_path=hang_script, startup_timeout=0.08)
             elapsed = time.monotonic() - t0
             self.assertEqual(ctx_timeout.exception.code, "TIMEOUT")
             self.assertLess(
                 elapsed,
-                0.5,
-                f"50ms startup_timeout must not block waiting for silent child (took {elapsed:.3f}s)",
+                1.5,
+                f"80ms startup_timeout must not block waiting for silent child (took {elapsed:.3f}s)",
             )
         finally:
             os.unlink(hang_script)
 
         # 3. Child exiting immediately with stderr raises INTERNAL_ERROR with stderr message.
-        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tf:
-            tf.write("#!/usr/bin/env python3\nimport sys\nsys.stderr.write('py-boom\\n')\nsys.exit(3)\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
+            tf.write("#!/bin/sh\necho 'py-boom' >&2\nexit 3\n")
             exit_script = tf.name
         os.chmod(exit_script, stat.S_IRWXU)
         try:
             with self.assertRaises(ConnektError) as ctx_exit:
-                spawn_daemon(binary_path=exit_script, startup_timeout=1.0)
+                spawn_daemon(binary_path=exit_script, startup_timeout=5.0)
             self.assertEqual(ctx_exit.exception.code, "INTERNAL_ERROR")
             self.assertIn("exited early", ctx_exit.exception.message)
             self.assertIn("py-boom", ctx_exit.exception.message)

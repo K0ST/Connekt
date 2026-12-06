@@ -8,6 +8,9 @@ export type ErrorCode =
   | "NO_HANDLER"
   | "HANDLER_ERROR"
   | "INVALID_REQUEST"
+  | "APP_ID_MISMATCH"
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
   | "INTERNAL_ERROR"
   | "STREAM_REJECTED"
   | "STREAM_CANCELLED"
@@ -19,6 +22,7 @@ export declare const Target: {
 };
 
 export type TargetInput = string | readonly string[];
+export declare function validateTarget(to: TargetInput, single?: boolean): void;
 
 export type StreamMeta = Record<string, string>;
 
@@ -46,6 +50,11 @@ export declare class Payload {
 export type PayloadInput = string | Uint8Array | Payload;
 
 export declare function toRawBytes(input: PayloadInput): Uint8Array;
+export declare function sendStreamBatch(
+  bytes: Uint8Array,
+  stream: { readonly isClosed: boolean; abort(reason: string): void },
+  send: (chunk: Uint8Array) => void,
+): boolean;
 
 export interface PeerInfo {
   peer_id: string;

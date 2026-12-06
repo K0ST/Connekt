@@ -6,15 +6,15 @@ Uses the zero-dependency Python SDK (`clients/python/connekt`) and spawns
 over USB ADB reverse:
   1. Live ADB peer discovery & handshake
   2. Bidirectional RPC (`echo` UTF-8 + binary, `device_info`)
-  3. Unicast, subset multicast & broadcast `send()`
+  3. Unicast and multicast to the selected device (global broadcast is opt-in)
   4. Device -> PC real-time `on_message` (`trigger_log`)
   5. Peer-to-Peer relay RPC (`relay_test`, when >= 2 peers online)
   6. PC -> Android binary stream (1 MiB default) + exact CRC32 verification
   7. PC -> Android early `meta` rejection (`STREAM_REJECTED`)
-  8. Android -> PC binary stream (PNG + 256 KiB) + exact CRC32 + early PC reject
+  8. Android -> PC binary stream, receipt integrity, delayed rejection and missing receipts
 
 Usage:
-  python3 tools/e2e-device.py [--launch] [--install] [--serial SERIAL] [--stream-kb 1024]
+  python3 tools/check/e2e-device.py [--launch] [--install] [--serial SERIAL] [--stream-kb 1024]
 """
 
 import argparse
@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import zlib
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -69,7 +70,7 @@ def list_adb_devices():
     return devices
 
 
-def maybe_install_and_launch(serial, install: bool, launch: bool):
+def maybe_install_and_launch(serial, install: bool, launch: bool, primary_app):
     if install:
         for pkg, apk in ((APP_A_PKG, APP_A_APK), (APP_B_PKG, APP_B_APK)):
             if not apk.exists():
@@ -78,7 +79,9 @@ def maybe_install_and_launch(serial, install: bool, launch: bool):
             run_adb(["install", "-r", "-t", str(apk)], serial=serial, check=True)
 
     if launch:
-        for pkg in (APP_A_PKG, APP_B_PKG):
+        # Launch the transfer target last so it stays in the foreground.
+        order = (APP_B_PKG, APP_A_PKG) if primary_app == "a" else (APP_A_PKG, APP_B_PKG)
+        for pkg in order:
             check_pkg = run_adb(["shell", "pm", "path", pkg], serial=serial, check=False)
             if check_pkg.returncode == 0 and check_pkg.stdout.strip():
                 print(f"[setup] Launching {pkg} on {serial}...")
@@ -122,6 +125,8 @@ class SkipTest(Exception):
 def main() -> int:
     ap = argparse.ArgumentParser(description="Connekt automated real-device E2E regression runner")
     ap.add_argument("--serial", default=None, help="ADB device serial (default: first online device)")
+    ap.add_argument("--primary-app", choices=("a", "b"), help="Choose the transfer target and launch it last")
+    ap.add_argument("--broadcast-all", action="store_true", help="Also broadcast a test notice to ALL connected devices")
     ap.add_argument("--install", action="store_true", help="Install demo-app appA/appB Debug APKs first")
     ap.add_argument("--launch", action="store_true", help="Launch installed demo-app activities before testing")
     ap.add_argument("--daemon-bin", default=str(DEFAULT_DAEMON_BIN), help="Path to connekt-hub binary")
@@ -148,7 +153,7 @@ def main() -> int:
             check=True,
         )
 
-    maybe_install_and_launch(serial, install=args.install, launch=args.launch)
+    maybe_install_and_launch(serial, install=args.install, launch=args.launch, primary_app=args.primary_app)
 
     print(f"==> Starting Connekt live E2E regression on device '{serial}'...")
     runner = TestRunner()
@@ -157,6 +162,8 @@ def main() -> int:
         binary_path=str(daemon_bin),
         listen="127.0.0.1:0",
         no_adb=False,
+        no_usbmux=True,
+        no_bonjour=True,
         no_udp_discovery=True,
     ) as daemon:
         client = daemon.client
@@ -167,7 +174,10 @@ def main() -> int:
         first_seen_at = None
         while time.time() < deadline:
             all_peers = client.refresh_peers()
-            matched = [p for p in all_peers if p.serial == serial] or (all_peers if not args.serial else [])
+            matched = [
+                p for p in all_peers
+                if p.serial == serial and p.package_name in (APP_A_PKG, APP_B_PKG)
+            ]
             if matched:
                 peers = matched
                 if len(matched) >= 2:
@@ -183,7 +193,16 @@ def main() -> int:
             print("Tip: Re-run with `--launch` (or `--install --launch`) so demo-app connects automatically.")
             return 1
 
-        primary = next((p for p in peers if p.active_transport == "adb"), peers[0])
+        # Some phones freeze background apps while their socket still looks connected.
+        preferred = APP_A_PKG if args.primary_app == "a" else APP_B_PKG
+        if args.primary_app:
+            candidates = [p for p in peers if p.package_name == preferred]
+            if not candidates:
+                print(f"ERROR: Requested app {preferred} is not connected. Re-run with --install --launch.")
+                return 1
+        else:
+            candidates = [p for p in peers if p.active_transport == "adb"] or peers
+        primary = next((p for p in candidates if args.launch and p.package_name == preferred), candidates[0])
         secondary = next((p for p in peers if p.peer_id != primary.peer_id), None)
         print(
             f"[info] Online peers ({len(peers)}): "
@@ -215,7 +234,7 @@ def main() -> int:
 
         runner.run("2. rpc_echo_and_device_info", test_rpc)
 
-        # 3. Unicast, subset multicast & broadcast send
+        # 3. Scope all notices to the selected demo apps unless explicitly requested.
         def test_multicast_send():
             n1 = client.channel("notice").send(primary.peer_id, "e2e-unicast")
             assert n1 == 1, f"expected 1, got {n1}"
@@ -228,9 +247,14 @@ def main() -> int:
             n_sub = client.channel("notice").send(subset, "e2e-multicast")
             assert n_sub == expected_n, f"expected {expected_n}, got {n_sub}"
 
-            n_all = client.channel("notice").send(Target.ALL, "e2e-broadcast")
-            assert n_all >= len(peers), f"expected >= {len(peers)}, got {n_all}"
-            return f"unicast={n1}, subset={n_sub}, broadcast={n_all}"
+            targets = Target.ALL if args.broadcast_all else [p.peer_id for p in peers]
+            n_all = client.channel("notice").send(targets, "e2e-broadcast")
+            if args.broadcast_all:
+                assert n_all >= len(peers), f"expected >= {len(peers)}, got {n_all}"
+            else:
+                assert n_all == len(peers), f"expected {len(peers)}, got {n_all}"
+            scope = "broadcast" if args.broadcast_all else "selected_apps"
+            return f"unicast={n1}, subset={n_sub}, {scope}={n_all}"
 
         runner.run("3. multicast_and_broadcast_send", test_multicast_send)
 
@@ -263,108 +287,133 @@ def main() -> int:
 
         runner.run("5. peer_to_peer_relay_rpc", test_p2p_relay)
 
-        # 6. PC -> Android zero-copy binary stream + exact CRC32 verification
+        def send_and_wait_for_receipt(payload, meta):
+            receipt_id = uuid.uuid4().hex
+            done = threading.Event()
+            receipt = {}
+
+            def on_receipt(msg):
+                if msg.src != primary.peer_id:
+                    return
+                body = json.loads(msg.text)
+                if body.get("receipt_id") == receipt_id:
+                    receipt.update(body)
+                    done.set()
+
+            sub = client.channel("stream_receipt").on_message(on_receipt)
+            try:
+                try:
+                    with client.channel("stream_demo").open_stream(
+                        primary.peer_id, meta={**meta, "receipt_id": receipt_id}
+                    ) as stream:
+                        stream.write(payload)
+                        if meta.get("reject") == "true":
+                            deadline = time.monotonic() + 4
+                            while not stream.is_closed and time.monotonic() < deadline:
+                                time.sleep(0.01)
+                            assert stream.is_closed, "remote did not stop the rejected stream"
+                            stream.write(b"x")
+                            raise AssertionError("rejected stream still accepts writes")
+                except ConnektError as exc:
+                    if exc.code != "STREAM_REJECTED" or meta.get("reject") != "true":
+                        raise
+                assert done.wait(timeout=8.0), "Missing Android receipt. Reinstall the current demo APKs."
+                return receipt
+            finally:
+                sub.cancel()
+
+        # 6. PC -> Android binary stream + exact CRC32 verification
         def test_pc_to_android_stream():
             size_bytes = args.stream_kb * 1024
-            payload = bytes(((i * 31 + 17) & 0xFF) for i in range(size_bytes))
+            pattern = bytes(((i * 31 + 17) & 0xFF) for i in range(256))
+            payload = pattern * (size_bytes // len(pattern))
             expected_crc = crc32_hex(payload)
             t0 = time.perf_counter()
-            with client.channel("stream_demo").open_stream(
-                primary.peer_id,
-                meta={"mime": "application/octet-stream", "filename": "e2e-upload.bin"},
-            ) as s:
-                s.write(payload)
+            last = send_and_wait_for_receipt(
+                payload, {"mime": "application/octet-stream", "filename": "e2e-upload.bin", "size": str(size_bytes)}
+            )
             elapsed_s = max(time.perf_counter() - t0, 1e-4)
-
-            # Poll stream_last briefly to allow Android coroutine to finalize EOF & CRC32.
-            last = {}
-            for _ in range(30):
-                resp = client.channel("stream_last").request(primary.peer_id, "", timeout_ms=5000)
-                last = json.loads(resp.text)
-                if last.get("found") and last.get("filename") == "e2e-upload.bin" and last.get("ok"):
-                    break
-                time.sleep(0.05)
-
-            assert last.get("ok") is True, f"unexpected stream_last: {last}"
+            assert last.get("ok") is True, f"unexpected receipt: {last}"
             assert last.get("bytes") == size_bytes, f"byte mismatch: {last.get('bytes')} != {size_bytes}"
             assert last.get("crc32") == expected_crc, f"CRC32 mismatch: {last.get('crc32')} != {expected_crc}"
             mbps = (size_bytes / (1024 * 1024)) / elapsed_s
-            return f"{size_bytes // 1024} KiB, crc={expected_crc}, {mbps:.1f} MB/s"
+            return f"{size_bytes // 1024} KiB, crc={expected_crc}, {mbps:.1f} MiB/s including receipt"
 
         runner.run("6. pc_to_android_stream_crc32", test_pc_to_android_stream)
 
         # 7. PC -> Android early meta rejection
         def test_pc_to_android_reject():
-            rejected = False
-            try:
-                with client.channel("stream_demo").open_stream(
-                    primary.peer_id,
-                    meta={"mime": "video/mp4", "reject": "true", "filename": "blocked.mp4"},
-                ) as s:
-                    s.write(b"x" * 65536)
-                    time.sleep(0.15)
-                    s.write(b"y" * 65536)
-            except ConnektError as exc:
-                if exc.code == "STREAM_REJECTED":
-                    rejected = True
-                else:
-                    raise
-
-            last = json.loads(client.channel("stream_last").request(primary.peer_id, "", timeout_ms=5000).text)
-            assert last.get("status") == "REJECTED" and last.get("ok") is False, f"expected REJECTED on device: {last}"
-            return f"device_status={last.get('status')}, pc_saw_error={rejected}"
+            receipt = send_and_wait_for_receipt(
+                b"x" * 65536, {"mime": "video/mp4", "reject": "true", "filename": "blocked.mp4"}
+            )
+            assert receipt.get("ok") is False, f"expected rejection from Android: {receipt}"
+            assert "rejected by meta flag" in receipt.get("error", ""), f"unexpected rejection: {receipt}"
+            short = send_and_wait_for_receipt(b"short", {"filename": "truncated.bin", "size": "12"})
+            assert short.get("ok") is False and short.get("status") == "ERROR", short
+            return "device_status=REJECTED, truncated=ERROR"
 
         runner.run("7. pc_to_android_early_reject", test_pc_to_android_reject)
 
-        # 8. Android -> PC binary stream (real PNG + 256 KiB + early PC reject)
+        # 8. A local close must never be mistaken for confirmation from the other end.
         def test_android_to_pc_stream_and_reject():
             received = {}
-            done_events = {
-                "e2e-sample.png": threading.Event(),
-                "e2e-down.bin": threading.Event(),
-            }
 
-            def _on_stream(stream):
-                mime = stream.meta.get("mime", "")
-                fname = stream.meta.get("filename", "")
-                if mime == "video/mp4":
-                    stream.reject("e2e policy blocked video/mp4")
-                    return
-                buf = bytearray()
-                for chunk in stream:
-                    buf.extend(chunk.bytes)
-                received[fname] = bytes(buf)
-                if fname in done_events:
-                    done_events[fname].set()
+            def on_stream(stream):
+                fname = stream.meta["filename"]
+                receipt = {"receipt_id": stream.meta["receipt_id"]}
+                if stream.meta.get("mime") == "video/mp4":
+                    if fname == "slow-deny.mp4":
+                        time.sleep(0.080)
+                    reason = "e2e policy blocked video/mp4"
+                    stream.reject(reason)
+                    receipt.update(ok=False, error=reason)
+                else:
+                    data = b"".join(chunk.bytes for chunk in stream)
+                    received[fname] = data
+                    if fname == "no-receipt.bin":
+                        return
+                    if fname == "e2e-down.bin":
+                        time.sleep(0.080)
+                    receipt.update(ok=True, bytes=len(data), crc32=crc32_hex(data))
+                    if fname == "bad-crc.bin":
+                        receipt["crc32"] = "ffffffff"
+                client.channel("stream_receipt").send(stream.src, json.dumps(receipt))
 
-            sub = client.channel("stream_demo").on_stream(_on_stream)
+            def push(filename, **kwargs):
+                request = json.dumps({"filename": filename, **kwargs})
+                reply = client.channel("stream_push").request(primary.peer_id, request, timeout_ms=8000)
+                return json.loads(reply.text)
+
+            sub = client.channel("stream_demo").on_stream(on_stream)
             try:
-                # 8a. Sample PNG badge rendered by Android
-                png_req = json.dumps({"kind": "sample_png", "filename": "e2e-sample.png"})
-                png_info = json.loads(client.channel("stream_push").request(primary.peer_id, png_req, timeout_ms=8000).text)
-                assert png_info.get("ok") is True, f"sample_png push failed: {png_info}"
-                assert done_events["e2e-sample.png"].wait(timeout=5.0), "timed out waiting for PNG stream"
+                png_info = push("e2e-sample.png", kind="sample_png")
+                assert png_info.get("ok") is True and png_info.get("status") == "RECEIVED", png_info
                 png_bytes = received["e2e-sample.png"]
                 assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n"), "invalid PNG magic header"
                 assert len(png_bytes) == png_info["bytes"], "PNG byte length mismatch"
                 assert crc32_hex(png_bytes) == png_info["crc32"], "PNG CRC32 mismatch"
 
-                # 8b. 256 KiB synthetic stream
-                bin_req = json.dumps({"kind": "synthetic", "size_kb": 256, "mime": "application/octet-stream", "filename": "e2e-down.bin"})
-                bin_info = json.loads(client.channel("stream_push").request(primary.peer_id, bin_req, timeout_ms=8000).text)
-                assert bin_info.get("ok") is True, f"synthetic push failed: {bin_info}"
-                assert done_events["e2e-down.bin"].wait(timeout=5.0), "timed out waiting for synthetic stream"
+                bin_info = push("e2e-down.bin", size_kb=256)
+                assert bin_info.get("ok") is True and bin_info.get("status") == "RECEIVED", bin_info
                 bin_bytes = received["e2e-down.bin"]
                 assert len(bin_bytes) == 256 * 1024, "256 KiB byte length mismatch"
                 assert crc32_hex(bin_bytes) == bin_info["crc32"], "256 KiB CRC32 mismatch"
 
-                # 8c. Early reject from PC on video/mp4
-                rej_req = json.dumps({"kind": "synthetic", "size_kb": 256, "mime": "video/mp4", "filename": "deny.mp4"})
-                rej_info = json.loads(client.channel("stream_push").request(primary.peer_id, rej_req, timeout_ms=8000).text)
-                assert rej_info.get("ok") is False, f"expected PC reject to abort Android stream: {rej_info}"
-                assert "e2e policy blocked" in rej_info.get("error", ""), f"unexpected reject error: {rej_info}"
+                for filename in ("deny.mp4", "slow-deny.mp4"):
+                    result = push(filename, size_kb=256, mime="video/mp4")
+                    assert result.get("ok") is False and result.get("status") == "REJECTED", result
+                    assert "e2e policy blocked" in result.get("error", ""), result
 
-                return f"png={len(png_bytes)}B crc={png_info['crc32']}, bin=256KiB crc={bin_info['crc32']}, reject=OK"
+                mismatch = push("bad-crc.bin", size_kb=1)
+                assert mismatch.get("ok") is False and mismatch.get("status") == "ERROR", mismatch
+                missing = push("no-receipt.bin", size_kb=1)
+                assert missing.get("ok") is False and missing.get("status") == "UNCONFIRMED", missing
+                assert len(received["no-receipt.bin"]) == 1024, "legacy receiver never received data"
+
+                return (
+                    f"png={len(png_bytes)}B crc={png_info['crc32']}, bin=256KiB crc={bin_info['crc32']}, "
+                    "reject=OK (0/80 ms), bad CRC=ERROR, missing receipt=UNCONFIRMED"
+                )
             finally:
                 sub.cancel()
 

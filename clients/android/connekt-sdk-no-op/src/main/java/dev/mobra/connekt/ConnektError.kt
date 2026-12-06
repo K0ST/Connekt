@@ -8,7 +8,13 @@ enum class ErrorCode(val wireName: String) {
     INVALID_REQUEST("INVALID_REQUEST"),
     INTERNAL_ERROR("INTERNAL_ERROR"),
     STREAM_REJECTED("STREAM_REJECTED"),
-    STREAM_CANCELLED("STREAM_CANCELLED"),
+    STREAM_CANCELLED("STREAM_CANCELLED");
+
+    companion object {
+        fun fromWire(value: String?): ErrorCode {
+            return entries.firstOrNull { it.wireName == value } ?: INTERNAL_ERROR
+        }
+    }
 }
 
 class ConnektException(

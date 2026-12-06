@@ -493,19 +493,19 @@ async fn four_device_cross_traffic_mesh_zero_loss_and_file_integrity() {
                 "",
                 vec!["devA".into(), "devD".into()],
                 "bulk_cad",
-                2,
+                3,
             ),
         )
         .await
         .unwrap();
         for (idx, chunk) in file_cad_send.chunks(DEFAULT_STREAM_CHUNK_SIZE).enumerate() {
-            write_frame(&mut wc, &make_stream_chunk(2, Bytes::copy_from_slice(chunk)))
+            write_frame(&mut wc, &make_stream_chunk(3, Bytes::copy_from_slice(chunk)))
                 .await
                 .unwrap();
             let f = make_data_frame("devC", PEER_BROADCAST, "mesh_stats", Bytes::from(format!("C-{idx}")));
             write_frame(&mut wc, &f).await.unwrap();
         }
-        write_frame(&mut wc, &Frame::new(FrameType::StreamClose).with_stream_id(2))
+        write_frame(&mut wc, &Frame::new(FrameType::StreamClose).with_stream_id(3))
             .await
             .unwrap();
         for idx in 8..broadcasts_per_device {

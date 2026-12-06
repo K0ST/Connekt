@@ -24,7 +24,10 @@ struct TestDaemon {
 
 impl TestDaemon {
     async fn start() -> Self {
-        let hub = ConnektHub::builder().start().await.unwrap();
+        Self::with_hub(ConnektHub::builder().start().await.unwrap()).await
+    }
+
+    async fn with_hub(hub: ConnektHub) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
@@ -168,6 +171,7 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
         .unwrap();
     assert_eq!(health["status"], "ok");
     assert_eq!(health["online_peers"], 0);
+    assert_eq!(health["reconnecting_peers"], 0);
 
     // Connect a mock Android peer.
     let mut peer = connect_mock_peer(&daemon.hub, "p1/com.demo.a", "com.demo.a").await;
@@ -525,14 +529,14 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
         .unwrap();
     let in_req_json: Value = serde_json::from_str(in_req_msg.to_text().unwrap()).unwrap();
     assert_eq!(in_req_json["event"], "request");
-    assert_eq!(in_req_json["req_id"], 88);
+    let control_id = in_req_json["req_id"].as_u64().unwrap();
     assert_eq!(in_req_json["payload"], "/api/config");
 
     ws_tx
         .send(WsMsg::Text(
             json!({
                 "action": "respond",
-                "req_id": 88,
+                "req_id": control_id,
                 "dst": "p2/com.shop",
                 "ch": "mock",
                 "ok": true,
@@ -849,12 +853,12 @@ async fn ws_control_binary_streaming_multicast_and_early_reject() {
     let mut peer_a = connect_mock_peer(&daemon.hub, "s1/appA", "com.a").await;
     let mut peer_b = connect_mock_peer(&daemon.hub, "s1/appB", "com.b").await;
 
-    // 1. Control client opens multicast stream to [s1/appA, s1/appB] and sends binary chunks!
+    // 1. Control client opens multicast stream to [s1/appA, s1/appB] using an ODD stream_id and sends binary chunks!
     ws_tx
         .send(Message::Text(
             json!({
                 "action": "stream_open",
-                "stream_id": 10,
+                "stream_id": 11,
                 "dst": ["s1/appA", "s1/appB"],
                 "ch": "ws_files",
                 "meta": { "name": "test.bin" }
@@ -865,12 +869,12 @@ async fn ws_control_binary_streaming_multicast_and_early_reject() {
         .unwrap();
 
     let mut bin_chunk = Vec::new();
-    bin_chunk.extend_from_slice(&10u32.to_be_bytes());
+    bin_chunk.extend_from_slice(&11u32.to_be_bytes());
     bin_chunk.extend_from_slice(b"binary-chunk-payload");
     ws_tx.send(Message::Binary(bin_chunk.into())).await.unwrap();
     ws_tx
         .send(Message::Text(
-            json!({ "action": "stream_close", "stream_id": 10, "ok": true }).to_string().into(),
+            json!({ "action": "stream_close", "stream_id": 11, "ok": true }).to_string().into(),
         ))
         .await
         .unwrap();
@@ -992,7 +996,7 @@ async fn ws_control_binary_streaming_multicast_and_early_reject() {
             Bytes::new(),
         )
         .unwrap()
-        .with_stream_id(34),
+        .with_stream_id(35),
     )
     .await
     .unwrap();
@@ -1029,7 +1033,7 @@ async fn ws_control_binary_streaming_multicast_and_early_reject() {
 
     let rej = recv_non_peer_list(&mut peer_a).await;
     assert_eq!(rej.frame_type, FrameType::StreamClose);
-    assert_eq!(rej.stream_id, 34);
+    assert_eq!(rej.stream_id, 35);
     assert!(rej.is_error());
     let rhdr: RouteHeader = rej.parse_header().unwrap();
     assert_eq!(rhdr.err_code, Some(ErrorCode::StreamRejected));
@@ -1089,4 +1093,638 @@ async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
         assert_eq!(mobile.status(), 404);
         assert_eq!(renderers.status(), 404);
     }
+}
+
+/// Bug 06 (Daemon Control API): HTTP REST and WebSocket Control APIs MUST reject both UTF-8 and
+/// Base64 payloads whose decoded length exceeds `DEFAULT_MAX_PAYLOAD_LEN` (16 MiB) with
+/// `INVALID_REQUEST` / HTTP 400, while accepting exact 16 MiB payloads and keeping the peer alive.
+#[tokio::test]
+async fn control_api_rejects_oversized_utf8_and_base64_payloads_without_disconnecting_peer() {
+    let daemon = TestDaemon::start().await;
+    let http = reqwest::Client::new();
+    let mut peer = connect_mock_peer(&daemon.hub, "p_lim/app", "app").await;
+
+    // 1. HTTP `/api/v1/send` with 16 MiB + 1 UTF-8 payload -> 400 INVALID_REQUEST.
+    let over_utf8 = "a".repeat(DEFAULT_MAX_PAYLOAD_LEN + 1);
+    let resp_utf8 = http
+        .post(daemon.http_url("/api/v1/send"))
+        .json(&json!({
+            "dst": "p_lim/app",
+            "ch": "lim",
+            "payload": over_utf8
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_utf8.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body_utf8: Value = resp_utf8.json().await.unwrap();
+    assert_eq!(body_utf8["err_code"], "INVALID_REQUEST");
+
+    // 2. HTTP `/api/v1/request` with Base64 encoding of 16 MiB + 1 bytes -> 400 INVALID_REQUEST.
+    let over_b64 = BASE64.encode(vec![0xABu8; DEFAULT_MAX_PAYLOAD_LEN + 1]);
+    let resp_b64 = http
+        .post(daemon.http_url("/api/v1/request"))
+        .json(&json!({
+            "dst": "p_lim/app",
+            "ch": "lim",
+            "payload_encoding": "base64",
+            "payload": over_b64,
+            "timeout_ms": 1000
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_b64.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body_b64: Value = resp_b64.json().await.unwrap();
+    assert_eq!(body_b64["err_code"], "INVALID_REQUEST");
+
+    // 3. Control WebSocket `send` with oversized Base64 -> `error` event with INVALID_REQUEST.
+    let (ws_stream, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    let _initial_peers = ws_rx.next().await.unwrap().unwrap();
+
+    ws_tx
+        .send(WsMsg::Text(
+            json!({
+                "action": "send",
+                "dst": "p_lim/app",
+                "ch": "lim",
+                "payload_encoding": "base64",
+                "payload": over_b64
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ws_err: Value = serde_json::from_str(
+        tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .to_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ws_err["event"], "error");
+    assert_eq!(ws_err["err_code"], "INVALID_REQUEST");
+
+    // 4. Peer connection is completely unaffected and normal messages still deliver cleanly.
+    let ok_send = http
+        .post(daemon.http_url("/api/v1/send"))
+        .json(&json!({
+            "dst": "p_lim/app",
+            "ch": "lim",
+            "payload": "still-ok"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_send.status(), reqwest::StatusCode::OK);
+    let frame = recv_non_peer_list(&mut peer).await;
+    assert_eq!(frame.payload, Bytes::from_static(b"still-ok"));
+}
+
+/// R1 (Daemon Control WebSocket Strict Parity): Control WS `stream_open` MUST use a non-zero ODD
+/// `stream_id`. Zero or EVEN IDs are rejected with `stream_close { ok: false, err_code: INVALID_REQUEST }`
+/// without touching any active Hub-originated EVEN inbound stream, and `stream_close` routes strictly
+/// by parity (`EVEN = inbound cancel`, `ODD = outbound abort/close`).
+#[tokio::test]
+async fn ws_control_enforces_strict_stream_id_parity() {
+    let daemon = TestDaemon::start().await;
+    let mut peer = connect_mock_peer(&daemon.hub, "p_r1/app", "app").await;
+
+    let (ws_stream, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    let _initial_peers = ws_rx.next().await.unwrap().unwrap();
+
+    // Register control client for incoming peer -> PC streams.
+    ws_tx
+        .send(WsMsg::Text(
+            json!({ "action": "register_stream", "ch": "r1_in" })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Peer opens inbound stream to PC (valid ODD stream_id = 1) -> Hub assigns EVEN `in_sid`.
+    write_frame(
+        &mut peer,
+        &Frame::with_json_header(
+            FrameType::StreamOpen,
+            &RouteHeader {
+                src: "p_r1/app".into(),
+                dst: PEER_PC.into(),
+                ch: "r1_in".into(),
+                ..Default::default()
+            },
+            Bytes::new(),
+        )
+        .unwrap()
+        .with_stream_id(1),
+    )
+    .await
+    .unwrap();
+
+    let in_sid: u32 = loop {
+        let msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let WsMsg::Text(t) = msg {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["event"] == "stream_open" && v["ch"] == "r1_in" {
+                break v["stream_id"].as_u64().unwrap() as u32;
+            }
+        }
+    };
+    assert_eq!(in_sid & 1, 0, "Hub inbound stream_id must be EVEN");
+
+    // 1. Control client sends invalid `stream_open` with 0 and EVEN `in_sid` -> both rejected!
+    for bad_sid in [0u32, in_sid, 88u32] {
+        ws_tx
+            .send(WsMsg::Text(
+                json!({
+                    "action": "stream_open",
+                    "strict_stream_ids": true,
+                    "stream_id": bad_sid,
+                    "dst": "p_r1/app",
+                    "ch": "r1_out"
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+
+        let err_ev: Value = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let WsMsg::Text(t) = msg {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["event"] == "stream_close" && v["stream_id"].as_u64() == Some(bad_sid as u64) {
+                    break v;
+                }
+            }
+        };
+        assert_eq!(err_ev["ok"], false);
+        assert_eq!(err_ev["err_code"], "INVALID_REQUEST");
+    }
+
+    // 2. Control client opens valid ODD outbound stream (1) and aborts it -> closes outbound ONLY!
+    ws_tx
+        .send(WsMsg::Text(
+            json!({
+                "action": "stream_open",
+                "stream_id": 1,
+                "dst": "p_r1/app",
+                "ch": "r1_out"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let peer_down_open = recv_non_peer_list(&mut peer).await;
+    assert_eq!(peer_down_open.frame_type, FrameType::StreamOpen);
+
+    ws_tx
+        .send(WsMsg::Text(
+            json!({
+                "action": "stream_close",
+                "stream_id": 1,
+                "ok": false,
+                "err_code": "HANDLER_ERROR",
+                "err_msg": "abort outbound only"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let peer_down_abort = recv_non_peer_list(&mut peer).await;
+    assert_eq!(peer_down_abort.frame_type, FrameType::StreamClose);
+    assert_eq!(peer_down_abort.stream_id, peer_down_open.stream_id);
+    assert!(peer_down_abort.is_error());
+
+    // 3. Inbound EVEN stream `in_sid` is STILL alive: peer sends chunk + clean EOF!
+    write_frame(
+        &mut peer,
+        &Frame {
+            version: 1,
+            frame_type: FrameType::StreamChunk,
+            flags: 0,
+            req_id: 0,
+            stream_id: 1,
+            seq: 0,
+            header: Bytes::new(),
+            payload: Bytes::from_static(b"inbound-still-alive"),
+        },
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut peer,
+        &Frame::new(FrameType::StreamClose).with_stream_id(1),
+    )
+    .await
+    .unwrap();
+
+    let mut received = Vec::new();
+    let mut saw_clean_eof = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        let msg = tokio::time::timeout(Duration::from_secs(1), ws_rx.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        match msg {
+            WsMsg::Binary(bin) if bin.len() >= 4 => {
+                let sid = u32::from_be_bytes([bin[0], bin[1], bin[2], bin[3]]);
+                if sid == in_sid {
+                    received.extend_from_slice(&bin[4..]);
+                }
+            }
+            WsMsg::Text(t) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["event"] == "stream_close" && v["stream_id"].as_u64() == Some(in_sid as u64) {
+                    assert_eq!(v["ok"], true);
+                    saw_clean_eof = true;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(received, b"inbound-still-alive");
+    assert!(saw_clean_eof);
+}
+
+/// Round 3 D4 (Control WS byte budget & slow-client eviction): A Control API WebSocket client
+/// that stops reading MUST hit the configured outbound byte budget + send timeout and be
+/// disconnected cleanly (`control_client_count` returns to 0), without impacting healthy clients.
+#[tokio::test]
+async fn slow_control_ws_client_exceeding_byte_budget_is_disconnected_cleanly() {
+    use std::sync::atomic::Ordering;
+
+    let hub = ConnektHub::builder().start().await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cfg = ControlServerConfig {
+        listen_addr: addr.to_string(),
+        adb_enabled: false,
+        usbmux_enabled: false,
+        lan_ws_enabled: false,
+        bonjour_enabled: false,
+        control_ws_max_queued_bytes: 64 * 1024,
+        control_ws_send_timeout: Duration::from_millis(120),
+        ..ControlServerConfig::default()
+    };
+    let state = DaemonState::new(hub.clone(), cfg).await;
+    let shutdown = CancellationToken::new();
+    let srv_state = state.clone();
+    let srv_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        let _ = serve(listener, srv_state, srv_shutdown).await;
+    });
+
+    let ws_url = format!("ws://{addr}/api/v1/control");
+
+    // 1. Connect a slow Control WS client, read initial `peer_list`, and NEVER read again!
+    let (slow_ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let (_slow_tx, mut slow_rx) = slow_ws.split();
+    let _initial = slow_rx.next().await.unwrap().unwrap();
+    assert_eq!(state.control_client_count.load(Ordering::Relaxed), 1);
+
+    // 2. Push large messages from a mock peer until the stalled WS client fills kernel buffers +
+    //    64 KiB outbound byte budget and is evicted after `control_ws_send_timeout` (120 ms).
+    let mut peer = connect_mock_peer(&hub, "p_d4/app", "app").await;
+    let big_body = Bytes::from(vec![b'X'; 256 * 1024]);
+    for _ in 0..64 {
+        if state.control_client_count.load(Ordering::Relaxed) == 0 {
+            break;
+        }
+        let frame = Frame::with_json_header(
+            FrameType::Data,
+            &RouteHeader {
+                src: "p_d4/app".into(),
+                dst: PEER_PC.into(),
+                ch: "flood_d4".into(),
+                ..Default::default()
+            },
+            big_body.clone(),
+        )
+        .unwrap();
+        write_frame(&mut peer, &frame).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while state.control_client_count.load(Ordering::Relaxed) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("stalled slow control WS client must be evicted cleanly");
+    drop(slow_rx);
+
+    // 3. A newly connected healthy Control WS client continues operating normally.
+    let (healthy_ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    let (_h_tx, mut h_rx) = healthy_ws.split();
+    let _peers = tokio::time::timeout(Duration::from_secs(2), h_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    write_frame(
+        &mut peer,
+        &Frame::with_json_header(
+            FrameType::Data,
+            &RouteHeader {
+                src: "p_d4/app".into(),
+                dst: PEER_PC.into(),
+                ch: "healthy_d4".into(),
+                ..Default::default()
+            },
+            Bytes::from_static(b"still-working"),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let got_healthy = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let msg = h_rx.next().await.unwrap().unwrap();
+            if let WsMsg::Text(t) = msg {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["event"] == "message" && v["ch"] == "healthy_d4" {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .expect("healthy control WS client must receive events after slow client eviction");
+    assert_eq!(got_healthy["payload"], "still-working");
+
+    shutdown.cancel();
+    hub.shutdown();
+}
+
+async fn control_event(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+    expected: &str,
+) -> Value {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let msg = ws.next().await.unwrap().unwrap();
+            let event: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            if event["event"] == expected {
+                return event;
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+fn inbound_request_frame() -> Frame {
+    Frame::with_json_header(
+        FrameType::Req,
+        &RouteHeader {
+            dst: PEER_PC.into(),
+            ch: "echo".into(),
+            ..Default::default()
+        },
+        Bytes::from_static(b"ping"),
+    )
+    .unwrap()
+    .with_req_id(77)
+}
+
+#[tokio::test]
+async fn stale_control_reply_cannot_complete_reused_device_request_id() {
+    let daemon = TestDaemon::start().await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    control_event(&mut ws, "peer_list").await;
+    let mut old = connect_mock_peer(&daemon.hub, "phone", "app").await;
+    write_frame(&mut old, &inbound_request_frame())
+        .await
+        .unwrap();
+    let a = control_event(&mut ws, "request").await;
+    let mut new = connect_mock_peer(&daemon.hub, "phone", "app").await;
+    write_frame(&mut new, &inbound_request_frame())
+        .await
+        .unwrap();
+    let b = control_event(&mut ws, "request").await;
+    assert_ne!(a["req_id"], b["req_id"]);
+    for (event, body) in [(&a, "stale"), (&a, "duplicate"), (&b, "fresh")] {
+        ws.send(WsMsg::Text(
+            json!({
+                "action": "respond", "req_id": event["req_id"], "dst": "phone",
+                "ch": "echo", "ok": true, "payload": body
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    }
+    let reply = recv_non_peer_list(&mut new).await;
+    assert_eq!(reply.req_id, 77);
+    assert_eq!(reply.payload, "fresh");
+}
+
+#[tokio::test]
+async fn requests_survive_a_saturated_observer_budget() {
+    let daemon = TestDaemon::start().await;
+    let _stalled = daemon.hub.subscribe_events();
+    let mut peer = connect_mock_peer(&daemon.hub, "phone", "app").await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    control_event(&mut ws, "peer_list").await;
+    ws.send(WsMsg::Text(
+        json!({"action":"subscribe","channels":["echo"]})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    // Wait for an error response as a barrier so the filter is active before the flood.
+    ws.send(WsMsg::Text("bad-json".into())).await.unwrap();
+    control_event(&mut ws, "error").await;
+    let data = Frame::with_json_header(
+        FrameType::Data,
+        &RouteHeader {
+            dst: PEER_PC.into(),
+            ch: "noise".into(),
+            ..Default::default()
+        },
+        Bytes::from(vec![0; 8 * 1024 * 1024]),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        write_frame(&mut peer, &data).await.unwrap();
+    }
+    write_frame(&mut peer, &inbound_request_frame())
+        .await
+        .unwrap();
+    let req = control_event(&mut ws, "request").await;
+    assert_eq!(req["payload"], "ping");
+    ws.send(WsMsg::Text(
+        json!({
+            "action": "respond", "req_id": req["req_id"], "dst": "phone",
+            "ch": "echo", "ok": true, "payload": "pong"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(recv_non_peer_list(&mut peer).await.payload, "pong");
+}
+
+#[tokio::test]
+async fn missed_events_trigger_a_new_peer_snapshot() {
+    let hub = ConnektHub::builder()
+        .with_config(connekt_core::HubConfig {
+            event_channel_capacity: 1,
+            ..Default::default()
+        })
+        .start()
+        .await
+        .unwrap();
+    let daemon = TestDaemon::with_hub(hub).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    assert_eq!(
+        control_event(&mut ws, "peer_list").await["peers"],
+        json!([])
+    );
+    let mut peer = connect_mock_peer(&daemon.hub, "phone", "app").await;
+    // Each local DATA emits both a message and a traffic event in a single poll.
+    let data = Frame::with_json_header(
+        FrameType::Data,
+        &RouteHeader {
+            dst: PEER_PC.into(),
+            ch: "noise".into(),
+            ..Default::default()
+        },
+        Bytes::new(),
+    )
+    .unwrap();
+    for _ in 0..4 {
+        write_frame(&mut peer, &data).await.unwrap();
+    }
+    let snapshot = control_event(&mut ws, "peer_list").await;
+    assert_eq!(snapshot["peers"][0]["peer_id"], "phone");
+}
+
+#[tokio::test]
+async fn legacy_even_ids_can_start_mid_sequence_in_both_directions() {
+    let daemon = TestDaemon::start().await;
+    let mut peer = connect_mock_peer(&daemon.hub, "p/legacy", "app").await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(daemon.ws_url())
+        .await
+        .unwrap();
+    control_event(&mut ws, "peer_list").await;
+    ws.send(WsMsg::Text(
+        json!({"action":"register_stream", "ch":"up"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    // Both clients have already sent several files before reconnecting. Neither
+    // side declares strict ID support, and both reuse the same low even ID.
+    for id in [2u32, 4, 72, 73] {
+        ws.send(WsMsg::Text(
+            json!({
+                "action":"stream_open", "stream_id": id, "dst": "p/legacy", "ch": "down"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let download = recv_non_peer_list(&mut peer).await;
+        assert_eq!(download.frame_type, FrameType::StreamOpen);
+        assert_ne!(download.stream_id, id);
+        let upload = Frame::with_json_header(
+            FrameType::StreamOpen,
+            &RouteHeader {
+                dst: PEER_PC.into(),
+                ch: "up".into(),
+                ..Default::default()
+            },
+            Bytes::new(),
+        )
+        .unwrap()
+        .with_stream_id(id);
+        write_frame(&mut peer, &upload).await.unwrap();
+        let upstream = control_event(&mut ws, "stream_open").await;
+        let upstream_id = upstream["stream_id"].as_u64().unwrap() as u32;
+        assert_ne!(upstream_id, id);
+        let mut down = id.to_be_bytes().to_vec();
+        down.extend_from_slice(b"down");
+        ws.send(WsMsg::Binary(down.into())).await.unwrap();
+        let chunk = Frame {
+            payload: Bytes::from_static(b"up"),
+            ..Frame::new(FrameType::StreamChunk).with_stream_id(id)
+        };
+        write_frame(&mut peer, &chunk).await.unwrap();
+        ws.send(WsMsg::Text(
+            json!({
+                "action":"stream_close","stream_id":id,"ok":true
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        write_frame(
+            &mut peer,
+            &Frame::new(FrameType::StreamClose).with_stream_id(id),
+        )
+        .await
+        .unwrap();
+        let result = recv_non_peer_list(&mut peer).await;
+        assert_eq!(result.stream_id, download.stream_id);
+        assert_eq!(result.payload, "down");
+        let eof = recv_non_peer_list(&mut peer).await;
+        assert_eq!(eof.frame_type, FrameType::StreamClose);
+        assert_eq!(eof.stream_id, download.stream_id);
+        assert!(!eof.is_error());
+        let piece = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data();
+        assert_eq!(&piece[..4], &upstream_id.to_be_bytes());
+        assert_eq!(&piece[4..], b"up");
+        let done = control_event(&mut ws, "stream_close").await;
+        assert_eq!(done["stream_id"], upstream_id);
+        assert_eq!(done["ok"], true);
+    }
+    assert_eq!(daemon.hub.active_stream_count().await, 0);
 }

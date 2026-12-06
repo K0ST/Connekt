@@ -202,6 +202,11 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
     // 2. Peer -> PC RPC
     const echoResp = await peerB.channel("echo").request("ping-h5");
     assert.strictEqual(echoResp.text, "pc:ping-h5");
+    // Connected controls that only listen for DATA must not stall an unhandled request.
+    await assert.rejects(
+      () => peerB.channel("no-pc-handler").request("ping", PeerTarget.PC, 1000),
+      (err: unknown) => err instanceof PeerError && err.code === "NO_HANDLER",
+    );
 
     // 3. Peer <-> Peer direct P2P DATA + RPC + error propagation
     await peerB.channel("chat").send("direct-p2p", Connekt.peerId);
@@ -284,5 +289,49 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
     peerB.disconnect();
     Connekt.disconnect();
     await daemon.stop();
+  }
+});
+
+test("Named and default Hubs isolate requests, broadcasts and control clients", async () => {
+  const start = (appId?: string) => spawnDaemon({
+    appId, binaryPath: DAEMON_BIN, noAdb: true, noUsbmux: true, noUdpDiscovery: true, noBonjour: true,
+  });
+  const ids = ["alpha + one", "beta", ""];
+  const hubs: Awaited<ReturnType<typeof start>>[] = [];
+  const peers = ids.map((appId) => new ConnektPeer({
+    appId: appId || undefined, persistIdentity: false, autoReconnect: false,
+  }));
+  const received: string[][] = ids.map(() => []);
+  try {
+    for (const id of ids) hubs.push(await start(id ? ` ${id} ` : undefined));
+    for (const [i, hub] of hubs.entries()) {
+      assert.equal(hub.ready.app_id ?? "", ids[i]);
+      hub.client.channel("same").onRequest((req) => `${i}:${req.text}`);
+      peers[i].channel("notice").onMessage((m) => received[i].push(m.text));
+      await peers[i].connect(hub.ready.device_ws_url);
+    }
+    await Promise.all(hubs.map(async (hub, i) => {
+      assert.deepEqual((await hub.client.refreshPeers()).map((p) => p.peer_id), [peers[i].peerId]);
+      assert.equal(await hub.client.channel("notice").send("*", String(i)), 1);
+      assert.equal((await peers[i].channel("same").request("hello")).text, `${i}:hello`);
+      for (const id of ids.filter((id) => id !== ids[i])) {
+        const wrong = new ConnektPeer({ appId: id, autoReconnect: false, persistIdentity: false });
+        const control = new ConnektClient({ baseUrl: hub.ready.http_url, appId: id });
+        try {
+          await assert.rejects(wrong.connect(hub.ready.device_ws_url));
+          await assert.rejects(control.refreshPeers(), { code: "APP_ID_MISMATCH" });
+          await assert.rejects(control.connect(), { code: "APP_ID_MISMATCH" });
+        } finally {
+          wrong.disconnect();
+          control.close();
+        }
+      }
+      assert.deepEqual(hub.client.peers.map((p) => p.peer_id), [peers[i].peerId]);
+    }));
+    await waitFor(() => received.every((messages) => messages.length > 0));
+    assert.deepEqual(received, [["0"], ["1"], ["2"]]);
+  } finally {
+    peers.forEach((p) => p.disconnect());
+    await Promise.all(hubs.map((hub) => hub.stop()));
   }
 });

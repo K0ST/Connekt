@@ -22,10 +22,12 @@ public final class ConnektClient: @unchecked Sendable {
     )
 
     public init(config: ConnektConfig = ConnektConfig()) {
-        self.session = SessionManager(config: config, ephemeralIdentity: false)
+        // Independent clients share the device, but each needs its own stable route
+        // for the lifetime of the client, including across stop/start and reconnects.
+        self.session = SessionManager(config: config, peerId: EndpointIdentityStore.makePeerId())
     }
 
-    /// Internal initializer for isolated multi-client tests using ephemeral identities.
+    /// The singleton keeps its persistent identity. Isolated tests can opt out of storage.
     internal init(config: ConnektConfig, ephemeralIdentity: Bool) {
         self.session = SessionManager(config: config, ephemeralIdentity: ephemeralIdentity)
     }

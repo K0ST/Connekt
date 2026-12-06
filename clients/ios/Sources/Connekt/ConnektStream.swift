@@ -13,7 +13,7 @@ public final class OutboundStream: @unchecked Sendable {
     private var remoteError: ConnektError?
     private let chunkSize: Int
     private let writeChunkFn: @Sendable (UInt32, Data) async throws -> Void
-    private let tryWriteChunkFn: @Sendable (UInt32, Data) -> Bool
+    private let tryWriteChunksFn: @Sendable (UInt32, [Data]) -> Bool
     private let closeFn: @Sendable (UInt32, ErrorCode?, String?) -> Void
 
     internal init(
@@ -21,14 +21,14 @@ public final class OutboundStream: @unchecked Sendable {
         channel: String,
         chunkSize: Int = defaultStreamChunkSize,
         writeChunkFn: @escaping @Sendable (UInt32, Data) async throws -> Void,
-        tryWriteChunkFn: @escaping @Sendable (UInt32, Data) -> Bool,
+        tryWriteChunksFn: @escaping @Sendable (UInt32, [Data]) -> Bool,
         closeFn: @escaping @Sendable (UInt32, ErrorCode?, String?) -> Void
     ) {
         self.streamId = streamId
         self.channel = channel
-        self.chunkSize = max(1024, chunkSize)
+        self.chunkSize = min(ProtocolConstants.maxPayloadLen, max(1024, chunkSize))
         self.writeChunkFn = writeChunkFn
-        self.tryWriteChunkFn = tryWriteChunkFn
+        self.tryWriteChunksFn = tryWriteChunksFn
         self.closeFn = closeFn
     }
 
@@ -78,28 +78,36 @@ public final class OutboundStream: @unchecked Sendable {
         try await write(payload.bytes)
     }
 
-    /// Non-blocking write mirroring `ConnektChannel.post`.
+    /// Non-blocking atomic all-or-nothing write mirroring `ConnektChannel.post`.
+    ///
+    /// Slices `data` into `chunkSize` (64 KiB) chunks and reserves outbound bulk-queue capacity for
+    /// the entire batch atomically. If capacity is insufficient (including when a single payload
+    /// exceeds the default bulk-queue capacity of 32 x 64 KiB = 2 MiB), zero partial chunks are
+    /// enqueued and `false` is returned so callers can safely retry without duplicating data.
+    /// Use `try await write(_:)` or `try await writeFrom(fileURL:)` for arbitrarily large payloads.
     @discardableResult
     public func tryWrite(_ data: Data) -> Bool {
         if isClosed { return false }
         if data.isEmpty { return true }
+        var chunks: [Data] = []
+        chunks.reserveCapacity((data.count + chunkSize - 1) / chunkSize)
         var offset = data.startIndex
         while offset < data.endIndex {
-            if isClosed { return false }
             let end = data.index(offset, offsetBy: chunkSize, limitedBy: data.endIndex) ?? data.endIndex
-            if !tryWriteChunkFn(streamId, Data(data[offset..<end])) {
-                return false
-            }
+            chunks.append(Data(data[offset..<end]))
             offset = end
         }
-        return true
+        if isClosed { return false }
+        return tryWriteChunksFn(streamId, chunks)
     }
 
+    /// Non-blocking atomic UTF-8 write; see `tryWrite(_: Data)` for 2 MiB bulk-queue ceiling semantics.
     @discardableResult
     public func tryWrite(_ text: String) -> Bool {
         tryWrite(Data(text.utf8))
     }
 
+    /// Non-blocking atomic `Payload` write; see `tryWrite(_: Data)` for 2 MiB bulk-queue ceiling semantics.
     @discardableResult
     public func tryWrite(_ payload: Payload) -> Bool {
         tryWrite(payload.bytes)
@@ -108,18 +116,28 @@ public final class OutboundStream: @unchecked Sendable {
     /// Streams from a local file URL in constant O(1) memory (`chunkSize` buffer).
     @discardableResult
     public func writeFrom(fileURL: URL, chunkSize: Int = defaultStreamChunkSize) async throws -> Int64 {
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
-        let readSize = max(1024, chunkSize)
-        var total: Int64 = 0
-        while true {
+        do {
             try checkOpen()
-            let chunk = try handle.read(upToCount: readSize) ?? Data()
-            if chunk.isEmpty { break }
-            try await writeChunkFn(streamId, chunk)
-            total += Int64(chunk.count)
+            try Task.checkCancellation()
+            let handle = try FileHandle(forReadingFrom: fileURL)
+            defer { try? handle.close() }
+            let readSize = min(ProtocolConstants.maxPayloadLen, max(1024, chunkSize))
+            var total: Int64 = 0
+            while true {
+                try checkOpen()
+                try Task.checkCancellation()
+                let chunk = try handle.read(upToCount: readSize) ?? Data()
+                if chunk.isEmpty { break }
+                try await writeChunkFn(streamId, chunk)
+                total += Int64(chunk.count)
+            }
+            return total
+        } catch {
+            // An open stream must never leave its reader waiting or report a partial file as EOF.
+            // Keep local paths and the original error on this side of the connection.
+            abort(reason: error is CancellationError ? "File transfer cancelled" : "File transfer failed")
+            throw error
         }
-        return total
     }
 
     /// Cleanly closes the stream, sending EOF (`STREAM_CLOSE`) to receivers.
@@ -147,15 +165,239 @@ public final class OutboundStream: @unchecked Sendable {
 
 /// Receiver handle for an incoming unidirectional stream.
 public final class InboundStream: @unchecked Sendable {
+    internal static let defaultMaxBufferedChunks = 256
+    internal static let defaultMaxBufferedBytes = 8 * 1024 * 1024
+
+    private final class ReceiveQueue: @unchecked Sendable {
+        private enum TerminalState {
+            case eof
+            case error(ConnektError)
+        }
+
+        private let lock = NSLock()
+        private let maxBufferedChunks: Int
+        private let maxBufferedBytes: Int
+        private var buffer: [Payload?] = []
+        private var headIndex = 0
+        private var bufferedBytesValue = 0
+        private var terminalState: TerminalState?
+        private var waiterIdSeq: UInt64 = 1
+        private var waiters: [(UInt64, CheckedContinuation<Payload?, Error>)] = []
+
+        init(maxBufferedChunks: Int, maxBufferedBytes: Int) {
+            self.maxBufferedChunks = max(1, maxBufferedChunks)
+            self.maxBufferedBytes = max(1, maxBufferedBytes)
+        }
+
+        var isFinished: Bool {
+            lock.withLock { terminalState != nil }
+        }
+
+        var bufferedChunkCount: Int {
+            lock.withLock { buffer.count - headIndex }
+        }
+
+        var bufferedByteCount: Int {
+            lock.withLock { bufferedBytesValue }
+        }
+
+        var waiterCount: Int {
+            lock.withLock { waiters.count }
+        }
+
+        /// Enqueues an incoming chunk or hands it directly to an active awaiting consumer.
+        /// Returns an overflow reason string if the bounded backlog limit was exceeded (in which
+        /// case the queue fails explicitly with `.streamCancelled` and immediately reclaims memory).
+        func push(_ data: Data) -> String? {
+            lock.lock()
+            guard terminalState == nil else {
+                lock.unlock()
+                return nil
+            }
+            if !waiters.isEmpty {
+                let directWaiter = waiters.removeFirst().1
+                lock.unlock()
+                directWaiter.resume(returning: Payload(data))
+                return nil
+            }
+
+            let pendingCount = buffer.count - headIndex
+            let nextCount = pendingCount + 1
+            let nextBytes = bufferedBytesValue + data.count
+            if nextCount > maxBufferedChunks || nextBytes > maxBufferedBytes {
+                let reason = "Inbound stream receive buffer limit exceeded (\(nextCount)/\(maxBufferedChunks) chunks, \(nextBytes)/\(maxBufferedBytes) bytes)"
+                buffer.removeAll(keepingCapacity: false)
+                headIndex = 0
+                bufferedBytesValue = 0
+                terminalState = .error(ConnektError(.streamCancelled, reason))
+                lock.unlock()
+                return reason
+            }
+
+            buffer.append(Payload(data))
+            bufferedBytesValue = nextBytes
+            lock.unlock()
+            return nil
+        }
+
+        func finish(error: ConnektError?) {
+            let pendingWaiters: [(UInt64, CheckedContinuation<Payload?, Error>)]
+            lock.lock()
+            guard terminalState == nil else {
+                lock.unlock()
+                return
+            }
+            terminalState = error.map(TerminalState.error) ?? .eof
+            pendingWaiters = waiters
+            waiters.removeAll()
+            lock.unlock()
+
+            for (_, pendingWaiter) in pendingWaiters {
+                if let error {
+                    pendingWaiter.resume(throwing: error)
+                } else {
+                    pendingWaiter.resume(returning: nil)
+                }
+            }
+        }
+
+        /// Locally cancels or rejects this stream, discarding unread buffered chunks immediately
+        /// and failing any suspended/future readers with `error` (so `readTo`/`chunks` never
+        /// mistake partial data for a complete transfer). Returns `true` when remote has not yet
+        /// closed the stream and should still be notified upstream.
+        func terminateLocally(error: ConnektError) -> Bool {
+            let pendingWaiters: [(UInt64, CheckedContinuation<Payload?, Error>)]
+            let shouldNotifyUpstream: Bool
+            lock.lock()
+            switch terminalState {
+            case nil:
+                shouldNotifyUpstream = true
+            case .eof:
+                // If unread buffered chunks remain when the caller explicitly cancels/rejects,
+                // discard them and fail the reader instead of returning partial/ignored EOF.
+                guard headIndex < buffer.count else {
+                    lock.unlock()
+                    return false
+                }
+                shouldNotifyUpstream = false
+            case .error:
+                lock.unlock()
+                return false
+            }
+            terminalState = .error(error)
+            buffer.removeAll(keepingCapacity: false)
+            headIndex = 0
+            bufferedBytesValue = 0
+            pendingWaiters = waiters
+            waiters.removeAll()
+            lock.unlock()
+
+            for (_, pendingWaiter) in pendingWaiters {
+                pendingWaiter.resume(throwing: error)
+            }
+            return shouldNotifyUpstream
+        }
+
+        func next() async throws -> Payload? {
+            enum FastResult {
+                case payload(Payload)
+                case eof
+                case failure(Error)
+                case needWait(UInt64)
+            }
+
+            let fast: FastResult = lock.withLock {
+                if let nextPayload = popLocked() {
+                    return .payload(nextPayload)
+                }
+                if let state = terminalState {
+                    switch state {
+                    case .eof:
+                        return .eof
+                    case .error(let err):
+                        return .failure(err)
+                    }
+                }
+                let id = waiterIdSeq
+                waiterIdSeq &+= 1
+                return .needWait(id)
+            }
+
+            switch fast {
+            case .payload(let p):
+                return p
+            case .eof:
+                return nil
+            case .failure(let err):
+                throw err
+            case .needWait(let myWaiterId):
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Payload?, Error>) in
+                        lock.lock()
+                        if Task.isCancelled {
+                            lock.unlock()
+                            cont.resume(throwing: CancellationError())
+                            return
+                        }
+                        if let nextPayload = popLocked() {
+                            lock.unlock()
+                            cont.resume(returning: nextPayload)
+                            return
+                        }
+                        if let state = terminalState {
+                            lock.unlock()
+                            switch state {
+                            case .eof:
+                                cont.resume(returning: nil)
+                            case .error(let err):
+                                cont.resume(throwing: err)
+                            }
+                            return
+                        }
+                        waiters.append((myWaiterId, cont))
+                        lock.unlock()
+                    }
+                } onCancel: { [weak self] in
+                    guard let self else { return }
+                    let cancelled: CheckedContinuation<Payload?, Error>?
+                    self.lock.lock()
+                    if let idx = self.waiters.firstIndex(where: { $0.0 == myWaiterId }) {
+                        cancelled = self.waiters.remove(at: idx).1
+                    } else {
+                        cancelled = nil
+                    }
+                    self.lock.unlock()
+                    cancelled?.resume(throwing: CancellationError())
+                }
+            }
+        }
+
+        private func popLocked() -> Payload? {
+            guard headIndex < buffer.count else { return nil }
+            let item = buffer[headIndex]
+            buffer[headIndex] = nil
+            headIndex += 1
+            if let item {
+                bufferedBytesValue = max(0, bufferedBytesValue - item.size)
+            }
+            if headIndex >= buffer.count {
+                buffer.removeAll(keepingCapacity: false)
+                headIndex = 0
+            } else if headIndex >= 64 && headIndex * 2 >= buffer.count {
+                buffer.removeFirst(headIndex)
+                headIndex = 0
+            }
+            return item
+        }
+    }
+
     public let streamId: UInt32
     public let src: String
     public let channel: String
     public let meta: [String: String]
     public let chunks: AsyncThrowingStream<Payload, Error>
 
-    private let lock = NSLock()
-    private var finished = false
-    private let continuation: AsyncThrowingStream<Payload, Error>.Continuation
+    private let queue: ReceiveQueue
     private let terminateUpstreamFn: @Sendable (UInt32, ErrorCode, String) -> Void
 
     internal init(
@@ -163,6 +405,8 @@ public final class InboundStream: @unchecked Sendable {
         src: String,
         channel: String,
         meta: [String: String],
+        maxBufferedChunks: Int = InboundStream.defaultMaxBufferedChunks,
+        maxBufferedBytes: Int = InboundStream.defaultMaxBufferedBytes,
         terminateUpstreamFn: @escaping @Sendable (UInt32, ErrorCode, String) -> Void
     ) {
         self.streamId = streamId
@@ -171,36 +415,44 @@ public final class InboundStream: @unchecked Sendable {
         self.meta = meta
         self.terminateUpstreamFn = terminateUpstreamFn
 
-        var captured: AsyncThrowingStream<Payload, Error>.Continuation!
-        self.chunks = AsyncThrowingStream<Payload, Error> { cont in
-            captured = cont
+        let queue = ReceiveQueue(
+            maxBufferedChunks: maxBufferedChunks,
+            maxBufferedBytes: maxBufferedBytes
+        )
+        self.queue = queue
+        self.chunks = AsyncThrowingStream<Payload, Error> {
+            try await queue.next()
         }
-        self.continuation = captured
     }
 
     public var isFinished: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return finished
+        queue.isFinished
+    }
+
+    internal var bufferedChunkCount: Int {
+        queue.bufferedChunkCount
+    }
+
+    internal var bufferedByteCount: Int {
+        queue.bufferedByteCount
+    }
+
+    internal var pendingWaiterCountForTesting: Int {
+        queue.waiterCount
+    }
+
+    internal func nextChunkForTesting() async throws -> Payload? {
+        try await queue.next()
     }
 
     internal func pushChunk(_ data: Data) {
-        if !isFinished {
-            continuation.yield(Payload(data))
+        if let overflowReason = queue.push(data) {
+            terminateUpstreamFn(streamId, .streamCancelled, overflowReason)
         }
     }
 
     internal func finish(error: ConnektError? = nil) {
-        lock.lock()
-        let shouldFinish = !finished
-        finished = true
-        lock.unlock()
-        guard shouldFinish else { return }
-        if let error {
-            continuation.finish(throwing: error)
-        } else {
-            continuation.finish()
-        }
+        queue.finish(error: error)
     }
 
     /// Streams all incoming chunks directly to a local file URL in constant O(1) memory.
@@ -228,12 +480,11 @@ public final class InboundStream: @unchecked Sendable {
     }
 
     private func terminate(code: ErrorCode, reason: String) {
-        lock.lock()
-        let shouldTerminate = !finished
-        finished = true
-        lock.unlock()
-        guard shouldTerminate else { return }
-        continuation.finish()
+        let localMessage = code == .streamRejected
+            ? "Stream rejected: \(reason)"
+            : "Stream cancelled: \(reason)"
+        let localError = ConnektError(.streamCancelled, localMessage)
+        guard queue.terminateLocally(error: localError) else { return }
         terminateUpstreamFn(streamId, code, reason)
     }
 }

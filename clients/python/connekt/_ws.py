@@ -7,10 +7,12 @@ import socket
 import ssl
 import struct
 import threading
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# Match the Hub's Control WebSocket limit, including all continuation frames.
+MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 
 OPCODE_CONT = 0x0
 OPCODE_TEXT = 0x1
@@ -18,6 +20,13 @@ OPCODE_BINARY = 0x2
 OPCODE_CLOSE = 0x8
 OPCODE_PING = 0x9
 OPCODE_PONG = 0xA
+
+
+class WebSocketUpgradeError(ConnectionError):
+    def __init__(self, status_line: str) -> None:
+        super().__init__(f"WebSocket upgrade failed: {status_line}")
+        parts = status_line.split()
+        self.status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
 
 
 class SimpleWebSocket:
@@ -29,7 +38,12 @@ class SimpleWebSocket:
         self._closed = False
 
     @classmethod
-    def connect(cls, url: str, timeout: float = 5.0) -> "SimpleWebSocket":
+    def connect(
+        cls,
+        url: str,
+        timeout: float = 5.0,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> "SimpleWebSocket":
         parsed = urlparse(url)
         if parsed.scheme not in ("ws", "wss"):
             raise ValueError(f"Unsupported WebSocket scheme: {parsed.scheme}")
@@ -39,7 +53,9 @@ class SimpleWebSocket:
         path = parsed.path or "/"
         if parsed.query:
             path = f"{path}?{parsed.query}"
-        host_header = host if ((is_tls and port == 443) or (not is_tls and port == 80)) else f"{host}:{port}"
+        host_header = f"[{host}]" if ":" in host else host
+        if port != (443 if is_tls else 80):
+            host_header = f"{host_header}:{port}"
 
         raw_sock = socket.create_connection((host, port), timeout=timeout)
         raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -51,20 +67,27 @@ class SimpleWebSocket:
 
         try:
             key = base64.b64encode(os.urandom(16)).decode("ascii")
+            extra_lines = ""
+            if headers:
+                for h_name, h_val in headers.items():
+                    if "\r" in h_name or "\n" in h_name or "\r" in h_val or "\n" in h_val:
+                        raise ValueError(f"Invalid CRLF in WebSocket header {h_name!r}")
+                    extra_lines += f"{h_name}: {h_val}\r\n"
             req = (
                 f"GET {path} HTTP/1.1\r\n"
                 f"Host: {host_header}\r\n"
                 f"Upgrade: websocket\r\n"
                 f"Connection: Upgrade\r\n"
                 f"Sec-WebSocket-Key: {key}\r\n"
-                f"Sec-WebSocket-Version: 13\r\n\r\n"
+                f"Sec-WebSocket-Version: 13\r\n"
+                f"{extra_lines}\r\n"
             )
             sock.sendall(req.encode("ascii"))
 
             header_bytes = _read_http_headers(sock)
             lines = header_bytes.decode("iso-8859-1").split("\r\n")
             if not lines or not lines[0].startswith("HTTP/1.1 101"):
-                raise ConnectionError(f"WebSocket upgrade failed: {lines[0] if lines else 'EOF'}")
+                raise WebSocketUpgradeError(lines[0] if lines else "EOF")
 
             accept = None
             for line in lines[1:]:
@@ -117,6 +140,22 @@ class SimpleWebSocket:
                     return None
                 length = struct.unpack("!Q", ext)[0]
 
+            # Reject oversized messages before reading the mask or allocating the payload.
+            if opcode in (OPCODE_CLOSE, OPCODE_PING, OPCODE_PONG):
+                if not fin or length > 125:
+                    self.close()
+                    raise ConnectionError("Invalid WebSocket control frame")
+            else:
+                if opcode not in (OPCODE_TEXT, OPCODE_BINARY, OPCODE_CONT) or (
+                    (opcode == OPCODE_CONT) != (fragments is not None)
+                ):
+                    self.close()
+                    raise ConnectionError("Invalid WebSocket fragment sequence")
+                buffered = len(fragments) if fragments is not None else 0
+                if length > MAX_MESSAGE_BYTES - buffered:
+                    self.close()
+                    raise ConnectionError("WebSocket message exceeds size limit")
+
             mask_key = _recv_exact(self._sock, 4) if masked else None
             payload = _recv_exact(self._sock, length) if length > 0 else b""
             if payload is None:
@@ -133,15 +172,12 @@ class SimpleWebSocket:
             if opcode == OPCODE_PONG:
                 continue
             if opcode in (OPCODE_TEXT, OPCODE_BINARY):
-                if fin and fragments is None:
+                if fin:
                     return (opcode, payload)
                 frag_opcode = opcode
                 fragments = bytearray(payload)
-                if fin:
-                    return (frag_opcode, bytes(fragments))
             elif opcode == OPCODE_CONT:
-                if fragments is None:
-                    raise ConnectionError("Unexpected WebSocket continuation frame")
+                assert fragments is not None
                 fragments.extend(payload)
                 if fin:
                     return (frag_opcode, bytes(fragments))
@@ -151,6 +187,10 @@ class SimpleWebSocket:
         if self._closed:
             return
         self._closed = True
+        try:
+            self._sock.settimeout(0.2)
+        except OSError:
+            pass
         try:
             self._send_frame(OPCODE_CLOSE, b"")
         except OSError:

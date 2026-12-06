@@ -17,6 +17,16 @@ android {
 
     flavorDimensions += "instance"
     productFlavors {
+        configureEach {
+            fun option(key: String) = providers.gradleProperty("$name.$key").orNull?.trim()
+            fun stringOption(key: String) = groovy.json.JsonOutput.toJson(option(key).orEmpty())
+            fun flag(key: String) = (option(key)?.toBooleanStrict() ?: true).toString()
+            buildConfigField("String", "HUB_APP_ID", stringOption("appId"))
+            buildConfigField("String", "HUB_LAN_URL", stringOption("lanUrl"))
+            buildConfigField("boolean", "HUB_ADB", flag("enableAdb"))
+            buildConfigField("boolean", "HUB_LAN", flag("enableLan"))
+            buildConfigField("boolean", "HUB_REMEMBER_LAN", flag("rememberLastLanUrl"))
+        }
         create("appA") {
             dimension = "instance"
             applicationId = "dev.mobra.connekt.demo.appa"

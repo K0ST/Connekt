@@ -393,21 +393,22 @@ async fn stalled_usb_writer_fails_over_to_lan_promptly_and_aborts_old_link_strea
     let mut events = hub.subscribe_events();
     let hang_flag = Arc::new(AtomicBool::new(true));
 
-    // Connect peer over BOTH ADB (primary, writer hangs on first STREAM_CHUNK) and LAN (hot standby).
-    let _usb = connect_peer(
-        &hub,
-        "devFailover/app",
-        TransportKind::Adb,
-        Some(hang_flag),
-        None,
-        Arc::new(AtomicBool::new(false)),
-    )
-    .await;
+    // Connect peer over BOTH LAN (hot standby) and ADB (higher-trust primary, writer hangs on
+    // first STREAM_CHUNK) so USB upgrades LAN under S2 transport trust precedence.
     let mut lan = connect_peer(
         &hub,
         "devFailover/app",
         TransportKind::Lan,
         None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await;
+    let _usb = connect_peer(
+        &hub,
+        "devFailover/app",
+        TransportKind::Adb,
+        Some(hang_flag),
         None,
         Arc::new(AtomicBool::new(false)),
     )

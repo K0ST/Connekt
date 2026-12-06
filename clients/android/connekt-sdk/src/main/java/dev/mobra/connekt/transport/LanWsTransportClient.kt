@@ -2,6 +2,7 @@ package dev.mobra.connekt.transport
 
 import android.net.wifi.WifiManager
 import dev.mobra.connekt.protocol.TransportKind
+import dev.mobra.connekt.protocol.readAppId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -16,7 +17,7 @@ import java.net.NetworkInterface
 /**
  * Discovered LAN PC Hub metadata parsed from a UDP broadcast beacon or unicast probe reply.
  */
-data class DiscoveredHub(
+internal data class DiscoveredHub(
     val host: String,
     val wsPort: Int,
     val hubName: String,
@@ -46,11 +47,12 @@ data class DiscoveredHub(
     }
 
     companion object {
-        fun parseBeacon(payload: String, senderHost: String): DiscoveredHub? {
+        fun parseBeacon(payload: String, senderHost: String, expectedAppId: String = ""): DiscoveredHub? {
             return runCatching {
                 val obj = JSONObject(payload)
                 if (obj.optString("magic") != "connekt") return null
                 if (obj.optInt("version", 0) != 1) return null
+                if (obj.readAppId() != expectedAppId) return null
                 val port = obj.optInt("ws_port", 0)
                 if (port !in 1..65535) return null
                 val name = obj.optString("hub_name", "connekt-hub")
@@ -74,7 +76,7 @@ data class DiscoveredHub(
  * 3. Bidirectional UDP discovery (active `discover` probe for sub-50ms unicast reply +
  *    passive broadcast listener on port `19528` with automatic `WifiManager.MulticastLock`).
  */
-class LanWsTransportClient(
+internal class LanWsTransportClient(
     private val serverUrl: String? = null,
     private val enableUdpDiscovery: Boolean = (serverUrl == null),
     private val discoveryPort: Int = 19528,
@@ -83,30 +85,24 @@ class LanWsTransportClient(
     private val readTimeoutMs: Int = 35_000,
     override val kind: TransportKind = TransportKind.LAN,
     private val candidateUrlsProvider: () -> List<String> = { emptyList() },
-    private val onConnectedUrl: (String) -> Unit = {},
+    private val appId: String = "",
     private val multicastLockProvider: (() -> WifiManager.MulticastLock?)? = null,
     private val fastConnectTimeoutMs: Int = 1_800,
-) : TransportClient {
-
-    @Volatile
-    private var lastDiscoveredUrl: String? = null
+) : FrameTransportClient {
 
     override suspend fun connect(): FrameConnection = withContext(Dispatchers.IO) {
         // 1. Explicit URL configured (e.g. QR scan or explicit config) takes absolute priority.
         if (serverUrl != null) {
-            val conn = WebSocketFrameConnection.connect(
+            return@withContext WebSocketFrameConnection.connect(
                 url = serverUrl,
                 transport = kind,
                 connectTimeoutMs = connectTimeoutMs,
                 readTimeoutMs = readTimeoutMs,
             )
-            onConnectedUrl(serverUrl)
-            return@withContext conn
         }
 
         // 2. Try cached / USB-delivered candidate URLs first (fast direct TCP, bypasses broadcast limits).
         val candidates = LinkedHashSet<String>()
-        lastDiscoveredUrl?.let { candidates.add(it) }
         candidateUrlsProvider().forEach { u ->
             val trimmed = u.trim()
             if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) {
@@ -117,20 +113,14 @@ class LanWsTransportClient(
         var lastError: Exception? = null
         for (url in candidates) {
             try {
-                val conn = WebSocketFrameConnection.connect(
+                return@withContext WebSocketFrameConnection.connect(
                     url = url,
                     transport = kind,
                     connectTimeoutMs = fastConnectTimeoutMs,
                     readTimeoutMs = readTimeoutMs,
                 )
-                lastDiscoveredUrl = url
-                onConnectedUrl(url)
-                return@withContext conn
             } catch (e: Exception) {
                 lastError = e
-                if (url == lastDiscoveredUrl) {
-                    lastDiscoveredUrl = null
-                }
             }
         }
 
@@ -144,15 +134,12 @@ class LanWsTransportClient(
 
         for (url in discovered.candidateWsUrls(wsPath)) {
             try {
-                val conn = WebSocketFrameConnection.connect(
+                return@withContext WebSocketFrameConnection.connect(
                     url = url,
                     transport = kind,
                     connectTimeoutMs = connectTimeoutMs,
                     readTimeoutMs = readTimeoutMs,
                 )
-                lastDiscoveredUrl = url
-                onConnectedUrl(url)
-                return@withContext conn
             } catch (e: Exception) {
                 lastError = e
             }
@@ -190,7 +177,7 @@ class LanWsTransportClient(
                 socket.receive(packet)
                 val senderHost = packet.address?.hostAddress ?: continue
                 val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
-                val hub = DiscoveredHub.parseBeacon(text, senderHost)
+                val hub = DiscoveredHub.parseBeacon(text, senderHost, appId)
                 if (hub != null) return hub
             }
             null
@@ -203,7 +190,7 @@ class LanWsTransportClient(
     }
 
     private fun sendActiveProbe(socket: DatagramSocket, port: Int) {
-        val probeBytes = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
+        val probeBytes = probePayload(appId).toByteArray(Charsets.UTF_8)
         val targets = LinkedHashSet<InetAddress>()
         runCatching {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
@@ -227,6 +214,10 @@ class LanWsTransportClient(
     }
 
     companion object {
-        private const val PROBE_PAYLOAD = """{"magic":"connekt","kind":"discover"}"""
+        internal fun probePayload(appId: String): String = JSONObject().apply {
+            put("magic", "connekt")
+            put("kind", "discover")
+            if (appId.isNotEmpty()) put("app_id", appId)
+        }.toString()
     }
 }

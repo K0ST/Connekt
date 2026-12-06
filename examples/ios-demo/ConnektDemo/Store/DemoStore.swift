@@ -113,8 +113,8 @@ final class DemoStore: ObservableObject {
 
         let chosenName = myName
         Connekt.start { cfg in
+            cfg.appId = ProcessInfo.processInfo.environment["CONNEKT_APP_ID"]
             cfg.enableUsb = true
-            cfg.usbPortRange = 19530...19539
             cfg.enableLan = true
             cfg.lanAutoSwitch = .hotStandby
             cfg.enableLanDiscovery = true
@@ -122,7 +122,7 @@ final class DemoStore: ObservableObject {
             cfg.appName = chosenName
             #if targetEnvironment(simulator)
             // On iOS Simulator, 127.0.0.1 routes directly to the host Mac's connekt-hub.
-            cfg.lanServerUrl = "ws://127.0.0.1:9527/ws"
+            if cfg.appId == nil { cfg.lanServerUrl = "ws://127.0.0.1:9527/ws" }
             #endif
         }
 
@@ -416,31 +416,34 @@ final class DemoStore: ObservableObject {
             let rawName = (stream.meta["filename"] ?? "received.bin").trimmingCharacters(in: .whitespacesAndNewlines)
             let safeName = rawName.isEmpty ? "received.bin" : rawName.replacingOccurrences(of: "/", with: "_")
             let mime = stream.meta["mime"] ?? "application/octet-stream"
-            let expectedSize = Int64(stream.meta["size"] ?? "0") ?? 0
-            let fromLabel = await MainActor.run { self?.displayName(for: stream.src) ?? stream.src }
+            let expectedSize = stream.meta["size"].flatMap { Int64($0) }
+            let fromLabel = await MainActor.run { [weak self] in self?.displayName(for: stream.src) ?? stream.src }
 
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("connekt_file_drop", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let dstUrl = dir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))_\(safeName)")
-            FileManager.default.createFile(atPath: dstUrl.path, contents: nil)
-            let handle = try? FileHandle(forWritingTo: dstUrl)
-            defer { try? handle?.close() }
+            let dstUrl = dir.appendingPathComponent("\(UUID().uuidString)_\(safeName)")
 
             let startNs = DispatchTime.now().uptimeNanoseconds
             var totalBytes: Int64 = 0
             var lastUiNs = startNs
+            var created = false
 
             do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try Data().write(to: dstUrl, options: .withoutOverwriting)
+                created = true
+                let handle = try FileHandle(forWritingTo: dstUrl)
+                var closed = false
+                defer { if !closed { try? handle.close() } }
                 for try await chunk in stream.chunks {
-                    try handle?.write(contentsOf: chunk.bytes)
+                    try handle.write(contentsOf: chunk.bytes)
                     totalBytes += Int64(chunk.size)
                     let nowNs = DispatchTime.now().uptimeNanoseconds
                     if nowNs - lastUiNs > 80_000_000 {
                         lastUiNs = nowNs
                         let elapsedS = max(Double(nowNs - startNs) / 1_000_000_000.0, 0.001)
                         let mbps = (Double(totalBytes) / (1024.0 * 1024.0)) / elapsedS
-                        let frac = expectedSize > 0 ? min(1.0, Double(totalBytes) / Double(expectedSize)) : 0.5
-                        await MainActor.run {
+                        let frac = expectedSize.flatMap { $0 > 0 ? min(1.0, Double(totalBytes) / Double($0)) : nil } ?? 0.5
+                        await MainActor.run { [weak self] in
                             self?.fileDropProgress = FileDropProgress(
                                 title: "Receiving \(safeName)...",
                                 fraction: frac,
@@ -449,9 +452,14 @@ final class DemoStore: ObservableObject {
                         }
                     }
                 }
+                try handle.close()
+                closed = true
+                if let expectedSize, expectedSize >= 0, totalBytes != expectedSize {
+                    throw ConnektError(.invalidRequest, "Expected \(expectedSize) bytes, received \(totalBytes)")
+                }
                 let elapsedS = max(Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000_000.0, 0.001)
                 let mbps = (Double(totalBytes) / (1024.0 * 1024.0)) / elapsedS
-                await MainActor.run { [weak self] in
+                await MainActor.run { [weak self, totalBytes] in
                     guard let self else { return }
                     self.fileDropProgress = nil
                     let item = FileDropItem(
@@ -470,9 +478,12 @@ final class DemoStore: ObservableObject {
                     self.showToast("Received \(safeName)")
                 }
             } catch {
+                stream.cancel(reason: "File transfer failed")
+                if created { try? FileManager.default.removeItem(at: dstUrl) }
                 await MainActor.run { [weak self] in
                     self?.fileDropProgress = nil
                     self?.recordLog(.error, channel: "file_drop", peer: stream.src, summary: "File drop failed: \(error.localizedDescription)")
+                    self?.showToast("Could not receive \(safeName)")
                 }
             }
         }
@@ -480,7 +491,7 @@ final class DemoStore: ObservableObject {
         // 10. Video Stream inbound live JPEG frames (`video_stream`)
         Connekt.channel("video_stream").onStream { [weak self] stream in
             let rawName = (stream.meta["filename"] ?? "live_video").trimmingCharacters(in: .whitespacesAndNewlines)
-            let fromLabel = await MainActor.run { self?.displayName(for: stream.src) ?? stream.src }
+            let fromLabel = await MainActor.run { [weak self] in self?.displayName(for: stream.src) ?? stream.src }
 
             let sid: Int64 = await MainActor.run { [weak self] in
                 guard let self else { return 0 }

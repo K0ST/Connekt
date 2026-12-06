@@ -212,9 +212,24 @@ pub(crate) struct StreamTable {
     pub(crate) downstream_index: HashMap<(String, u32), (String, u32)>,
 }
 
+/// Outcome of removing a single downstream target from [`StreamTable`].
+pub(crate) enum DownstreamRemoveResult {
+    /// No downstream target matched `(dst_id, downstream_stream_id)`.
+    NotFound,
+    /// Target was removed, but at least one other multicast target remains active.
+    RemovedRemaining,
+    /// Target was the final downstream receiver; the entire upstream route was removed.
+    RemovedExhausted(String, u32, StreamRoute),
+}
+
 impl StreamTable {
     pub(crate) fn active_count(&self) -> usize {
         self.routes.len()
+    }
+
+    pub(crate) fn has_stream_id_for_peer(&self, peer_id: &str, stream_id: u32) -> bool {
+        let key = (peer_id.to_string(), stream_id);
+        self.routes.contains_key(&key) || self.downstream_index.contains_key(&key)
     }
 
     pub(crate) fn insert_route(&mut self, src_id: String, upstream_stream_id: u32, route: StreamRoute) {
@@ -237,6 +252,35 @@ impl StreamTable {
         Some(route)
     }
 
+    /// Removes a single downstream receiver and distinguishes `NotFound`, `RemovedRemaining`,
+    /// and `RemovedExhausted`.
+    pub(crate) fn remove_downstream_checked(
+        &mut self,
+        dst_id: &str,
+        downstream_stream_id: u32,
+    ) -> DownstreamRemoveResult {
+        let key = (dst_id.to_string(), downstream_stream_id);
+        let Some(upstream_key) = self.downstream_index.remove(&key) else {
+            return DownstreamRemoveResult::NotFound;
+        };
+        let should_remove_route = if let Some(route) = self.routes.get_mut(&upstream_key) {
+            route.targets.retain(|t| t.dst_key() != key);
+            route.targets.is_empty()
+        } else {
+            false
+        };
+        if should_remove_route {
+            if let Some(route) = self.routes.remove(&upstream_key) {
+                return DownstreamRemoveResult::RemovedExhausted(
+                    upstream_key.0,
+                    upstream_key.1,
+                    route,
+                );
+            }
+        }
+        DownstreamRemoveResult::RemovedRemaining
+    }
+
     /// Removes a single downstream receiver (e.g. on `reject` / `cancel` / disconnect).
     /// Returns `Some((src_id, upstream_stream_id, route))` ONLY when the last receiver was removed
     /// so the caller can notify upstream to stop sending.
@@ -245,19 +289,9 @@ impl StreamTable {
         dst_id: &str,
         downstream_stream_id: u32,
     ) -> Option<(String, u32, StreamRoute)> {
-        let key = (dst_id.to_string(), downstream_stream_id);
-        let upstream_key = self.downstream_index.remove(&key)?;
-        let should_remove_route = if let Some(route) = self.routes.get_mut(&upstream_key) {
-            route.targets.retain(|t| t.dst_key() != key);
-            route.targets.is_empty()
-        } else {
-            false
-        };
-        if should_remove_route {
-            let route = self.routes.remove(&upstream_key)?;
-            Some((upstream_key.0, upstream_key.1, route))
-        } else {
-            None
+        match self.remove_downstream_checked(dst_id, downstream_stream_id) {
+            DownstreamRemoveResult::RemovedExhausted(src, sid, route) => Some((src, sid, route)),
+            DownstreamRemoveResult::NotFound | DownstreamRemoveResult::RemovedRemaining => None,
         }
     }
 
@@ -392,7 +426,7 @@ impl OutboundStream {
             inner,
             stream_id,
             channel,
-            chunk_size: chunk_size.max(1024),
+            chunk_size: chunk_size.clamp(1024, crate::protocol::DEFAULT_MAX_PAYLOAD_LEN),
             close_state,
         }
     }
@@ -480,27 +514,32 @@ impl OutboundStream {
         Ok(queued)
     }
 
-    /// Cleanly closes the stream, sending EOF (`STREAM_CLOSE`) to all receivers.
+    /// Cleanly closes the stream, sending EOF (`STREAM_CLOSE`) in order to all receivers.
+    ///
+    /// Returns an error if clean EOF could not be queued within `slow_consumer_timeout` (in which
+    /// case timed-out receivers still receive an ordered terminal error `STREAM_CLOSE` so they
+    /// never hang forever).
     pub async fn close(self) -> Result<()> {
-        if self.close_state.mark_local_closed() {
-            self.inner
-                .close_pc_outbound_stream(self.stream_id, None)
-                .await;
-        }
-        Ok(())
+        self.finish(None).await
     }
 
     /// Aborts the stream with an error so receivers fail instead of observing a clean EOF.
     pub async fn abort(self, reason: impl Into<String>) -> Result<()> {
-        if self.close_state.mark_local_closed() {
-            self.inner
-                .close_pc_outbound_stream(
-                    self.stream_id,
-                    Some((ErrorCode::HandlerError, reason.into())),
-                )
-                .await;
+        self.finish(Some((ErrorCode::HandlerError, reason.into())))
+            .await
+    }
+
+    async fn finish(self, error: Option<(ErrorCode, String)>) -> Result<()> {
+        if !self.close_state.mark_local_closed() {
+            return Ok(());
         }
-        Ok(())
+        // A timeout on the caller may drop the join handle, but must not cancel the
+        // route removal or any of the pending terminal frames.
+        let inner = self.inner.clone();
+        let id = self.stream_id;
+        tokio::spawn(async move { inner.close_pc_outbound_stream(id, error).await })
+            .await
+            .map_err(|_| ConnektError::Closed)?
     }
 }
 
@@ -511,7 +550,7 @@ impl Drop for OutboundStream {
             let stream_id = self.stream_id;
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
-                    inner
+                    let _ = inner
                         .close_pc_outbound_stream(
                             stream_id,
                             Some((

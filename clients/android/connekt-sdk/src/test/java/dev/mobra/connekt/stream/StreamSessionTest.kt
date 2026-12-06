@@ -1,5 +1,11 @@
-package dev.mobra.connekt
+package dev.mobra.connekt.stream
 
+import dev.mobra.connekt.ConnektConfig
+import dev.mobra.connekt.ConnektException
+import dev.mobra.connekt.ConnektLogger
+import dev.mobra.connekt.DEFAULT_STREAM_CHUNK_SIZE
+import dev.mobra.connekt.ErrorCode
+import dev.mobra.connekt.Target
 import dev.mobra.connekt.internal.LocalIdentity
 import dev.mobra.connekt.internal.SessionManager
 import dev.mobra.connekt.protocol.ConnectionState
@@ -9,7 +15,7 @@ import dev.mobra.connekt.protocol.ProtocolConstants
 import dev.mobra.connekt.protocol.RouteHeader
 import dev.mobra.connekt.protocol.TransportKind
 import dev.mobra.connekt.transport.FrameConnection
-import dev.mobra.connekt.transport.TransportClient
+import dev.mobra.connekt.transport.FrameTransportClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -74,7 +80,7 @@ class StreamSessionTest {
         }
     }
 
-    private class MockTransport(private val conn: MockFrameConnection) : TransportClient {
+    private class MockTransport(private val conn: MockFrameConnection) : FrameTransportClient {
         override val kind: TransportKind = TransportKind.ADB
         private val connectedOnce = AtomicBoolean(false)
 

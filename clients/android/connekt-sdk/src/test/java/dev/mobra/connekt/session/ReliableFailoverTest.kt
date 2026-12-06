@@ -1,5 +1,9 @@
-package dev.mobra.connekt
+package dev.mobra.connekt.session
 
+import dev.mobra.connekt.ConnektConfig
+import dev.mobra.connekt.ConnektLogger
+import dev.mobra.connekt.DEFAULT_STREAM_CHUNK_SIZE
+import dev.mobra.connekt.LanAutoSwitch
 import dev.mobra.connekt.internal.LocalIdentity
 import dev.mobra.connekt.internal.ReliableSession
 import dev.mobra.connekt.internal.SessionManager
@@ -12,7 +16,7 @@ import dev.mobra.connekt.protocol.ProtocolConstants
 import dev.mobra.connekt.protocol.RouteHeader
 import dev.mobra.connekt.protocol.TransportKind
 import dev.mobra.connekt.transport.FrameConnection
-import dev.mobra.connekt.transport.TransportClient
+import dev.mobra.connekt.transport.FrameTransportClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -96,7 +100,7 @@ class ReliableFailoverTest {
     private class ScriptedTransport(
         override val kind: TransportKind,
         private val queue: LinkedBlockingQueue<FrameConnection>,
-    ) : TransportClient {
+    ) : FrameTransportClient {
         override suspend fun connect(): FrameConnection {
             while (true) {
                 val next = queue.poll(30, TimeUnit.MILLISECONDS)

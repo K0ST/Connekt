@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing Git tag to build from (e.g. v0.1.0); always checks out the commit pointed to by this tag"
+        description: "Existing Git tag to build from (e.g. v0.2.0); checks out that exact tag commit (must include VERSION and THIRD_PARTY_NOTICES.md)"
         required: true
-        default: "v0.1.0"
+        type: string
       publish_registries:
         description: "Publish to configured external registries (Maven Central / npm / PyPI / crates.io)"
         type: boolean
@@ -37,7 +37,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Pin checkout to tag commit and validate VERSION
+      - name: Pin checkout to tag commit and validate VERSION & packaging prerequisites
         id: ver
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -45,13 +45,18 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish_registries }}
           INPUT_ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
         run: |
+          set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="${GITHUB_REF_NAME}"
             RELEASE_SHA="${GITHUB_SHA}"
             SHOULD_PUBLISH="true"
             ALLOW_OVERWRITE="false"
           else
-            TAG="$INPUT_TAG"
+            TAG="$(printf '%s' "$INPUT_TAG" | tr -d '[:space:]')"
+            if [ -z "$TAG" ]; then
+              echo "ERROR: 'tag' input must be a non-empty existing Git tag (e.g. v0.2.0)." >&2
+              exit 1
+            fi
             SHOULD_PUBLISH="$INPUT_PUBLISH"
             ALLOW_OVERWRITE="$INPUT_ALLOW_OVERWRITE"
             git fetch --tags --force origin
@@ -61,6 +66,30 @@ jobs:
             fi
             echo "Pinning workflow_dispatch build strictly to tag '$TAG' -> commit $RELEASE_SHA"
             git checkout --detach "$RELEASE_SHA"
+          fi
+
+          # Validate all packaging prerequisites exist in the checked-out tag tree (never mix files across commits).
+          REQUIRED_FILES=(
+            "VERSION"
+            "LICENSE"
+            "THIRD_PARTY_NOTICES.md"
+            "README.md"
+            "tools/check/check-all.sh"
+            "tools/release/build-js.mjs"
+            "tools/release/build-python.py"
+            "clients/android/gradlew"
+            "examples/android-demo/gradlew"
+          )
+          MISSING_FILES=()
+          for req in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$req" ]; then
+              MISSING_FILES+=("$req")
+            fi
+          done
+          if [ "${#MISSING_FILES[@]}" -gt 0 ]; then
+            echo "ERROR: Tag '$TAG' (commit $RELEASE_SHA) is missing required release packaging file(s): ${MISSING_FILES[*]}" >&2
+            echo "This workflow requires tags whose tree includes all packaging prerequisites (e.g. THIRD_PARTY_NOTICES.md); it will never copy notice files from another branch/commit." >&2
+            exit 1
           fi
 
           VERSION="$(tr -d '[:space:]' < VERSION)"
@@ -73,6 +102,54 @@ jobs:
           echo "release_sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
           echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
           echo "allow_overwrite=$ALLOW_OVERWRITE" >> "$GITHUB_OUTPUT"
+
+      - name: Validate package & SDK version consistency
+        env:
+          EXPECTED_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          python3 - "$EXPECTED_VERSION" <<'PY'
+          import json, pathlib, re, sys
+
+          root = pathlib.Path(".")
+          expected = sys.argv[1].strip()
+
+          regex_checks = [
+              ("server/Cargo.toml", r'^version\s*=\s*"([^"]+)"'),
+              ("clients/android/gradle.properties", r'^CONNEKT_VERSION\s*=\s*([^\s]+)'),
+              ("clients/python/pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
+              ("clients/python/connekt/__init__.py", r'^__version__\s*=\s*"([^"]+)"'),
+              ("clients/ios/Sources/Connekt/Internal/Frame.swift", r'static let sdkVersion:\s*String\s*=\s*"([^"]+)"'),
+              ("clients/android/connekt-sdk/src/main/java/dev/mobra/connekt/protocol/Messages.kt", r'val sdkVersion:\s*String\s*=\s*"([^"]+)"'),
+              ("clients/js/src/peer.ts", r'^const SDK_VERSION\s*=\s*"([^"]+)"'),
+          ]
+
+          errors = []
+          for rel, pat in regex_checks:
+              path = root / rel
+              if not path.is_file():
+                  errors.append(f"Missing version source: {rel}")
+                  continue
+              text = path.read_text(encoding="utf-8")
+              m = re.search(pat, text, re.MULTILINE)
+              if not m:
+                  errors.append(f"Could not find version in {rel}")
+              elif m.group(1) != expected:
+                  errors.append(f"Version mismatch in {rel}: {m.group(1)} != {expected}")
+
+          pkg_path = root / "clients/js/package.json"
+          if not pkg_path.is_file():
+              errors.append("Missing version source: clients/js/package.json")
+          else:
+              pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+              if pkg.get("version") != expected:
+                  errors.append(f"Version mismatch in clients/js/package.json: {pkg.get('version')} != {expected}")
+
+          if errors:
+              print("ERROR: Package/SDK version mismatch detected:\n  - " + "\n  - ".join(errors), file=sys.stderr)
+              sys.exit(1)
+
+          print(f"OK: All 8 package manifests and SDK handshake version constants match v{expected}.")
+          PY
 
       - name: Setup Rust, Node 22, Python 3.11 & JDK 17
         uses: dtolnay/rust-toolchain@stable
@@ -262,53 +339,94 @@ jobs:
 
   publish-maven-central:
     name: Publish Android SDK to Maven Central
-    needs: verify
+    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
     if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_MAVEN_CENTRAL == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Check if version already published on Maven Central
+      - name: Check which artifacts are already published on Maven Central
         id: check
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+          MAVEN_BASE_URL: https://repo1.maven.org/maven2/dev/mobra/connekt
         run: |
-          VER="${{ needs.verify.outputs.version }}"
-          if curl -sf "https://repo1.maven.org/maven2/dev/mobra/connekt/connekt-sdk/${VER}/connekt-sdk-${VER}.pom" >/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "dev.mobra.connekt:connekt-sdk:${VER} already exists on Maven Central; skipping."
+          set -euo pipefail
+
+          check_maven_artifact() {
+            local artifact="$1"
+            local url="${MAVEN_BASE_URL}/${artifact}/${VER}/${artifact}-${VER}.pom"
+            local status
+            status="$(curl -sSL --connect-timeout 15 --max-time 30 -o /dev/null -w "%{http_code}" "$url")"
+            if [ "$status" = "200" ]; then
+              echo "dev.mobra.connekt:${artifact}:${VER} already exists on Maven Central; skipping." >&2
+              echo "true"
+            elif [ "$status" = "404" ]; then
+              echo "dev.mobra.connekt:${artifact}:${VER} not found on Maven Central; queued for publish." >&2
+              echo "false"
+            else
+              echo "ERROR: Unexpected HTTP status ${status} checking ${url}" >&2
+              return 1
+            fi
+          }
+
+          SDK_EXISTS="$(check_maven_artifact connekt-sdk)"
+          NOOP_EXISTS="$(check_maven_artifact connekt-sdk-no-op)"
+
+          if [ "$SDK_EXISTS" = "true" ] && [ "$NOOP_EXISTS" = "true" ]; then
+            NEEDS_PUBLISH="false"
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+            NEEDS_PUBLISH="true"
           fi
 
+          echo "sdk_exists=${SDK_EXISTS}" >> "$GITHUB_OUTPUT"
+          echo "noop_exists=${NOOP_EXISTS}" >> "$GITHUB_OUTPUT"
+          echo "needs_publish=${NEEDS_PUBLISH}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
-        if: steps.check.outputs.exists != 'true'
+        if: steps.check.outputs.needs_publish == 'true'
         with:
           ref: ${{ needs.verify.outputs.release_sha }}
 
       - uses: actions/setup-java@v4
-        if: steps.check.outputs.exists != 'true'
+        if: steps.check.outputs.needs_publish == 'true'
         with:
           distribution: temurin
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v4
-        if: steps.check.outputs.exists != 'true'
+        if: steps.check.outputs.needs_publish == 'true'
 
-      - name: Publish connekt-sdk & connekt-sdk-no-op to Central Portal
-        if: steps.check.outputs.exists != 'true'
+      - name: Publish missing Android SDK artifacts to Central Portal
+        if: steps.check.outputs.needs_publish == 'true'
         env:
+          SDK_EXISTS: ${{ steps.check.outputs.sdk_exists }}
+          NOOP_EXISTS: ${{ steps.check.outputs.noop_exists }}
+          VER: ${{ needs.verify.outputs.version }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          TASKS=()
+          if [ "$SDK_EXISTS" != "true" ]; then
+            TASKS+=(":connekt-sdk:publishAndReleaseToMavenCentral")
+          fi
+          if [ "$NOOP_EXISTS" != "true" ]; then
+            TASKS+=(":connekt-sdk-no-op:publishAndReleaseToMavenCentral")
+          fi
+          if [ "${#TASKS[@]}" -eq 0 ]; then
+            echo "Both connekt-sdk and connekt-sdk-no-op already exist on Maven Central; nothing to publish."
+            exit 0
+          fi
           chmod +x clients/android/gradlew
           ./clients/android/gradlew -p clients/android \
-            :connekt-sdk:publishAndReleaseToMavenCentral \
-            :connekt-sdk-no-op:publishAndReleaseToMavenCentral \
-            "-PCONNEKT_VERSION=${{ needs.verify.outputs.version }}" \
+            "${TASKS[@]}" \
+            "-PCONNEKT_VERSION=${VER}" \
             --no-daemon
 
   publish-npm:
     name: Publish @connekt/client to npm
-    needs: verify
+    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
     if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -336,7 +454,7 @@ jobs:
 
   publish-pypi:
     name: Publish connekt to PyPI (OIDC)
-    needs: verify
+    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
     if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -376,7 +494,7 @@ jobs:
 
   publish-crates:
     name: Publish connekt-core to crates.io
-    needs: verify
+    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
     if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_CRATES_PUBLISH == 'true'
     runs-on: ubuntu-latest
     steps:

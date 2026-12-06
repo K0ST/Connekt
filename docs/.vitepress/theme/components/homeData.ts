@@ -49,7 +49,7 @@ Connekt.channel("telemetry").post("{\\"fps\\":60}")
 try await Connekt.channel("sync").send("reload", to: Target.all)
 
 // Correlated RPC
-let reply = try await Connekt.channel("echo").request("ping", timeout: 5.0)
+let reply = try await Connekt.channel("echo").request("ping", timeoutMs: 5_000)
 
 // 0-RTT binary stream
 let stream = try await Connekt.channel("files")

@@ -7,11 +7,18 @@
 ## 1. Running `connekt-hub` & Default Endpoints
 
 ```bash
-# Default: listens on 0.0.0.0:9527 (Control API, LAN /ws device ingress, and Web Debugger)
+# Default: listens on 0.0.0.0:9527 for LAN device /ws, while restricting Control routes to loopback only
 connekt-hub --listen 0.0.0.0:9527 --adb-reverse-port 19527
 
-# Sidecar mode: ephemeral port + single JSON ready line on stdout
-connekt-hub-headless --listen 127.0.0.1:0 --ready-json
+# Explicit LAN Control API access (auto-generates a 256-bit Bearer token if --auth-token is omitted)
+connekt-hub --listen 0.0.0.0:9527 --lan-control
+
+# Explicit Bearer token enforced on ALL Control requests (including loopback) + custom web dashboard Origin
+connekt-hub --listen 0.0.0.0:9527 --lan-control --auth-token "$CONNEKT_AUTH_TOKEN" \
+  --allow-origin https://dashboard.example.local
+
+# Sidecar mode: loopback-only ephemeral port + single JSON ready line on stdout (zero extra tokens needed)
+connekt-hub-headless --listen 127.0.0.1:0 --no-lan-ws --ready-json
 ```
 
 - **HTTP REST Base URL**: `http://127.0.0.1:9527/api/v1`
@@ -20,9 +27,37 @@ connekt-hub-headless --listen 127.0.0.1:0 --ready-json
 - **Zero-install Mobile H5 Companion (full build)**: `http://127.0.0.1:9527/m`
 - **Browser Peer SDK Module (full & headless)**: `http://127.0.0.1:9527/sdk/connekt-peer.js`
 
-> **Payload encoding**: Because wire payloads are arbitrary bytes, JSON endpoints accept `payload_encoding`:
+A Hub bound to `127.0.0.1` or `[::1]` accepts local connections only. It returns an empty `lan_urls` list and skips UDP and Bonjour announcements. When you specify a LAN address, the Hub advertises only that address.
+
+### 1.1 Access Control, Authentication & CORS (`Origin`) Policy
+
+1. **Loopback-only Control API by default**:
+   - **Control routes** (`/`, `/api/v1/health`, `/api/v1/peers`, `/api/v1/send`, `/api/v1/request`, `/api/v1/control`) accept **loopback clients only** (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`) unless `--lan-control` is enabled. Non-loopback clients receive `403 Forbidden` (`{"ok":false,"err_code":"FORBIDDEN","err_msg":"..."}` on `/api/*`, plain text on `/`).
+   - **Device-facing routes** (`/ws`, `/sdk/connekt-peer.js`, `/m`, `/demo/renderers.js`) stay open on LAN so phones and H5 peers connect seamlessly without a Control token or `Origin` restriction.
+   - **Sidecar mode** (`--listen 127.0.0.1:0 --no-lan-ws`) requires zero auth configuration.
+2. **CLI flags & environment variables**:
+   - `--lan-control` (`CONNEKT_LAN_CONTROL`, default `false`): Enables non-loopback Control access with mandatory Bearer token authentication. When `--auth-token` is omitted, the Hub generates a 64-character hex (256-bit OS CSPRNG) token, logs it on startup, includes `"auth_token"` in `--ready-json`, and requires it for non-loopback Control clients while keeping loopback zero-friction.
+   - `--auth-token <token>` (`CONNEKT_AUTH_TOKEN`, non-empty, no whitespace): Enforces explicit Bearer authentication on **all** Control requests (including loopback), with or without `--lan-control`, and includes `"auth_token"` in `--ready-json`. `/api/v1/health` never exposes `auth_token`.
+   - `--allow-origin <origin>` (repeatable; `CONNEKT_ALLOW_ORIGIN`, comma-separated): Additional allowed `http(s)://host[:port]` origins validated at startup.
+   - `--ready-json` includes `"lan_control": bool` and (when auth is active) `"auth_token": string`.
+3. **Passing credentials**:
+   - Send `Authorization: Bearer <token>` (case-insensitive scheme, constant-time comparison) on all Control HTTP and WebSocket requests.
+   - Where custom WebSocket/navigation headers are unavailable in browsers, `?token=<url-encoded>` is also accepted on `/api/v1/control` and `/` (the embedded Web Debugger reads `?token=` from the URL and forwards it automatically on REST and Control WS) when `Authorization` is absent.
+   - Missing or invalid credentials return `401 Unauthorized` with `WWW-Authenticate: Bearer` (`{"ok":false,"err_code":"UNAUTHORIZED","err_msg":"..."}` on `/api/*`, plain text on `/`).
+4. **Strict HTTP CORS & Control WebSocket `Origin` enforcement**:
+   - Applied to all Control routes (`/`, `/api/v1/*`, `/api/v1/control`):
+   - **Allowed (default, `--lan-control` off)**: absent `Origin` header (native/Node/Python/curl/Sidecar clients), exact loopback origins (`http(s)://127.0.0.1(:port)?`, `http(s)://localhost(:port)?`, `http(s)://[::1](:port)?`), and `--allow-origin` entries.
+   - **Same-`Host` LAN origin (when `--lan-control` is enabled)**: in addition to loopback and `--allow-origin`, an `http`/`https` `Origin` whose canonical `(host, effective_port)` exactly matches the request's single `Host` header is allowed on both HTTP Control routes and WS `/api/v1/control`. This allows the built-in Web Debugger at `http://<lan-ip>:<port>/?token=<token>` to connect out of the box while keeping Bearer / `?token=` authentication mandatory on non-loopback (`401 Unauthorized`). Third-party cross-origin LAN web dashboards still require `--allow-origin`.
+   - **Rejected (`403 Forbidden`)** — blocking cross-site GET, simple POST CSRF, `OPTIONS` preflight, and `/api/v1/control` WS pre-upgrade: `Origin: null` (including opening `examples/web-demo/index.html` directly via `file://` — always open `http://127.0.0.1:9527/` served by `connekt-hub`), non-`http(s)` schemes, multiple `Origin` or `Host` headers, userinfo (`@`), paths/queries/fragments, backslashes, port `0`/empty port, mismatched host/port, and spoofed hostnames (`localhost.evil.com`, `127.0.0.1.evil.com`, `evil.localhost`).
+   - Allowed browser responses emit `Access-Control-Allow-Origin: <origin>`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers: Authorization, Content-Type`, and `Vary: Origin`. Allowed `OPTIONS` preflights succeed before auth.
+5. **Graceful shutdown (`SIGINT` & Unix `SIGTERM`)**:
+   - `connekt-hub` installs `SIGINT` and Unix `SIGTERM` handlers before spawning advertisers or printing `--ready-json`. On signal receipt, it stops accepting new requests, tears down `adb reverse` tunnels, and reaps Bonjour (`dns-sd` / `avahi-publish-service`) child processes within a `2s` drain timeout before exiting cleanly with status `0`.
+
+> **Payload encoding & limits**: Because wire payloads are arbitrary bytes, JSON endpoints accept `payload_encoding`:
 > - `"utf8"` (default) — UTF-8 text or JSON strings.
-> - `"base64"` — Arbitrary binary data (images, Protobuf, archives).
+> - `"base64"` — Arbitrary binary data. The Hub also uses this encoding for text that would exceed the 32 MiB JSON message limit after escaping.
+>
+> Decoded payload bytes are capped at `16 MiB` (`16_777_216` bytes) per frame across both HTTP REST and Control WebSocket endpoints (matching the wire protocol limit).
 
 ---
 
@@ -39,8 +74,14 @@ connekt-hub-headless --listen 127.0.0.1:0 --ready-json
   "web_ui": true,
   "uptime_ms": 48210,
   "transports": {
-    "adb": { "enabled": true, "connected_devices": 2, "reverse_port": 19527 },
-    "lan_ws": { "enabled": true, "listen": "0.0.0.0:9527" }
+    "adb": { "enabled": true, "reverse_port": 19527 },
+    "usbmux": { "enabled": true, "port_range": [19530, 19539] },
+    "lan_ws": {
+      "enabled": true,
+      "listen": "0.0.0.0:9527",
+      "lan_urls": ["ws://192.168.1.10:9527/ws"]
+    },
+    "bonjour": { "enabled": true }
   },
   "online_peers": 3
 }
@@ -65,6 +106,7 @@ connekt-hub-headless --listen 127.0.0.1:0 --ready-json
       "model": "Pixel 9",
       "manufacturer": "Google",
       "os_version": "15",
+      "sdk_version": "0.1.0",
       "transports": ["adb", "lan"],
       "active_transport": "adb",
       "connected_at_ms": 1764759600000
@@ -142,9 +184,13 @@ Use `/api/v1/control` for high-frequency inbound telemetry, peer online/offline 
 ### 3.1 Hub → Control Client (Events)
 
 #### 1) Peer Topology Events
+
+Replace the local peer list on every `peer_list`. The Hub sends a snapshot at connection time and again if the client misses updates.
+
 ```json
 { "event": "peer_list", "peers": [ ... ] }
 { "event": "peer_online", "peer": { ... } }
+{ "event": "peer_updated", "peer": { ... } }
 { "event": "peer_offline", "peer_id": "a1b2c3d4/com.demo.shop" }
 ```
 
@@ -162,6 +208,11 @@ Use `/api/v1/control` for high-frequency inbound telemetry, peer online/offline 
 ```
 
 #### 3) Inbound Request (`REQ`)
+
+The Hub assigns a new `req_id` to each forwarded request. Echo that number in `respond` on the same control connection with the original source as `dst` and the same `ch`. The Hub maps the first valid reply back to the original device session and ignores late or duplicate replies.
+
+Requests go directly to matching control clients. If no client matches, the sender receives `NO_HANDLER`. If all matching queues are full, it receives `INTERNAL_ERROR` immediately.
+
 ```json
 {
   "event": "request",
@@ -188,14 +239,15 @@ Use `/api/v1/control` for high-frequency inbound telemetry, peer online/offline 
   "ts_ms": 1764759612400
 }
 ```
-`kind` is `"data"`, `"req"`, `"resp"`, or `"stream"`.
+`kind` is `"data"`, `"req"`, `"resp"`, or `"stream"`. For peer broadcasts and multicast messages, `dsts` lists recipients the Hub accepted for delivery. A missing or full destination makes `ok` false. Queueing a message does not confirm that the remote app has processed it.
 
 #### 5) Binary Stream Lifecycle (`stream_open` / Binary Chunks / `stream_close`)
+- **Stream ID parity**: Hub-originated inbound streams use **EVEN** non-zero `stream_id`s (`2, 4, 6, ...`), while Control-Client-originated outbound streams use **ODD** non-zero `stream_id`s (`1, 3, 5, ...`).
 - **Inbound stream open** (after calling `register_stream` for `ch`):
   ```json
   {
     "event": "stream_open",
-    "stream_id": 7,
+    "stream_id": 2,
     "src": "a1b2c3d4/com.demo.shop",
     "ch": "files",
     "meta": { "name": "dump.hprof", "mime": "application/octet-stream" }
@@ -209,7 +261,7 @@ Use `/api/v1/control` for high-frequency inbound telemetry, peer online/offline 
   ```json
   {
     "event": "stream_close",
-    "stream_id": 7,
+    "stream_id": 2,
     "ok": false,
     "err_code": "STREAM_REJECTED",
     "err_msg": "video/mp4 rejected by policy"
@@ -277,29 +329,32 @@ The Hub replies with:
 
 #### 5) Binary Streams (`register_stream` / `stream_open` / Binary / `stream_close`)
 - Register inbound stream channel: `{"action":"register_stream","ch":"files"}` (`unregister_stream` to remove).
-- Open 0-RTT outbound stream (`dst` supports single `peer_id`, array, or `"*"`):
+- Open 0-RTT outbound stream (`stream_id` MUST be a non-zero **ODD** `u32`, e.g. `1, 3, 5, ...` — `0` or EVEN IDs are rejected immediately with `INVALID_REQUEST`; `dst` supports single `peer_id`, array, or `"*"`):
   ```json
   {
     "action": "stream_open",
-    "stream_id": 10,
+    "stream_id": 1,
     "dst": ["d1/appA", "d2/appB"],
     "ch": "files",
     "meta": { "mime": "image/png" }
   }
   ```
 - Write chunks via WebSocket **Binary Frame**: `[4-byte BE stream_id][raw bytes]` (recommended ≤ 64 KiB per frame).
-- Close cleanly or abort/reject:
+- Close cleanly (`ok: true`, closes ODD outbound stream only) or abort/reject (`ok: false`, routed strictly by parity: EVEN cancels Hub-originated inbound stream, ODD aborts Control-Client outbound stream, with zero cross-table fallback):
   ```json
-  { "action": "stream_close", "stream_id": 10, "ok": true }
-  { "action": "stream_close", "stream_id": 7, "ok": false, "err_code": "STREAM_REJECTED", "err_msg": "unsupported mime" }
+  { "action": "stream_close", "stream_id": 1, "ok": true }
+  { "action": "stream_close", "stream_id": 2, "ok": false, "err_code": "STREAM_REJECTED", "err_msg": "unsupported mime" }
   ```
 
 ---
 
-## 4. Minimal Raw Examples
+## 4. Official SDK Options & Minimal Raw Examples
 
 ::: tip Prefer the Official SDKs
 For production integrations, use [`@connekt/client`](/sdks/typescript) or [`connekt` (Python)](/sdks/python) instead of writing raw HTTP/WS code by hand.
+- **Auth token**: Both TypeScript (`new ConnektClient({ baseUrl, token })` / `spawnDaemon({ token })`) and Python (`ConnektClient(base_url, token=...)` / `spawn_daemon(..., token=...)`) propagate `Authorization: Bearer <token>` and `?token=` automatically.
+- **Connect timeout**: TypeScript `client.connect(timeoutMs?)` and Python `client.connect(timeout=5.0)` accept per-call connect timeouts.
+- **Browser peer diagnostics**: `@connekt/client/peer` exposes `onProtocolError?: (err: ConnektError) => void` on `ConnektPeerOptions` for malformed wire-frame telemetry.
 :::
 
 ### Raw Browser / Node WebSocket

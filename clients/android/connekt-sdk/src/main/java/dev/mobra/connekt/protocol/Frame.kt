@@ -8,11 +8,12 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-object ProtocolConstants {
+internal object ProtocolConstants {
     val MAGIC: ByteArray = byteArrayOf(0x43, 0x4B) // "CK"
     const val VERSION: Int = 1
     const val FIXED_HEADER_LEN: Int = 19
     const val SEQ_FIELD_LEN: Int = 8
+    const val MAX_HEADER_LEN: Int = 0xFFFF
     const val DEFAULT_MAX_PAYLOAD_LEN: Int = 16 * 1024 * 1024
     const val FLAG_IS_ERROR: Int = 0x01
     const val FLAG_HAS_SEQ: Int = 0x02
@@ -21,7 +22,7 @@ object ProtocolConstants {
     const val PEER_BROADCAST: String = "*"
 }
 
-enum class FrameType(val code: Int) {
+internal enum class FrameType(val code: Int) {
     HELLO(0x01),
     HELLO_ACK(0x02),
     PING(0x03),
@@ -49,7 +50,7 @@ enum class FrameType(val code: Int) {
 /**
  * Wire protocol frame (19-byte Big-Endian fixed header + optional 8-byte seq + UTF-8 JSON header + raw payload).
  */
-data class Frame(
+internal data class Frame(
     val type: FrameType,
     val version: Int = ProtocolConstants.VERSION,
     val flags: Int = 0,
@@ -92,11 +93,11 @@ data class Frame(
 
     fun headerAsString(): String = header.toString(Charsets.UTF_8)
 
-    fun encode(maxPayloadLen: Int = ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN): ByteArray {
-        if (header.size > 0xFFFF) {
+    fun validateLimits(maxPayloadLen: Int = ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN) {
+        if (header.size > ProtocolConstants.MAX_HEADER_LEN) {
             throw ConnektException(
                 ErrorCode.INVALID_REQUEST,
-                "Header length ${header.size} exceeds 65535",
+                "Header length ${header.size} exceeds ${ProtocolConstants.MAX_HEADER_LEN}",
             )
         }
         if (payload.size > maxPayloadLen) {
@@ -105,6 +106,10 @@ data class Frame(
                 "Payload length ${payload.size} exceeds max $maxPayloadLen",
             )
         }
+    }
+
+    fun encode(maxPayloadLen: Int = ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN): ByteArray {
+        validateLimits(maxPayloadLen)
 
         val includeSeq = hasSeq
         val wireFlags = if (includeSeq) (flags or ProtocolConstants.FLAG_HAS_SEQ) else flags
@@ -172,14 +177,14 @@ data class Frame(
             reqId = reqId,
             streamId = streamId,
             header = jsonHeader.toByteArray(Charsets.UTF_8),
-            payload = payload,
+            payload = if (payload.isEmpty()) ByteArray(0) else payload.copyOf(),
         )
 
         /** Builds a zero-JSON-header `STREAM_CHUNK` frame (19-byte fixed header + raw payload). */
         fun streamChunk(streamId: Int, payload: ByteArray): Frame = Frame(
             type = FrameType.STREAM_CHUNK,
             streamId = streamId,
-            payload = payload,
+            payload = if (payload.isEmpty()) ByteArray(0) else payload.copyOf(),
         )
 
         fun decode(

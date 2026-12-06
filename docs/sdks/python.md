@@ -54,11 +54,23 @@ with spawn_daemon(binary_path="./connekt-hub") as daemon:
 ```python
 from connekt import ConnektClient
 
-with ConnektClient("http://127.0.0.1:9527") as client:
+# Pass `token=...` when connecting to a Hub started with `--auth-token` / `--lan-control`
+with ConnektClient("http://127.0.0.1:9527", token=None) as client:
     print("Health:", client.health())
     for peer in client.refresh_peers():
         print(peer.peer_id, peer.platform, peer.active_transport)
 ```
+
+You can also call `client.connect(timeout=5.0)` explicitly for a custom connect deadline. When `token` is provided, `ConnektClient` sends `Authorization: Bearer <token>` on all HTTP REST calls and both `Authorization: Bearer <token>` and `?token=<token>` on `/api/v1/control`.
+
+## Concurrency, Stream Isolation & Lifecycle Guarantees
+
+- `try_write()` returns `False` if the stream is already closed. That call sends no chunks. If sending fails, the SDK aborts the stream and raises `ConnektError` with code `STREAM_CANCELLED`. The receiver may have a partial copy. Start a new stream to retry.
+- Reconnecting ends open streams. Request handlers can only reply on the connection that received the request. The client applies stream registrations and cancellations made during the handshake before it reports success.
+- The client limits each WebSocket message to 32 MiB across all fragments. A stream can carry larger files in separate messages.
+- **Per-stream isolation**: A single slow or stalled `InboundStream` never blocks the shared reader thread, RPC responses, peer events, or sibling streams; inbound queues are bounded (`16 MiB` / `256` chunks) and fail overflowed streams cleanly while notifying upstream.
+- **Clean cancellation & `close()` wakeup**: Calling `client.close()` wakes all threads blocked on stream reads/writes and invalidates any in-flight `connect()` handshake immediately so no zombie socket or reader thread can survive.
+- **Callback isolation**: Exceptions raised inside user listeners (`on_peers_changed`, `on_message`, `on_stream`, etc.) are caught and logged per listener without tearing down the control connection.
 
 ## Headless Sidecar Flags
 
@@ -71,6 +83,7 @@ with spawn_daemon(
     no_usbmux=False,
     no_udp_discovery=True,
     no_bonjour=True,
+    token=None,  # optional: passes --auth-token and attaches to daemon.client
 ) as daemon:
     ...
 ```

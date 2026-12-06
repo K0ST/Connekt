@@ -40,6 +40,11 @@ impl TransportKind {
             Self::Custom(name) => name.as_str(),
         }
     }
+
+    /// Returns `true` for physically tethered higher-trust USB transports (`adb` and `usbmux`).
+    pub fn is_usb(&self) -> bool {
+        matches!(self, Self::Adb | Self::Usbmux)
+    }
 }
 
 impl Serialize for TransportKind {
@@ -58,6 +63,25 @@ impl<'de> Deserialize<'de> for TransportKind {
             "relay" => Self::Relay,
             _ => Self::Custom(s),
         })
+    }
+}
+
+/// Optional product id on handshake and discovery packets. The inner fields stay
+/// at the top level, so existing code constructing unscoped headers is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppHeader<T> {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_id: String,
+    #[serde(flatten)]
+    pub header: T,
+}
+
+impl<T> AppHeader<T> {
+    pub fn new(app_id: &str, header: T) -> Self {
+        Self {
+            app_id: app_id.trim().to_owned(),
+            header,
+        }
     }
 }
 

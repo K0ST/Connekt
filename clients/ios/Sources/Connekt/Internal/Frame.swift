@@ -10,7 +10,7 @@ internal enum ProtocolConstants {
     static let flagIsError: UInt8 = 0x01
     static let flagHasSeq: UInt8 = 0x02
     static let capReliableFailover: String = "reliable_failover"
-    static let sdkVersion: String = "0.2.0"
+    static let sdkVersion: String = "0.1.0"
 }
 
 internal enum FrameType: UInt8, Sendable {
@@ -111,7 +111,7 @@ internal struct Frame: Sendable {
         flags: UInt8 = 0
     ) throws -> Frame {
         let headerData = try JSONEncoder().encode(headerObj)
-        return Frame(
+        let frame = Frame(
             type: type,
             flags: flags,
             reqId: reqId,
@@ -119,6 +119,8 @@ internal struct Frame: Sendable {
             header: headerData,
             payload: payload
         )
+        try frame.validateWireLimits()
+        return frame
     }
 
     func parseHeader<T: Decodable>(_ type: T.Type = T.self) throws -> T {
@@ -128,13 +130,17 @@ internal struct Frame: Sendable {
         return try JSONDecoder().decode(type, from: header)
     }
 
-    func encode() throws -> Data {
+    func validateWireLimits() throws {
         guard header.count <= Int(UInt16.max) else {
             throw ConnektError(.invalidRequest, "Header length \(header.count) exceeds 65535")
         }
         guard payload.count <= ProtocolConstants.maxPayloadLen else {
             throw ConnektError(.invalidRequest, "Payload length \(payload.count) exceeds limit")
         }
+    }
+
+    func encode() throws -> Data {
+        try validateWireLimits()
 
         let includeSeq = hasSeq
         let wireFlags = includeSeq ? (flags | ProtocolConstants.flagHasSeq) : flags
@@ -247,6 +253,7 @@ internal final class FrameStreamDecoder: @unchecked Sendable {
 // MARK: - Wire JSON Headers
 
 internal struct HelloHeader: Codable, Sendable {
+    let appId: String?
     let peerId: String
     let deviceId: String
     let packageName: String
@@ -264,6 +271,7 @@ internal struct HelloHeader: Codable, Sendable {
     let lastRxSeq: UInt64?
 
     init(
+        appId: String? = nil,
         peerId: String,
         deviceId: String,
         packageName: String,
@@ -280,6 +288,7 @@ internal struct HelloHeader: Codable, Sendable {
         caps: [String]? = nil,
         lastRxSeq: UInt64? = nil
     ) {
+        self.appId = appId
         self.peerId = peerId
         self.deviceId = deviceId
         self.packageName = packageName
@@ -298,6 +307,7 @@ internal struct HelloHeader: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case appId = "app_id"
         case peerId = "peer_id"
         case deviceId = "device_id"
         case packageName = "package_name"
@@ -317,6 +327,7 @@ internal struct HelloHeader: Codable, Sendable {
 }
 
 internal struct HelloAckHeader: Codable, Sendable {
+    let appId: String?
     let hubId: String
     let hubVersion: String
     let acceptedPeerId: String
@@ -327,6 +338,7 @@ internal struct HelloAckHeader: Codable, Sendable {
     let resumed: Bool?
 
     init(
+        appId: String? = nil,
         hubId: String,
         hubVersion: String,
         acceptedPeerId: String,
@@ -336,6 +348,7 @@ internal struct HelloAckHeader: Codable, Sendable {
         lastRxSeq: UInt64? = nil,
         resumed: Bool? = nil
     ) {
+        self.appId = appId
         self.hubId = hubId
         self.hubVersion = hubVersion
         self.acceptedPeerId = acceptedPeerId
@@ -351,6 +364,7 @@ internal struct HelloAckHeader: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case appId = "app_id"
         case hubId = "hub_id"
         case hubVersion = "hub_version"
         case acceptedPeerId = "accepted_peer_id"

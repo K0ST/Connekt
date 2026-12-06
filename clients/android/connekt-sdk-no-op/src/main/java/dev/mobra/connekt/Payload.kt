@@ -3,25 +3,30 @@ package dev.mobra.connekt
 import org.json.JSONArray
 import org.json.JSONObject
 
-class Payload(val bytes: ByteArray) {
+class Payload(bytes: ByteArray) {
+    private val raw: ByteArray = if (bytes.isEmpty()) ByteArray(0) else bytes.copyOf()
+
+    val bytes: ByteArray
+        get() = if (raw.isEmpty()) ByteArray(0) else raw.copyOf()
+
     val text: String
-        get() = bytes.toString(Charsets.UTF_8)
+        get() = raw.toString(Charsets.UTF_8)
 
     val size: Int
-        get() = bytes.size
+        get() = raw.size
 
-    fun isEmpty(): Boolean = bytes.isEmpty()
+    fun isEmpty(): Boolean = raw.isEmpty()
 
     fun jsonObject(): JSONObject = JSONObject(text)
 
     fun jsonArray(): JSONArray = JSONArray(text)
 
     override fun equals(other: Any?): Boolean =
-        this === other || (other is Payload && bytes.contentEquals(other.bytes))
+        this === other || (other is Payload && raw.contentEquals(other.raw))
 
-    override fun hashCode(): Int = bytes.contentHashCode()
+    override fun hashCode(): Int = raw.contentHashCode()
 
-    override fun toString(): String = "Payload(size=${bytes.size})"
+    override fun toString(): String = "Payload(size=${raw.size})"
 
     companion object {
         @JvmField

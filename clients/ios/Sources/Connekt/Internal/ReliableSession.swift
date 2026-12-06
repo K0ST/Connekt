@@ -15,6 +15,7 @@ internal final class ReliableSession: @unchecked Sendable {
     static let ackEveryNFrames = 8
     static let ackFlushIntervalMs = 20
     static let maxReorderBufferFrames = 512
+    static let maxReorderBufferBytes = 16 * 1024 * 1024
     private static let highPriorityHeadroom = 512 * 1024
 
     private struct BufferedFrame {
@@ -24,24 +25,40 @@ internal final class ReliableSession: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let maxReplayBytes: Int
+    private var maxReplayBytes: Int
+    private let maxReorderBufferBytes: Int
 
     // Outbound replay state
     private var nextSeq: UInt64 = 1
     private var ackedSeqValue: UInt64 = 0
-    private var unacked: [BufferedFrame] = []
+    // Replay reads directly from the unacked window. Release ACKed payloads immediately,
+    // then compact the empty prefix in batches so each dequeue is amortized O(1).
+    private var unacked: [BufferedFrame?] = []
+    private var head = 0
     private var unackedBytesValue: Int = 0
-    private var pendingReplay: [Frame] = []
+    private var replayIndex = 0
+    private var replayEnd = 0
     private var lastAckProgressUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
 
     // Inbound dedup + reorder state
     private var nextExpectedSeq: UInt64 = 1
     private var reorderBuffer: [UInt64: Frame] = [:]
+    private var reorderBufferBytesValue: Int = 0
     private var unackedRxSinceLastAck: Int = 0
     private var lastAckSent: UInt64 = 0
 
-    init(maxReplayBytes: Int = defaultReplayMaxBytes) {
+    init(
+        maxReplayBytes: Int = defaultReplayMaxBytes,
+        maxReorderBufferBytes: Int = ReliableSession.maxReorderBufferBytes
+    ) {
         self.maxReplayBytes = max(64 * 1024, maxReplayBytes)
+        self.maxReorderBufferBytes = max(1024, maxReorderBufferBytes)
+    }
+
+    func updateMaxReplayBytes(_ bytes: Int) {
+        lock.withLock {
+            maxReplayBytes = max(64 * 1024, bytes)
+        }
     }
 
     func stampAndRecord(_ frame: Frame) -> Frame {
@@ -68,19 +85,28 @@ internal final class ReliableSession: @unchecked Sendable {
     }
 
     private func onAckLocked(_ ackSeq: UInt64) -> Int {
+        let maxSentSeq: UInt64 = nextSeq > 1 ? (nextSeq - 1) : 0
+        guard ackSeq > 0 && ackSeq <= maxSentSeq else {
+            return 0
+        }
         if ackSeq > ackedSeqValue {
             ackedSeqValue = ackSeq
         }
-        var freed = 0
-        while let first = unacked.first, first.seq <= ackedSeqValue {
-            unacked.removeFirst()
-            unackedBytesValue = max(0, unackedBytesValue - first.bytes)
-            freed += 1
+        let oldHead = head
+        while head < unacked.count, let first = unacked[head], first.seq <= ackedSeqValue {
+            unackedBytesValue -= first.bytes
+            unacked[head] = nil
+            head += 1
         }
-        while let first = pendingReplay.first, first.seq <= ackedSeqValue {
-            pendingReplay.removeFirst()
-        }
+        let freed = head - oldHead
         if freed > 0 {
+            replayIndex = max(replayIndex, head)
+            if head == unacked.count || (head >= 1024 && head >= unacked.count / 2) {
+                unacked.removeFirst(head)
+                replayIndex -= head
+                replayEnd = max(0, replayEnd - head)
+                head = 0
+            }
             lastAckProgressUptime = ProcessInfo.processInfo.systemUptime
         }
         return freed
@@ -91,23 +117,22 @@ internal final class ReliableSession: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         _ = onAckLocked(remoteLastRxSeq)
-        pendingReplay.removeAll(keepingCapacity: true)
+        replayIndex = head
+        replayEnd = unacked.count
         lastAckProgressUptime = ProcessInfo.processInfo.systemUptime
-        for item in unacked {
-            pendingReplay.append(item.frame)
-        }
-        return pendingReplay.count
+        return replayEnd - replayIndex
     }
 
     func popReplay() -> Frame? {
         lock.lock()
         defer { lock.unlock() }
-        guard !pendingReplay.isEmpty else { return nil }
-        return pendingReplay.removeFirst()
+        guard replayIndex < replayEnd else { return nil }
+        defer { replayIndex += 1 }
+        return unacked[replayIndex]?.frame
     }
 
     var hasPendingReplay: Bool {
-        lock.withLock { !pendingReplay.isEmpty }
+        lock.withLock { replayIndex < replayEnd }
     }
 
     var canSendNewBulk: Bool {
@@ -130,8 +155,12 @@ internal final class ReliableSession: @unchecked Sendable {
         lock.withLock { ackedSeqValue }
     }
 
+    var highestSentSeq: UInt64 {
+        lock.withLock { nextSeq > 1 ? (nextSeq - 1) : 0 }
+    }
+
     var unackedCount: Int {
-        lock.withLock { unacked.count }
+        lock.withLock { unacked.count - head }
     }
 
     var unackedBytes: Int {
@@ -155,6 +184,8 @@ internal final class ReliableSession: @unchecked Sendable {
             out.append(frame)
             nextExpectedSeq &+= 1
             while let bufferedNext = reorderBuffer.removeValue(forKey: nextExpectedSeq) {
+                let bytes = max(1, bufferedNext.payload.count + bufferedNext.header.count)
+                reorderBufferBytesValue = max(0, reorderBufferBytesValue - bytes)
                 out.append(bufferedNext)
                 nextExpectedSeq &+= 1
             }
@@ -167,9 +198,13 @@ internal final class ReliableSession: @unchecked Sendable {
             return (out, shouldAck)
         }
 
-        // Future frame arrived early across dual links; buffer until gap closes.
-        if reorderBuffer.count < Self.maxReorderBufferFrames && reorderBuffer[seq] == nil {
+        // Future frame arrived early across dual links; buffer until gap closes (count + byte bounded).
+        let frameBytes = max(1, frame.payload.count + frame.header.count)
+        if reorderBuffer.count < Self.maxReorderBufferFrames
+            && reorderBuffer[seq] == nil
+            && reorderBufferBytesValue + frameBytes <= maxReorderBufferBytes {
             reorderBuffer[seq] = frame
+            reorderBufferBytesValue += frameBytes
         }
         return ([], true)
     }
@@ -210,6 +245,10 @@ internal final class ReliableSession: @unchecked Sendable {
         lock.withLock { reorderBuffer.count }
     }
 
+    var bufferedOutOfOrderBytes: Int {
+        lock.withLock { reorderBufferBytesValue }
+    }
+
     func reset() {
         lock.lock()
         defer { lock.unlock() }
@@ -217,10 +256,13 @@ internal final class ReliableSession: @unchecked Sendable {
         ackedSeqValue = 0
         unacked.removeAll()
         unackedBytesValue = 0
-        pendingReplay.removeAll()
+        head = 0
+        replayIndex = 0
+        replayEnd = 0
         lastAckProgressUptime = ProcessInfo.processInfo.systemUptime
         nextExpectedSeq = 1
         reorderBuffer.removeAll()
+        reorderBufferBytesValue = 0
         unackedRxSinceLastAck = 0
         lastAckSent = 0
     }

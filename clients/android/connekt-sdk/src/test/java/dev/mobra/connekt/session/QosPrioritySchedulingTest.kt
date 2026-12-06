@@ -1,5 +1,10 @@
-package dev.mobra.connekt
+package dev.mobra.connekt.session
 
+import dev.mobra.connekt.ConnektConfig
+import dev.mobra.connekt.ConnektException
+import dev.mobra.connekt.ConnektLogger
+import dev.mobra.connekt.DEFAULT_STREAM_CHUNK_SIZE
+import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.internal.LocalIdentity
 import dev.mobra.connekt.internal.SessionManager
 import dev.mobra.connekt.protocol.ConnectionState
@@ -8,7 +13,7 @@ import dev.mobra.connekt.protocol.FrameType
 import dev.mobra.connekt.protocol.RouteHeader
 import dev.mobra.connekt.protocol.TransportKind
 import dev.mobra.connekt.transport.FrameConnection
-import dev.mobra.connekt.transport.TransportClient
+import dev.mobra.connekt.transport.FrameTransportClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,7 +74,7 @@ class QosPrioritySchedulingTest {
         }
     }
 
-    private class SingleShotTransport(private val conn: FrameConnection) : TransportClient {
+    private class SingleShotTransport(private val conn: FrameConnection) : FrameTransportClient {
         override val kind: TransportKind = TransportKind.ADB
         private val used = AtomicBoolean(false)
 

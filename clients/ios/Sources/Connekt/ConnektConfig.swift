@@ -1,5 +1,8 @@
 import Foundation
 
+// Foundation includes zero-width space in this set. Rust's Unicode trim preserves it.
+private let appIdWhitespace = CharacterSet.whitespacesAndNewlines.subtracting(CharacterSet(charactersIn: "\u{200B}"))
+
 /// Policy controlling automatic USB-to-Wi-Fi failover when `ConnektConfig.enableLan` is true.
 public enum LanAutoSwitch: Sendable, Equatable {
     /// Keep LAN WebSocket warm alongside USB for zero-drop failover.
@@ -40,10 +43,29 @@ public struct DefaultConnektLogger: ConnektLogger {
 
 /// Configuration options for `ConnektClient`.
 public struct ConnektConfig: Sendable {
-    /// Enable local loopback NWListener (`127.0.0.1:19530..19539`) for PC `usbmuxd` USB tunneling.
+    /// Optional product identifier. Leave unset for the shared default Hub.
+    public var appId: String? {
+        didSet {
+            let trimmed = appId?.trimmingCharacters(in: appIdWhitespace) ?? ""
+            appId = trimmed.isEmpty ? nil : trimmed
+        }
+    }
+    private var explicitUsbPorts: ClosedRange<UInt16>?
+
+    /// Enable the loopback listener for PC `usbmuxd` USB tunneling.
     public var enableUsb: Bool = true
-    /// Loopback port range scanned by PC `UsbmuxTransport` (supports multi-app coexistence).
-    public var usbPortRange: ClosedRange<UInt16> = 19530...19539
+    /// Defaults to 19530...19539 without an appId, or a range derived from appId.
+    public var usbPortRange: ClosedRange<UInt16> {
+        get {
+            if let explicitUsbPorts { return explicitUsbPorts }
+            guard let appId else { return 19530...19539 }
+            // FNV-1a over UTF-8, matching the Hub. The first port is reserved for ADB.
+            let hash = appId.utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+            let base = UInt16(20_000 + (hash % 4_000) * 11)
+            return (base + 1)...(base + 10)
+        }
+        set { explicitUsbPorts = newValue }
+    }
     /// Enable LAN WebSocket transport (off by default to avoid unsolicited Local Network permission prompt).
     public var enableLan: Bool = false
     /// Policy controlling automatic USB-to-Wi-Fi failover when `enableLan` is true.
@@ -74,4 +96,12 @@ public struct ConnektConfig: Sendable {
     public var logger: ConnektLogger = DefaultConnektLogger()
 
     public init() {}
+}
+
+// Compare bytes as the Hub does: Swift String equality would also equate
+// canonically equivalent Unicode sequences that select different USB ports.
+internal func appIdsMatch(_ local: String?, _ remote: String?) -> Bool {
+    let left = local?.trimmingCharacters(in: appIdWhitespace) ?? ""
+    let right = remote?.trimmingCharacters(in: appIdWhitespace) ?? ""
+    return left.utf8.elementsEqual(right.utf8)
 }

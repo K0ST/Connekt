@@ -148,7 +148,16 @@
     .conn { display: inline-flex; align-items: center; gap: 7px; color: var(--text-2); }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex-shrink: 0; }
     .conn.ok .dot { background: var(--success); }
+    .conn.err .dot { background: var(--danger); }
     .state-on { color: var(--success); }
+    .conn-alert {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-bottom: 16px; padding: 12px 14px; border-radius: 10px;
+      border: 1px solid var(--danger); background: var(--danger-bg); color: var(--text-1);
+    }
+    .conn-alert-body { display: grid; gap: 2px; min-width: 0; }
+    .conn-alert-body strong { font: 600 13px/18px var(--font-sans); color: var(--danger); }
+    .conn-alert-body span { font: 400 12px/17px var(--font-mono); color: var(--text-2); word-break: break-word; }
     .theme-btn, .icon-btn {
       width: 32px; height: 32px; padding: 0; border-radius: 8px;
       border: 1px solid var(--border); background: var(--surface-2); color: var(--text-1);
@@ -564,14 +573,23 @@
         <div id="wsStatus" class="conn"><span class="dot"></span><span id="wsStatusText">Connecting</span></div>
         <span class="status-sep lnk"></span>
         <span class="lnk">ADB <span id="footAdb">--</span></span>
+        <span class="lnk">iOS <span id="footUsbmux">--</span></span>
         <span class="lnk">LAN <span id="footLan">--</span></span>
+        <span class="lnk">mDNS <span id="footBonjour">--</span></span>
       </div>
-      <button id="qrPairBtn" class="icon-btn" title="Connect phone over Wi-Fi (QR code)"><svg class="i"><use href="#i-qr-code"/></svg></button>
+      <button id="qrPairBtn" class="icon-btn" title="Connect device over Wi-Fi (QR code)"><svg class="i"><use href="#i-qr-code"/></svg></button>
       <button id="themeBtn" class="theme-btn" title="Toggle theme across all devices"></button>
     </div>
   </header>
 
   <main class="viewport">
+    <div id="connAlert" class="conn-alert" role="alert" hidden>
+      <div class="conn-alert-body">
+        <strong id="connAlertTitle"></strong>
+        <span id="connAlertDesc"></span>
+      </div>
+      <button id="connAlertRetry" class="btn btn-sm" hidden>Retry</button>
+    </div>
     <!-- ==================== 1. HUB ==================== -->
     <section id="view-hub" class="view">
       <div class="page-head">
@@ -580,6 +598,7 @@
           <div class="page-desc">Click any node in the topology to send messages, call RPC, or subscribe.</div>
         </div>
         <div class="page-actions">
+          <button id="demoRepliesBtn" class="chip" aria-pressed="false">Enable demo replies</button>
           <button id="topoAllBtn" class="chip mono" data-peer="*"><svg class="i"><use href="#i-radio"/></svg>All (*) &middot; <span id="topoPeerCount">0</span></button>
         </div>
       </div>
@@ -589,7 +608,7 @@
           <div class="card-head">
             <div>
               <div class="card-title">Live topology</div>
-              <div class="card-desc">PC Hub and every connected phone, updated in real time.</div>
+              <div class="card-desc">Apps and browser tabs connected to this Hub.</div>
             </div>
             <span class="tag ok">LIVE</span>
           </div>
@@ -603,7 +622,7 @@
             <span id="hubTargetDot" class="dot" style="background:var(--success)"></span>
             <div style="flex:1; min-width:0">
               <div id="hubTargetName" class="target-name">No device selected</div>
-              <div id="hubTargetSub" class="target-sub">Connect a phone via USB or LAN</div>
+              <div id="hubTargetSub" class="target-sub">Connect a device via USB, LAN, or Web Peer</div>
             </div>
             <span id="hubSubBadge" class="tag info" hidden>SUB</span>
           </div>
@@ -1118,11 +1137,12 @@
       <div class="page-head">
         <div>
           <div class="page-title">SDK API Reference</div>
-          <div class="page-desc">Consistent channel-based API across Android, TypeScript, Python, and Rust.</div>
+          <div class="page-desc">Consistent channel-based API across Android, iOS, TypeScript, Python, and Rust.</div>
         </div>
         <div class="page-actions">
-          <div id="apiLangSeg" class="seg mono" style="width:360px">
+          <div id="apiLangSeg" class="seg mono" style="width:auto; max-width:100%">
             <button class="on" data-lang="kotlin">Kotlin</button>
+            <button data-lang="swift">Swift</button>
             <button data-lang="ts">TypeScript</button>
             <button data-lang="python">Python</button>
             <button data-lang="rust">Rust</button>
@@ -1253,12 +1273,20 @@
     // ---------- Global State ----------
     let callSeq = 1;
     let streamSeq = 1;
+    function nextStreamId() {
+      const sid = (streamSeq & 0x7fffffff) | 1;
+      streamSeq = ((sid + 2) & 0x7fffffff) | 1;
+      return sid;
+    }
     const state = {
       ws: null,
+      connError: null,
+      reconnectTimer: null,
+      wsFailStreak: 0,
       tab: 'hub',
       theme: localStorage.getItem('connekt_theme') || 'dark',
       peers: [],
-      aliases: {},
+      aliases: new Map(),
       lanUrls: [],
       selectedLanUrl: '',
       qrMode: 'h5',
@@ -1281,6 +1309,7 @@
         fdBusy: false,
         fdRecent: [],
         fdInbound: new Map(),
+        fdOutbound: new Map(),
         vsTargets: ['*'],
         vsActiveSid: null,
         vsPreviewUrl: null,
@@ -1337,15 +1366,26 @@
     const peerById = (id) => state.peers.find((p) => p.peer_id === id);
     const peerName = (p) => {
       if (!p) return 'Unknown';
-      return (state.aliases[p.peer_id] || p.app_name || p.model || p.peer_id).trim();
+      const alias = state.aliases.get(p.peer_id);
+      const name = String((typeof alias === 'string' && alias) || p.app_name || p.model || p.peer_id || '').trim();
+      return name === 'Connekt Web' ? 'Web ' + p.peer_id.slice(-5) : name;
     };
+    const reconnecting = (p) => Array.isArray(p.transports) && p.transports.length === 0;
+    const onlineCount = () => state.peers.filter(p => !reconnecting(p)).length;
     const peerShort = (id) => {
       if (id === 'pc') return 'PC Hub';
       if (id === '*') return `All (${state.peers.length})`;
       const p = peerById(id);
-      return p ? peerName(p) : (state.aliases[id] || String(id).slice(0, 16));
+      if (p) return peerName(p);
+      const alias = state.aliases.get(id);
+      return (typeof alias === 'string' && alias) ? alias : String(id).slice(0, 16);
     };
-    const transportName = (t) => (t === 'adb' ? 'USB' : t === 'lan' ? 'LAN' : String(t || '').toUpperCase());
+    const transportName = (t) => {
+      const s = String(t || '').toLowerCase();
+      if (s === 'adb' || s === 'usbmux') return 'USB';
+      if (s === 'lan') return 'LAN';
+      return s.toUpperCase();
+    };
 
     function wsSend(obj) {
       if (state.ws && state.ws.readyState === WebSocket.OPEN) {
@@ -1425,6 +1465,7 @@
         $('appsNeonPong').hidden = true;
       }
       state.tab = tab;
+      syncReceivers();
       document.querySelectorAll('#sideNav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
       ['hub', 'apps', 'bench', 'api', 'logs'].forEach((id) => { $(`view-${id}`).hidden = id !== tab; });
       if (tab === 'hub') { renderTopology(); renderHubPanel(); }
@@ -1491,16 +1532,16 @@
 
       if (!hasPeers) {
         $('hubTargetDot').style.background = 'var(--danger)';
-        $('hubTargetName').textContent = 'No phones connected';
-        $('hubTargetSub').textContent = 'Plug in an Android phone via USB or connect over LAN';
+        $('hubTargetName').textContent = 'No devices connected';
+        $('hubTargetSub').textContent = 'Connect an Android/iOS device via USB or LAN, or scan QR for Web Peer';
       } else if (isAll) {
         $('hubTargetDot').style.background = 'var(--accent)';
-        $('hubTargetName').textContent = `All online devices (${state.peers.length})`;
+        $('hubTargetName').textContent = `All targets (${state.peers.length})`;
         $('hubTargetSub').textContent = 'Broadcast target (*)';
       } else if (p) {
-        $('hubTargetDot').style.background = 'var(--success)';
+        $('hubTargetDot').style.background = reconnecting(p) ? 'var(--accent)' : 'var(--success)';
         $('hubTargetName').innerHTML = `${platformIconHtml(p.platform, 15)} <span>${esc(peerName(p))}</span>`;
-        $('hubTargetSub').textContent = `${formatPlatformDevice(p.platform, p.model)} ${DOT} ${transportName(p.active_transport)}`;
+        $('hubTargetSub').textContent = `${formatPlatformDevice(p.platform, p.model)} ${DOT} ${reconnecting(p) ? 'Waiting for reconnect' : transportName(p.active_transport)}`;
       }
 
       const targetLbl = isAll ? `All (${state.peers.length})` : peerShort(t);
@@ -1579,7 +1620,8 @@
       return '<rect fill="none" stroke="currentColor" stroke-width="1.75" x="6" y="2.5" width="12" height="19" rx="2"/><circle fill="currentColor" stroke="none" cx="12" cy="18" r="1"/>';
     }
     function platformIconHtml(raw, size = 13) {
-      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" style="display:inline-block;vertical-align:-2px;flex-shrink:0" aria-hidden="true">${platformSvgInner(raw)}</svg>`;
+      const px = Math.max(1, Math.round(Number(size) || 13));
+      return `<svg width="${px}" height="${px}" viewBox="0 0 24 24" style="display:inline-block;vertical-align:-2px;flex-shrink:0" aria-hidden="true">${platformSvgInner(raw)}</svg>`;
     }
 
     function renderTopology() {
@@ -1610,7 +1652,7 @@
         const cx1 = sx + (ex - sx) * 0.45, cx2 = ex - (ex - sx) * 0.45;
         linksSvg += `<path d="M ${sx} ${sy} C ${cx1} ${sy}, ${cx2} ${ey}, ${ex} ${ey}" fill="none" stroke="${selected ? 'var(--accent)' : 'var(--border-strong)'}" stroke-width="${selected ? 2.2 : 1.5}" stroke-opacity="${selected ? 0.85 : 0.7}"/>`;
         const mx = (sx + ex) / 2, my = (sy + ey) / 2;
-        const tr = transportName(p.active_transport);
+        const tr = reconnecting(p) ? 'WAIT' : transportName(p.active_transport);
         linksSvg += `<rect x="${mx - 24}" y="${my - 10}" width="48" height="20" rx="10" fill="var(--surface-2)" stroke="${selected ? 'var(--accent)' : 'var(--border)'}" stroke-opacity="${selected ? 0.5 : 1}"/>`;
         linksSvg += `<text x="${mx}" y="${my + 3.5}" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="${selected ? 'var(--accent-text)' : 'var(--text-2)'}">${esc(tr)}</text>`;
 
@@ -1622,8 +1664,8 @@
         nodesSvg += `<g class="topo-node" data-node-peer="${esc(p.peer_id)}" transform="translate(${peerX - 96}, ${py - 42})">
           ${isPicked ? `<rect x="-5" y="-5" width="202" height="94" rx="15" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-opacity="0.45"/>` : ''}
           <rect class="node-box" width="192" height="84" rx="12" fill="${isPicked ? 'var(--accent-subtle)' : 'var(--surface)'}" stroke="${isPicked ? 'var(--accent)' : 'var(--border)'}" stroke-width="${isPicked ? 1.8 : 1.2}"/>
-          <circle cx="18" cy="20" r="4" fill="var(--success)"/>
-          <text x="28" y="23.5" font-family="var(--font-mono)" font-size="9.5" fill="${isPicked ? 'var(--accent-text)' : 'var(--text-3)'}">${isPicked ? 'SELECTED' : 'ONLINE'}</text>
+          <circle cx="18" cy="20" r="4" fill="${reconnecting(p) ? 'var(--accent)' : 'var(--success)'}"/>
+          <text x="28" y="23.5" font-family="var(--font-mono)" font-size="9.5" fill="${isPicked ? 'var(--accent-text)' : 'var(--text-3)'}">${reconnecting(p) ? 'RECONNECTING' : isPicked ? 'SELECTED' : 'ONLINE'}</text>
           <rect x="156" y="12" width="24" height="24" rx="7" fill="var(--surface-2)"/>
           <g transform="translate(160.5, 16.5) scale(0.62)" style="color:${iconCol}">${platformSvgInner(p.platform)}</g>
           <text x="16" y="48" font-family="var(--font-sans)" font-size="14.5" font-weight="600" fill="var(--text-1)">${esc(title)}</text>
@@ -1652,11 +1694,11 @@
         <rect x="60" y="24" width="16" height="10" rx="2" fill="none" stroke="var(--text-1)" stroke-width="1.6"/>
         <line x1="64" y1="37" x2="72" y2="37" stroke="var(--text-1)" stroke-width="1.6"/>
         <text x="68" y="63" text-anchor="middle" font-family="var(--font-sans)" font-size="13" font-weight="600" fill="var(--text-1)">PC Hub</text>
-        <text x="68" y="79" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="var(--text-3)">${peers.length} online</text>
+        <text x="68" y="79" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="var(--text-3)">${onlineCount()} online</text>
       </g>`;
 
       const emptyMsg = peers.length === 0
-        ? `<text x="430" y="224" text-anchor="middle" font-family="var(--font-sans)" font-size="13" fill="var(--text-3)">Waiting for Android devices over USB or LAN...</text>`
+        ? `<text x="430" y="224" text-anchor="middle" font-family="var(--font-sans)" font-size="13" fill="var(--text-3)">Waiting for devices over USB, LAN, or Web Peer...</text>`
         : '';
 
       svg.innerHTML = dots + linksSvg + pulseSvg + hubNode + nodesSvg + emptyMsg;
@@ -1671,6 +1713,7 @@
       if (prev === 'neon_pong' && scene !== 'neon_pong') stopNeonPong();
       state.apps.scene = scene;
       if (state.tab !== 'apps') setTab('apps', false);
+      else syncReceivers();
       $('appsHome').hidden = scene !== 'home';
       $('appsFileDrop').hidden = scene !== 'file_drop';
       $('appsVideoStream').hidden = scene !== 'video_stream';
@@ -1698,7 +1741,7 @@
     }
 
     function renderFileDrop() {
-      $('fdOnlineCount').textContent = `${state.peers.length} online`;
+      $('fdOnlineCount').textContent = `${onlineCount()} online`;
       const picked = effectiveMultiTargets(state.apps.fdTargets);
       const allOn = picked.includes('*');
       let html = `<button class="chip ${allOn ? 'on' : ''}" data-fd-dst="*">All (${state.peers.length})</button>`;
@@ -1713,20 +1756,24 @@
       $('fdRecentList').innerHTML = state.apps.fdRecent.map((it) => {
         let iconHtml;
         if (it.direction === 'out') iconHtml = `<div class="fd-badge sent">SENT</div>`;
-        else if (it.blobUrl && (it.mime || '').startsWith('image/')) iconHtml = `<img class="fd-thumb" src="${it.blobUrl}" alt="${esc(it.filename)}"/>`;
+        else if (it.blobUrl && (it.mime || '').startsWith('image/')) iconHtml = `<img class="fd-thumb" src="${esc(it.blobUrl)}" alt="${esc(it.filename)}"/>`;
         else iconHtml = `<div class="fd-badge">FILE</div>`;
         const sub = `${it.direction === 'out' ? 'Sent to' : 'From'} ${esc(it.peerLabel)} ${DOT} ${fmtBytes(it.bytes)}${it.mbps ? ` ${DOT} ${it.mbps.toFixed(1)} MB/s` : ''}`;
         const saveBtn = (it.direction === 'in' && it.blobUrl)
-          ? `<a class="btn btn-sm" style="text-decoration:none" href="${it.blobUrl}" download="${esc(it.filename)}">Save</a>`
-          : '';
+          ? `<a class="btn btn-sm" style="text-decoration:none" href="${esc(it.blobUrl)}" download="${esc(it.filename)}">Save</a>`
+          : (it.direction === 'in' && it.oversized)
+            ? `<span class="tag" title="Exceeded ${fmtBytes(MAX_FILEDROP_BYTES)} browser buffer">&gt;${fmtBytes(MAX_FILEDROP_BYTES)}</span>`
+            : '';
         return `<div class="fd-item">${iconHtml}<div class="fd-info"><div class="fd-name">${esc(it.filename)}</div><div class="fd-meta">${sub}</div></div>${saveBtn}</div>`;
       }).join('');
     }
 
     async function sendFileDropFiles(fileList) {
       const files = Array.from(fileList || []);
-      if (!files.length || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-      if (!state.peers.length) { toast('No phones connected'); return; }
+      const socket = state.ws;
+      const connected = () => socket && socket === state.ws && socket.readyState === WebSocket.OPEN;
+      if (!files.length || state.apps.fdBusy || !connected()) return;
+      if (!state.peers.length) { toast('No devices connected'); return; }
       const picked = effectiveMultiTargets(state.apps.fdTargets);
       const allOn = picked.includes('*');
       const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
@@ -1735,27 +1782,58 @@
       $('fdActiveWrap').hidden = false;
       try {
         for (const file of files) {
-          const sid = streamSeq++;
+          if (!connected()) break;
+          const sid = nextStreamId();
+          const outRec = { cancelled: false, reason: '' };
+          state.apps.fdOutbound.set(sid, outRec);
           const total = file.size, step = 64 * 1024;
           const chunks = Math.max(1, Math.ceil(total / step));
           const t0 = performance.now();
           $('fdActiveTitle').textContent = `Sending ${file.name} -> ${targetLabel}`;
-          wsSend({ action: 'stream_open', stream_id: sid, dst: wireDst, ch: 'file_drop', meta: { filename: file.name, mime: file.type || 'application/octet-stream', size: String(total), source: 'pc-web' } });
+          wsSend({ action: 'stream_open', strict_stream_ids: true, stream_id: sid, dst: wireDst, ch: 'file_drop', meta: { filename: file.name, mime: file.type || 'application/octet-stream', size: String(total), source: 'pc-web' } });
           let sent = 0;
-          for (let i = 0; i < chunks; i++) {
-            const start = i * step;
-            const buf = total === 0 ? new Uint8Array(0) : new Uint8Array(await file.slice(start, Math.min(total, start + step)).arrayBuffer());
-            const frame = new Uint8Array(4 + buf.byteLength);
-            new DataView(frame.buffer).setUint32(0, sid, false);
-            frame.set(buf, 4);
-            while (state.ws.bufferedAmount > 4 * 1024 * 1024) await new Promise((r) => setTimeout(r, 12));
-            state.ws.send(frame);
-            sent += buf.byteLength;
-            const pct = total > 0 ? Math.min(100, (sent / total) * 100) : 100;
-            const mbps = (sent / (1024 * 1024)) / Math.max((performance.now() - t0) / 1000, 0.001);
-            $('fdActiveFill').style.width = `${pct.toFixed(1)}%`;
-            $('fdActiveRate').textContent = `${mbps.toFixed(1)} MB/s ${DOT} ${pct.toFixed(0)}%`;
-            if (i % 8 === 7) await new Promise((r) => setTimeout(r, 0));
+          try {
+            for (let i = 0; i < chunks; i++) {
+              if (outRec.cancelled || !connected()) break;
+              const start = i * step;
+              const buf = total === 0 ? new Uint8Array(0) : new Uint8Array(await file.slice(start, Math.min(total, start + step)).arrayBuffer());
+              if (outRec.cancelled || !connected()) break;
+              const frame = new Uint8Array(4 + buf.byteLength);
+              new DataView(frame.buffer).setUint32(0, sid, false);
+              frame.set(buf, 4);
+              while (!outRec.cancelled && connected() && socket.bufferedAmount > 4 * 1024 * 1024) {
+                await new Promise((r) => setTimeout(r, 12));
+              }
+              if (outRec.cancelled || !connected()) break;
+              socket.send(frame);
+              sent += buf.byteLength;
+              const pct = total > 0 ? Math.min(100, (sent / total) * 100) : 100;
+              const mbps = (sent / (1024 * 1024)) / Math.max((performance.now() - t0) / 1000, 0.001);
+              $('fdActiveFill').style.width = `${pct.toFixed(1)}%`;
+              $('fdActiveRate').textContent = `${mbps.toFixed(1)} MB/s ${DOT} ${pct.toFixed(0)}%`;
+              if (i % 8 === 7) await new Promise((r) => setTimeout(r, 0));
+            }
+          } catch (err) {
+            if (connected()) {
+              wsSend({ action: 'stream_close', stream_id: sid, ok: false, err_code: 'HANDLER_ERROR', err_msg: 'File transfer failed' });
+            }
+            pushLog('ERR', 'file_drop', targetLabel, String(err.message || err));
+            toast('File transfer failed. See Logs for details.');
+            if (!connected()) break;
+            continue;
+          } finally {
+            state.apps.fdOutbound.delete(sid);
+          }
+          if (outRec.cancelled) {
+            const msg = `Aborted ${file.name}: ${outRec.reason || 'cancelled by receiver'}`;
+            pushLog('ERR', 'file_drop', targetLabel, msg);
+            toast(msg);
+            continue;
+          }
+          if (!connected()) {
+            pushLog('ERR', 'file_drop', targetLabel, `Disconnected while sending ${file.name}`);
+            toast(`Disconnected while sending ${file.name}`);
+            break;
           }
           wsSend({ action: 'stream_close', stream_id: sid, ok: true });
           const mbps = (sent / (1024 * 1024)) / Math.max((performance.now() - t0) / 1000, 0.001);
@@ -1771,7 +1849,7 @@
     }
 
     function renderVideoStream() {
-      $('vsOnlineCount').textContent = `${state.peers.length} online`;
+      $('vsOnlineCount').textContent = `${onlineCount()} online`;
       const picked = effectiveMultiTargets(state.apps.vsTargets);
       const allOn = picked.includes('*');
       let html = `<button class="chip ${allOn ? 'on' : ''}" data-vs-dst="*">All (${state.peers.length})</button>`;
@@ -1822,13 +1900,13 @@
 
     function streamVideoFile(file) {
       if (!file || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-      if (!state.peers.length) { toast('No phones connected'); return; }
+      if (!state.peers.length) { toast('No devices connected'); return; }
       stopVideoStreamSession();
       const picked = effectiveMultiTargets(state.apps.vsTargets);
       const allOn = picked.includes('*');
       const wireDst = allOn ? '*' : (picked.length > 1 ? picked : picked[0]);
       const targetLabel = allOn ? `All (${state.peers.length})` : (picked.length > 1 ? `${picked.length} devices` : peerShort(picked[0]));
-      const sid = streamSeq++;
+      const sid = nextStreamId();
       state.apps.vsActiveSid = sid;
 
       const url = URL.createObjectURL(file);
@@ -1844,7 +1922,7 @@
       $('vsActiveRate').textContent = 'Starting...';
       $('vsActiveFill').style.width = '0%';
 
-      wsSend({ action: 'stream_open', stream_id: sid, dst: wireDst, ch: 'video_stream', meta: { mode: 'live_frames', format: 'jpeg', filename: file.name, source: 'pc-web' } });
+      wsSend({ action: 'stream_open', strict_stream_ids: true, stream_id: sid, dst: wireDst, ch: 'video_stream', meta: { mode: 'live_frames', format: 'jpeg', filename: file.name, source: 'pc-web' } });
       pushLog('STREAM', 'video_stream', targetLabel, `Live streaming ${file.name}`);
 
       const capCanvas = document.createElement('canvas');
@@ -3760,7 +3838,7 @@
         const btKey = state.peers.map((p) => `${p.peer_id}:${p.platform}:${peerName(p)}`).join('|') + '#' + b.target;
         setHtmlKeyed($('benchTargetChips'), btKey, state.peers.length
           ? state.peers.map((p) => `<button class="chip ${b.target === p.peer_id ? 'on' : ''}" data-bt="${esc(p.peer_id)}">${platformIconHtml(p.platform, 13)} <span>${esc(peerName(p))}</span></button>`).join('')
-          : `<span class="card-desc">No phones connected</span>`);
+          : `<span class="card-desc">No devices connected</span>`);
         document.querySelectorAll('#benchSizeSeg button').forEach((btn) => btn.classList.toggle('on', Number(btn.dataset.kb) === b.kb));
         document.querySelectorAll('#benchRunSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.run === b.runMode));
         document.querySelectorAll('#benchDirSeg button').forEach((btn) => btn.classList.toggle('on', btn.dataset.dir === b.dir));
@@ -3943,34 +4021,43 @@
     const API_DOCS = [
       {
         title: '1. Connection & Lifecycle',
-        sub: 'Initialize SDK, observe online peers, and enable LAN failover',
+        sub: 'Initialize SDK, authenticate with optional token, observe online peers, and enable LAN failover',
         methods: {
           kotlin: [
             ['Connekt.init(context) { ... }', 'Initialize SDK once in Application.onCreate() with ADB & LAN config.'],
             ['Connekt.state / Connekt.peers', 'StateFlows of live link status and every connected peer.'],
-            ['Connekt.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for seamless USB-unplug failover.'],
+            ['Connekt.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for zero-loss USB failover.'],
+          ],
+          swift: [
+            ['Connekt.start()', 'Start USB-only usbmux peer by default (zero Local Network prompt).'],
+            ['Connekt.state / Connekt.peers', 'Published state & live snapshot of online peers across transports.'],
+            ['Connekt.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for seamless USB-unplug failover.'],
           ],
           ts: [
-            ['const client = await connectSidecar()', 'Spawn managed connekt-hub on an ephemeral port and connect.'],
-            ['await client.peers()', 'Snapshot all online peers with name, model, and active links.'],
-            ['client.onPeersChanged(cb)', 'Subscribe to peer online, offline, and link-switch events.'],
+            ['await ConnektClient.connect({ baseUrl, token })', 'Connect to a running connekt-hub with optional Bearer/?token= auth.'],
+            ['await client.connect(timeoutMs?)', 'Wait for initial peer_list with an optional per-call timeout override.'],
+            ['await spawnDaemon({ binaryPath, token })', 'Spawn managed connekt-hub via @connekt/client/sidecar on an ephemeral port.'],
+            ['Connekt.connect({ url, onProtocolError })', 'Browser H5 Peer (@connekt/client/peer) with malformed-frame diagnostics.'],
+            ['client.peers / await client.refreshPeers()', 'Read live PeerInfo[] cache (p.app_name) or fetch snapshot via REST.'],
           ],
           python: [
-            ['client = connect_sidecar()', 'Spawn managed connekt-hub and return a ready ConnektClient.'],
-            ['client.peers()', 'List all online PeerInfo objects across USB and LAN.'],
-            ['client.on_peers_changed(cb)', 'Register callback for peer join, leave, and transport changes.'],
+            ['with ConnektClient(base_url, token=...) as client:', 'Connect to connekt-hub with optional Bearer/?token= auth and close cleanly.'],
+            ['client.connect(timeout=5.0)', 'Wait for initial peer_list; raises cleanly on close, error, or timeout.'],
+            ['with spawn_daemon(binary_path=..., token=...) as d:', 'Spawn managed connekt-hub on an ephemeral port and expose d.client.'],
+            ['client.peers / client.refresh_peers()', 'Live PeerInfo list property or REST refresh; on_peers_changed(cb) for updates.'],
           ],
           rust: [
-            ['Hub::builder().enable_adb(19527).build().await', 'Start an embedded Hub with USB ADB reverse + LAN WebSocket.'],
-            ['hub.peers().await', 'Return live list of all online peers and their active links.'],
-            ['hub.subscribe_events()', 'Broadcast stream of PeerOnline / PeerUpdated / PeerOffline.'],
+            ['ConnektHub::builder().with_adb(...).with_usbmux(...).start().await?', 'Start an embedded Hub with USB ADB/usbmux + optional LAN WebSocket.'],
+            ['hub.list_peers().await', 'Return live Vec<PeerInfo> of all online peers and their active links.'],
+            ['hub.subscribe_events() / hub.shutdown_and_wait(...)', 'Observe PeerOnline/Updated/Offline events and drain cleanly on shutdown.'],
           ],
         },
         code: {
           kotlin: `// Application.onCreate()\nConnekt.init(this) {\n    enableAdb = true\n    adbReversePort = 19527\n    appName = "Luna"\n}\n\nval peers = Connekt.peers.value`,
-          ts: `import { connectSidecar } from "@connekt/client";\n\nconst client = await connectSidecar();\nconst peers = await client.peers();\nconsole.log(peers.map((p) => p.appName));`,
-          python: `from connekt import connect_sidecar\n\nwith connect_sidecar() as client:\n    peers = client.peers()\n    print([p.app_name for p in peers])`,
-          rust: `// Embedded Rust Hub\nlet hub = Hub::builder()\n    .enable_adb(19527)\n    .build()\n    .await?;\nprintln!("online: {}", hub.peers().await.len());`,
+          swift: `// AppDelegate / SwiftUI App\nConnekt.start()\n\nlet peers = Connekt.peers\nprint(peers.map(\\.appName))`,
+          ts: `import { ConnektClient } from "@connekt/client";\n// Or managed sidecar: import { spawnDaemon } from "@connekt/client/sidecar";\n\nconst client = new ConnektClient({ baseUrl: "http://127.0.0.1:9527", token });\nawait client.connect(3000);\nconsole.log(client.peers.map((p) => p.app_name));`,
+          python: `from connekt import ConnektClient\n# Or managed sidecar: from connekt import spawn_daemon\n\nwith ConnektClient("http://127.0.0.1:9527", token=token) as client:\n    peers = client.refresh_peers()\n    print([p.app_name for p in peers])`,
+          rust: `let hub = ConnektHub::builder()\n    .with_adb(AdbConfig::default())\n    .with_usbmux(UsbmuxConfig::default())\n    .start()\n    .await?;\nprintln!("online: {}", hub.list_peers().await.len());`,
         },
       },
       {
@@ -3982,27 +4069,33 @@
             ['channel(ch).post(payload, to = Target.ALL)', 'Non-blocking fire-and-forget post for high-rate telemetry.'],
             ['channel(ch).onMessage { msg -> ... }', 'Subscribe to a named channel; call sub.cancel() to unsubscribe.'],
           ],
+          swift: [
+            ['try await channel(ch).send(data, to: Target.pc)', 'Async send of String, Data, or Payload to PC, peer, or Target.all.'],
+            ['channel(ch).post(data, to: Target.pc)', 'Non-blocking fire-and-forget post for telemetry and input frames.'],
+            ['channel(ch).onMessage { msg in ... }', 'Subscribe to incoming channel messages; returns cancellable Subscription.'],
+          ],
           ts: [
-            ['client.channel(ch).send(payload, { to })', 'Send text or Uint8Array to one peer, peer list, or Target.ALL.'],
-            ['client.channel(ch).onMessage(cb)', 'Subscribe to incoming messages on a named channel.'],
+            ['await client.channel(ch).send(to, data)', 'Send text, Uint8Array, or Payload to one peer, peer list, or Target.ALL.'],
+            ['client.channel(ch).onMessage(cb)', 'Subscribe to incoming messages (isolated per listener); returns Subscription.'],
             ['sub.cancel()', 'Unsubscribe immediately and release the listener.'],
           ],
           python: [
-            ['client.channel(ch).send(payload, to=...)', 'Send str or bytes to one peer, peer list, or Target.ALL.'],
+            ['client.channel(ch).send(to, data)', 'Send str, bytes, or Payload to one peer, peer list, or Target.ALL.'],
             ['client.channel(ch).on_message(cb)', 'Subscribe to incoming messages; returns cancellable Subscription.'],
             ['sub.cancel()', 'Cancel subscription cleanly.'],
           ],
           rust: [
-            ['hub.channel(ch).send(dst, bytes).await', 'Send raw bytes or UTF-8 payload to a peer or broadcast.'],
-            ['hub.channel(ch).on_message(cb)', 'Register async handler for incoming channel messages.'],
+            ['hub.channel(ch).send(dst, bytes).await?', 'Send bytes or UTF-8 payload to a peer, peer list, or Target::ALL.'],
+            ['hub.channel(ch).on_message(|msg| ...)', 'Register sync Fn(IncomingMessage) listener for incoming channel messages.'],
             ['sub.cancel()', 'Drop or cancel subscription handle.'],
           ],
         },
         code: {
           kotlin: `// Subscribe & broadcast\nval sub = Connekt.channel("chat").onMessage { msg ->\n    println("\${msg.src}: \${msg.text}")\n}\n\nConnekt.channel("chat").send("hello", to = Target.ALL)\nsub.cancel()`,
-          ts: `// Subscribe & broadcast\nconst sub = client.channel("chat").onMessage((msg) => {\n  console.log(msg.src, msg.text);\n});\n\nawait client.channel("chat").send("hello", { to: Target.ALL });\nsub.cancel();`,
-          python: `# Subscribe & broadcast\nsub = client.channel("chat").on_message(\n    lambda m: print(m.src, m.text)\n)\nclient.channel("chat").send("hello", to=Target.ALL)\nsub.cancel()`,
-          rust: `// Broadcast message to all peers\nhub.channel("chat")\n    .send(Target::All, b"hello")\n    .await?;`,
+          swift: `// Subscribe & broadcast\nlet sub = Connekt.channel("chat").onMessage { msg in\n    print("\\(msg.src): \\(msg.text)")\n}\n\ntry await Connekt.channel("chat").send("hello", to: Target.all)\nsub.cancel()`,
+          ts: `// Subscribe & broadcast (destination first on PC Control API)\nconst sub = client.channel("chat").onMessage((msg) => {\n  console.log(msg.src, msg.text);\n});\n\nawait client.channel("chat").send(Target.ALL, "hello");\nsub.cancel();`,
+          python: `# Subscribe & broadcast (destination first)\nsub = client.channel("chat").on_message(\n    lambda m: print(m.src, m.text)\n)\nclient.channel("chat").send(Target.ALL, "hello")\nsub.cancel()`,
+          rust: `// Subscribe & broadcast\nlet _sub = hub.channel("chat").on_message(|msg| {\n    println!("{}: {:?}", msg.src, std::str::from_utf8(&msg.payload));\n}).await;\n\nhub.channel("chat").send(Target::ALL, "hello").await?;`,
         },
       },
       {
@@ -4010,59 +4103,70 @@
         sub: 'Multiplexed bidirectional RPC with timeouts and typed errors',
         methods: {
           kotlin: [
-            ['channel(ch).request(data, to, timeoutMs)', 'Bidirectional RPC returning Payload with automatic timeout.'],
+            ['channel(ch).request(data, to = Target.PC, timeoutMs = 5_000)', 'Bidirectional RPC returning Payload with automatic timeout.'],
             ['channel(ch).onRequest { req -> Payload }', 'Register RPC handler; thrown exceptions return structured ERR.'],
           ],
+          swift: [
+            ['try await channel(ch).request(data, to: Target.pc, timeoutMs: 5_000)', 'Async RPC returning Payload (.text / .bytes / .json()) with timeoutMs.'],
+            ['channel(ch).onRequest { req in ... }', 'Register RPC handler callable from PC Hub or any other peer.'],
+          ],
           ts: [
-            ['client.channel(ch).request(data, { to, timeoutMs })', 'Await Payload reply with .text, .bytes, and .json() helpers.'],
-            ['client.channel(ch).onRequest(async (req) => ...)', 'Serve PC-side RPC handlers callable from any Android peer.'],
+            ['await client.channel(ch).request(to, data, timeoutMs?)', 'Await Payload reply with .text, .bytes, and .json() helpers.'],
+            ['client.channel(ch).onRequest(async (req) => ...)', 'Serve PC-side RPC handlers callable from any connected peer.'],
           ],
           python: [
-            ['client.channel(ch).request(data, to, timeout=...)', 'Synchronous RPC returning Payload (.text / .bytes / .json()).'],
-            ['client.channel(ch).on_request(handler)', 'Register PC-side RPC handler callable from Android.'],
+            ['client.channel(ch).request(to, data, timeout_ms=3000)', 'Synchronous RPC returning Payload (.text / .bytes / .json()).'],
+            ['client.channel(ch).on_request(handler)', 'Register PC-side RPC handler callable from any connected peer.'],
           ],
           rust: [
-            ['hub.channel(ch).request(peer, bytes, timeout).await', 'Multiplexed RPC with automatic req_id correlation.'],
-            ['hub.channel(ch).on_request(handler)', 'Handle incoming peer RPC calls directly in Rust.'],
+            ['hub.channel(ch).request(peer_id, bytes, Duration::from_secs(3)).await?', 'Multiplexed RPC returning Bytes with automatic req_id correlation.'],
+            ['hub.channel(ch).on_request(|req| async move { Ok(Bytes::from(...)) })', 'Handle incoming peer RPC calls directly in Rust.'],
           ],
         },
         code: {
-          kotlin: `// Register handler & invoke RPC\nConnekt.channel("echo").onRequest { req ->\n    Payload.of("echo:\${req.text}")\n}\n\nval reply = Connekt.channel("echo")\n    .request("ping", to = Target.PC, timeoutMs = 3000)`,
-          ts: `// Call Android RPC handler from PC\nconst reply = await client.channel("echo").request("ping", {\n  to: peerId,\n  timeoutMs: 3000,\n});\nconsole.log(reply.text);`,
-          python: `# Call Android RPC handler from Python\nreply = client.channel("echo").request(\n    "ping", to=peer_id, timeout=3.0\n)\nprint(reply.text)`,
-          rust: `// Call peer RPC from Rust Hub\nlet reply = hub.channel("echo")\n    .request(peer_id, b"ping", Duration::from_secs(3))\n    .await?;`,
+          kotlin: `// Register handler & invoke RPC\nConnekt.channel("echo").onRequest { req ->\n    Payload.of("echo:\${req.text}")\n}\n\nval reply = Connekt.channel("echo")\n    .request("ping", to = Target.PC, timeoutMs = 3_000)`,
+          swift: `// Register handler & invoke RPC\nConnekt.channel("echo").onRequest { req in\n    Payload.of("echo:\\(req.text)")\n}\n\nlet reply = try await Connekt.channel("echo")\n    .request("ping", to: Target.pc, timeoutMs: 3_000)`,
+          ts: `// Call peer RPC handler from PC\nconst reply = await client.channel("echo").request(peerId, "ping", 3000);\nconsole.log(reply.text);`,
+          python: `# Call peer RPC handler from Python\nreply = client.channel("echo").request(peer_id, "ping", timeout_ms=3000)\nprint(reply.text)`,
+          rust: `// Call peer RPC from Rust Hub\nlet reply = hub.channel("echo")\n    .request(&peer_id, "ping", Duration::from_secs(3))\n    .await?;\nprintln!("{:?}", std::str::from_utf8(&reply));`,
         },
       },
       {
         title: '4. Binary Streaming',
-        sub: 'Zero-JSON 64 KiB raw binary chunks with metadata and early reject',
+        sub: 'Zero-JSON 64 KiB raw binary chunks with metadata, bounded buffers, atomic tryWrite, and early reject',
         methods: {
           kotlin: [
             ['channel(ch).openStream(to, meta)', 'Open zero-JSON binary stream to one peer, list, or Target.ALL.'],
-            ['channel(ch).onStream { stream -> ... }', 'Inspect stream.meta once on OPEN, then collect stream.chunks.'],
-            ['stream.reject(reason)', 'Early-reject unwanted streams by metadata with STREAM_REJECTED.'],
+            ['channel(ch).onStream { stream -> stream.chunks.collect { ... } }', 'Inspect stream.meta once on OPEN, then collect stream.chunks.'],
+            ['stream.reject(reason) / stream.cancel(reason)', 'Early-reject by metadata or abort active transfer cleanly.'],
+          ],
+          swift: [
+            ['try await channel(ch).openStream(to: Target.pc, meta: ...)', 'Open outbound stream with atomic tryWrite and writeFrom(fileURL:).'],
+            ['channel(ch).onStream { stream in for try await chunk in stream.chunks { ... } }', 'Consume bounded AsyncThrowingStream of Payload chunks.'],
+            ['stream.reject(reason) / stream.cancel(reason)', 'Reject unwanted streams or abort active reads with .streamCancelled.'],
           ],
           ts: [
-            ['client.channel(ch).openStream({ to, meta })', 'Write binary chunks with backpressure and EOF close.'],
-            ['client.channel(ch).onStream(async (stream) => ...)', 'Async-iterate chunks with O(1) memory footprint.'],
-            ['stream.reject(reason)', 'Abort incoming stream early based on metadata.'],
+            ['const out = client.channel(ch).openStream(to, meta?)', 'Synchronous open returning OutboundStream (write, atomic tryWrite, close, abort).'],
+            ['client.channel(ch).onStream(async (stream) => ...)', 'Async-iterate chunks with 16 MiB / 4096-chunk bounded receive buffer.'],
+            ['stream.reject(reason) / stream.cancel(reason)', 'Abort incoming stream early based on metadata or consumer stop.'],
           ],
           python: [
             ['with client.channel(ch).open_stream(to, meta) as s:', 'Context-managed writer that sends EOF cleanly on exit.'],
-            ['client.channel(ch).on_stream(handler)', 'Iterate raw chunk bytes lazily as they arrive.'],
-            ['stream.reject(reason)', 'Reject unwanted stream immediately by metadata.'],
+            ['client.channel(ch).on_stream(handler)', 'Iterate raw chunk Payloads lazily (isolated 16 MiB / 256-chunk buffer per stream).'],
+            ['stream.reject(reason) / stream.cancel(reason)', 'Reject or cancel incoming stream without blocking other streams or RPCs.'],
           ],
           rust: [
-            ['hub.channel(ch).open_stream(dst, meta).await', 'Open outbound binary stream with 64 KiB auto-chunking.'],
-            ['hub.channel(ch).on_stream(handler)', 'Receive zero-JSON binary chunks with Flow control.'],
+            ['hub.channel(ch).open_stream(dst, meta).await?', 'Open cancel-safe outbound binary stream with 64 KiB auto-chunking.'],
+            ['hub.channel(ch).on_stream(handler)', 'Receive zero-JSON binary chunks with bounded backpressure.'],
             ['stream.reject(code, msg).await', 'Reject incoming stream with structured protocol error.'],
           ],
         },
         code: {
           kotlin: `// Stream binary file or live frames\nval meta = mapOf("filename" to "video.mp4", "mime" to "video/mp4")\nConnekt.channel("file_drop")\n    .openStream(to = Target.ALL, meta = meta)\n    .use { out ->\n        out.write(chunkBytes)\n    }`,
-          ts: `// Stream binary chunks to all peers\nconst s = await client.channel("file_drop").openStream({\n  to: Target.ALL,\n  meta: { filename: "video.mp4" },\n});\nawait s.write(chunkBytes);\nawait s.close();`,
-          python: `# Stream binary chunks from Python\nmeta = {"filename": "video.mp4"}\nwith client.channel("file_drop").open_stream(Target.ALL, meta=meta) as s:\n    s.write(chunk_bytes)`,
-          rust: `// Stream binary chunks from Rust Hub\nlet mut s = hub.channel("file_drop")\n    .open_stream(Target::All, meta)\n    .await?;\ns.write(&chunk_bytes).await?;\ns.close().await?;`,
+          swift: `// Stream binary file or live frames\nlet out = try await Connekt.channel("file_drop")\n    .openStream(to: Target.pc, meta: ["filename": "video.mp4"])\ntry await out.write(chunkData)\nout.close()`,
+          ts: `// Stream binary chunks from PC Control\nconst out = client.channel("file_drop").openStream(Target.ALL, {\n  filename: "video.mp4",\n});\nawait out.write(chunkBytes);\nout.close();`,
+          python: `# Stream binary chunks from Python\nmeta = {"filename": "video.mp4"}\nwith client.channel("file_drop").open_stream(Target.ALL, meta) as s:\n    s.write(chunk_bytes)`,
+          rust: `// Stream binary chunks from Rust Hub\nlet out = hub.channel("file_drop")\n    .open_stream(Target::ALL, meta)\n    .await?;\nout.write(chunk_bytes).await?;\nout.close().await?;`,
         },
       },
       {
@@ -4073,34 +4177,39 @@
             ['Target.PC / Target.ALL', 'Address PC Hub directly or broadcast to every connected peer.'],
             ['to = listOf(peerA, peerB)', 'Selective multicast fan-out in a single SDK call.'],
           ],
-          ts: [
-            ['to: peerId / Target.ALL', 'Unicast to one Android instance or broadcast to all peers.'],
+          swift: [
+            ['Target.pc / Target.all', 'Address PC Hub directly or broadcast to every connected peer.'],
             ['to: [peerA, peerB]', 'Selective multicast fan-out to chosen devices.'],
           ],
+          ts: [
+            ['peerId / Target.ALL', 'Unicast to one peer or broadcast to all online devices.'],
+            ['[peerA, peerB]', 'Selective multicast fan-out to a chosen subset of peers.'],
+          ],
           python: [
-            ['to=peer_id / Target.ALL', 'Direct unicast or hub-wide broadcast.'],
-            ['to=[peer_a, peer_b]', 'Selective multicast fan-out to a subset of peers.'],
+            ['peer_id / Target.ALL', 'Direct unicast or hub-wide broadcast.'],
+            ['[peer_a, peer_b]', 'Selective multicast fan-out to a subset of peers.'],
           ],
           rust: [
-            ['Target::Peer(id) / Target::All', 'Unicast over active transport or broadcast to all peers.'],
+            ['&peer_id / Target::ALL', 'Unicast over active transport or broadcast to all peers.'],
             ['Target::Peers(vec![a, b])', 'Hub-side multicast fan-out without duplicate serialization.'],
           ],
         },
         code: {
           kotlin: `// Unicast, Multicast, or Broadcast\nConnekt.channel("chat").send("one", to = peerA)\nConnekt.channel("chat").send("two", to = listOf(peerA, peerB))\nConnekt.channel("chat").send("all", to = Target.ALL)`,
-          ts: `// Unicast, Multicast, or Broadcast\nawait client.channel("chat").send("one", { to: peerA });\nawait client.channel("chat").send("two", { to: [peerA, peerB] });\nawait client.channel("chat").send("all", { to: Target.ALL });`,
-          python: `# Unicast, Multicast, or Broadcast\nclient.channel("chat").send("one", to=peer_a)\nclient.channel("chat").send("two", to=[peer_a, peer_b])\nclient.channel("chat").send("all", to=Target.ALL)`,
-          rust: `// Selective multicast fan-out\nhub.channel("chat")\n    .send(Target::Peers(vec![peer_a, peer_b]), b"two")\n    .await?;`,
+          swift: `// Unicast, Multicast, or Broadcast\ntry await Connekt.channel("chat").send("one", to: peerA)\ntry await Connekt.channel("chat").send("two", to: [peerA, peerB])\ntry await Connekt.channel("chat").send("all", to: Target.all)`,
+          ts: `// Unicast, Multicast, or Broadcast\nawait client.channel("chat").send(peerA, "one");\nawait client.channel("chat").send([peerA, peerB], "two");\nawait client.channel("chat").send(Target.ALL, "all");`,
+          python: `# Unicast, Multicast, or Broadcast\nclient.channel("chat").send(peer_a, "one")\nclient.channel("chat").send([peer_a, peer_b], "two")\nclient.channel("chat").send(Target.ALL, "all")`,
+          rust: `// Selective multicast fan-out\nhub.channel("chat")\n    .send(Target::Peers(vec![peer_a, peer_b]), "two")\n    .await?;`,
         },
       },
     ];
 
-    const LANG_LABEL = { kotlin: 'Kotlin', ts: 'TypeScript', python: 'Python', rust: 'Rust' };
+    const LANG_LABEL = { kotlin: 'Kotlin', swift: 'Swift', ts: 'TypeScript', python: 'Python', rust: 'Rust' };
 
     function highlightSyntax(src) {
       const safe = esc(src);
       return safe.replace(
-        /(\/\/[^\n]*|#[^\n]*)|(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|\b(val|var|fun|const|let|await|async|import|from|with|as|def|lambda|mut|use|return|true|false)\b|\b(Connekt|Target|Payload|Hub|Duration|PeerInfo|Subscription)\b|(\.[a-zA-Z_][a-zA-Z0-9_]*)\b/g,
+        /(\/\/[^\n]*|#[^\n]*)|(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|\b(val|var|fun|const|let|await|async|try|in|import|from|with|as|def|lambda|mut|use|move|return|true|false)\b|\b(Connekt|ConnektClient|ConnektHub|ConnektPeer|AdbConfig|UsbmuxConfig|Target|Payload|Bytes|Duration|PeerInfo|Subscription)\b|(\.[a-zA-Z_][a-zA-Z0-9_]*)\b/g,
         (m, cm, str, kw, ty, fn) => {
           if (cm) return `<span class="tok-cm">${cm}</span>`;
           if (str) return `<span class="tok-str">${str}</span>`;
@@ -4179,15 +4288,13 @@
         recordInboundBenchPacket(msg.src, byteLen, true);
         return;
       }
-      wsSend({
-        action: 'respond',
-        req_id: msg.req_id,
-        dst: msg.src,
-        ch: msg.ch,
-        ok: false,
-        err_code: 'NO_HANDLER',
-        err_msg: `No PC handler for ${msg.ch}`,
-      });
+      if (msg.ch === 'device_info') {
+        wsSend({
+          action: 'respond', req_id: msg.req_id, dst: msg.src, ch: msg.ch,
+          ok: true, payload_encoding: 'utf8',
+          payload: JSON.stringify({ peer_id: 'pc', name: 'PC Hub', platform: 'pc', app: 'Connekt Debugger' }),
+        });
+      }
     }
 
     // ---------- Offline ISO/IEC 18004 QR Code SVG Generator (Versions 1..6, ECC-M, Byte Mode) ----------
@@ -4415,7 +4522,7 @@
         return state.selectedLanUrl
           .replace(/^wss:\/\//, 'https://')
           .replace(/^ws:\/\//, 'http://')
-          .replace(/\/ws(\?.*)?$/, '/m');
+          .replace(/\/ws(\?.*)?$/, controlAppId ? '/m?app_id=' + encodeURIComponent(controlAppId) : '/m');
       }
       return state.selectedLanUrl;
     }
@@ -4430,7 +4537,9 @@
         : 'Scan with native Connekt Android / iOS app to pair WebSocket';
       if (!urls.length) {
         $('qrIpChips').hidden = true;
-        $('qrFrame').innerHTML = `<div class="card-desc" style="padding:28px 12px; color:#52525C; text-align:center">No active LAN IPv4 detected.<br/>Connect this PC to Wi-Fi or Ethernet and reopen.</div>`;
+        $('qrFrame').textContent = state.loopbackOnly
+          ? 'This Hub listens only on this computer. Restart it with a LAN address to pair a phone.'
+          : 'No LAN address found. Connect this computer to Wi-Fi or Ethernet and try again.';
         $('qrUrlText').textContent = 'Unavailable';
         $('qrCopyBtn').disabled = true;
         return;
@@ -4463,19 +4572,146 @@
     }
 
     // ---------- Health & Control WebSocket ----------
-    async function refreshHealth() {
+    const CONTROL_AUTH_TOKEN = (() => {
       try {
-        const h = await (await fetch('/api/v1/health')).json();
+        return (new URLSearchParams(location.search).get('token') || '').trim();
+      } catch (_) {
+        return '';
+      }
+    })();
+
+    function controlFetch(url, init = {}) {
+      if (!CONTROL_AUTH_TOKEN) return fetch(url, init);
+      const headers = Object.assign({}, init.headers || {}, {
+        Authorization: `Bearer ${CONTROL_AUTH_TOKEN}`,
+      });
+      return fetch(url, Object.assign({}, init, { headers }));
+    }
+
+    let controlAppId = new URLSearchParams(location.search).get('app_id')?.trim() ?? null;
+
+    function controlWsUrl() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const base = `${proto}//${location.host}/api/v1/control`;
+      const url = CONTROL_AUTH_TOKEN ? `${base}?token=${encodeURIComponent(CONTROL_AUTH_TOKEN)}` : base;
+      return controlAppId ? url + (CONTROL_AUTH_TOKEN ? '&' : '?') + 'app_id=' + encodeURIComponent(controlAppId) : url;
+    }
+
+    function renderConnAlert() {
+      const box = $('connAlert');
+      if (!box) return;
+      if (!state.connError) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      $('connAlertTitle').textContent = state.connError.title;
+      $('connAlertDesc').textContent = state.connError.detail;
+      $('connAlertRetry').hidden = !state.connError.canRetry;
+    }
+
+    function setConnError(err) {
+      state.connError = err;
+      if (err && err.fatal && state.reconnectTimer) {
+        clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = null;
+      }
+      renderConnAlert();
+      refreshOnlineUI();
+    }
+
+    function clearConnError() {
+      if (!state.connError) return;
+      state.connError = null;
+      renderConnAlert();
+    }
+
+    async function extractErrorText(resp) {
+      try {
+        const raw = await resp.text();
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            return String(parsed.err_msg || parsed.error || raw).trim();
+          }
+        } catch (_) {}
+        return raw.trim();
+      } catch (_) {
+        return '';
+      }
+    }
+
+    async function refreshHealth() {
+      if (location.protocol === 'file:') {
+        setConnError({
+          code: 'FILE',
+          pill: 'Open via Hub',
+          title: 'Direct file:// access is blocked by browser Origin security',
+          detail: 'Start connekt-hub and open http://127.0.0.1:9527/ instead (file:// sends Origin: null -> HTTP 403).',
+          fatal: true,
+          canRetry: false,
+        });
+        return false;
+      }
+      try {
+        const resp = await controlFetch('/api/v1/health');
+        if (!resp.ok) {
+          const detail = await extractErrorText(resp);
+          if (resp.status === 401) {
+            setConnError({
+              code: 401,
+              pill: 'Auth required',
+              title: 'Control API authentication required (HTTP 401)',
+              detail: `${detail || 'Missing or invalid bearer token'}. Open this page with ?token=<your-token>.`,
+              fatal: true,
+              canRetry: true,
+            });
+            return false;
+          }
+          if (resp.status === 403) {
+            setConnError({
+              code: 403,
+              pill: 'Forbidden (403)',
+              title: 'Control API access forbidden (HTTP 403)',
+              detail: `${detail || 'Origin or client IP rejected'}. Check --lan-control and --allow-origin ${location.origin}.`,
+              fatal: true,
+              canRetry: true,
+            });
+            return false;
+          }
+          return false;
+        }
+        const h = await resp.json();
+        // Pin this tab to the first Hub it opened, even if the port is reused.
+        if (controlAppId === null) controlAppId = h.app_id || '';
+        if (controlAppId !== (h.app_id || '')) {
+          setConnError({ code: 'APP_ID_MISMATCH', pill: 'Different app',
+            title: 'This Hub belongs to a different app', detail: 'Open the correct Hub URL.',
+            fatal: true, canRetry: true });
+          return false;
+        }
         const adb = h.transports && h.transports.adb;
+        const usbmux = h.transports && h.transports.usbmux;
         const lan = h.transports && h.transports.lan_ws;
+        const bonjour = h.transports && h.transports.bonjour;
         state.lanUrls = Array.isArray(lan && lan.lan_urls) ? lan.lan_urls : [];
-        $('footAdb').innerHTML = adb && adb.enabled ? `<span class="state-on">:${adb.reverse_port}</span>` : 'off';
+        state.loopbackOnly = /^(127\.|\[::1\]:|localhost:)/.test(lan?.listen || '');
+        $('footAdb').innerHTML = adb && adb.enabled ? `<span class="state-on">:${Number(adb.reverse_port) || 0}</span>` : 'off';
+        if ($('footUsbmux')) {
+          $('footUsbmux').innerHTML = usbmux && usbmux.enabled ? '<span class="state-on">on</span>' : 'off';
+        }
         const lanLbl = state.lanUrls.length
           ? state.lanUrls[0].replace(/^wss?:\/\//, '').replace(/\/.*$/, '')
           : (lan && lan.listen ? lan.listen.replace('0.0.0.0', '*') : 'off');
         $('footLan').innerHTML = lan && lan.enabled ? `<span class="state-on">${esc(lanLbl)}</span>` : 'off';
+        if ($('footBonjour')) {
+          $('footBonjour').innerHTML = bonjour && bonjour.enabled ? '<span class="state-on">on</span>' : 'off';
+        }
         if (!$('qrModal').hidden) renderQrModal();
-      } catch (_) {}
+        return true;
+      } catch (_) {
+        return false;
+      }
     }
 
     function refreshOnlineUI() {
@@ -4484,24 +4720,71 @@
       );
       const n = state.peers.length;
       const connected = state.ws && state.ws.readyState === WebSocket.OPEN;
-      $('wsStatus').className = 'conn' + (connected ? ' ok' : '');
-      $('wsStatusText').textContent = connected ? `${n} online` : 'Reconnecting';
+      if (connected) {
+        $('wsStatus').className = 'conn ok';
+        const online = onlineCount();
+        $('wsStatusText').textContent = `${online} online` + (n > online ? ` · ${n - online} reconnecting` : '');
+      } else if (state.connError) {
+        $('wsStatus').className = 'conn err';
+        $('wsStatusText').textContent = state.connError.pill || 'Blocked';
+      } else {
+        $('wsStatus').className = 'conn';
+        $('wsStatusText').textContent = 'Reconnecting';
+      }
       renderTopology();
       renderHubPanel();
       if (state.tab === 'apps') { renderFileDrop(); renderVideoStream(); }
       if (state.tab === 'bench') renderBenchUi();
     }
 
+    let demoReplies = false;
+    let activeStream = null;
+    let activeRequests = null;
+
+    function syncReceivers() {
+      const btn = $('demoRepliesBtn');
+      btn.setAttribute('aria-pressed', String(demoReplies));
+      btn.textContent = demoReplies ? 'Disable demo replies' : 'Enable demo replies';
+      btn.classList.toggle('on', demoReplies);
+      if (state.ws?.readyState !== WebSocket.OPEN) return;
+      const channels = demoReplies ? ['echo', 'device_info'] : [];
+      if (state.tab === 'bench') channels.push('bench_echo', 'bench_sink');
+      const key = channels.join(',');
+      if (activeRequests !== key) {
+        wsSend({ action: 'subscribe', include_traffic: true, request_channels: channels });
+        activeRequests = key;
+      }
+      const scene = state.tab === 'apps' ? state.apps.scene : null;
+      const next = scene === 'file_drop' || scene === 'video_stream' ? scene : null;
+      if (activeStream === next) return;
+      if (activeStream) wsSend({ action: 'unregister_stream', ch: activeStream });
+      if (next) wsSend({ action: 'register_stream', ch: next });
+      activeStream = next;
+    }
+
     function connect() {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${location.host}/api/v1/control`);
+      if (state.reconnectTimer) {
+        clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = null;
+      }
+      if (location.protocol === 'file:') {
+        void refreshHealth();
+        return;
+      }
+      if (state.connError && state.connError.fatal) {
+        return;
+      }
+      let wasOpened = false;
+      const ws = new WebSocket(controlWsUrl());
       ws.binaryType = 'arraybuffer';
       state.ws = ws;
       ws.onopen = () => {
-        wsSend({ action: 'subscribe', include_traffic: true });
-        wsSend({ action: 'register_stream', ch: 'file_drop' });
-        wsSend({ action: 'register_stream', ch: 'video_stream' });
-        refreshHealth();
+        wasOpened = true;
+        state.wsFailStreak = 0;
+        clearConnError();
+        activeRequests = activeStream = null;
+        syncReceivers();
+        void refreshHealth();
         refreshOnlineUI();
       };
       ws.onclose = () => {
@@ -4512,8 +4795,33 @@
         stopVideoStreamSession();
         clearInboundBench();
         clearInboundEvents();
-        refreshOnlineUI();
-        setTimeout(connect, 1500);
+        const scheduleNext = () => {
+          if (state.connError && state.connError.fatal) return;
+          const delay = Math.min(10000, 1500 * Math.pow(2, Math.max(0, state.wsFailStreak - 1)));
+          state.reconnectTimer = setTimeout(connect, delay);
+        };
+        if (!wasOpened) {
+          state.wsFailStreak += 1;
+          void refreshHealth().then((healthOk) => {
+            if (state.connError && state.connError.fatal) return;
+            if (healthOk && state.wsFailStreak >= 2) {
+              setConnError({
+                code: 'WS_REJECTED',
+                pill: 'WS rejected',
+                title: 'Control WebSocket rejected before opening',
+                detail: `HTTP health succeeded but /api/v1/control upgrade failed. Pass ?token=<token>, --lan-control, or --allow-origin ${location.origin}.`,
+                fatal: true,
+                canRetry: true,
+              });
+              return;
+            }
+            refreshOnlineUI();
+            scheduleNext();
+          });
+        } else {
+          refreshOnlineUI();
+          scheduleNext();
+        }
       };
       ws.onmessage = (e) => {
         if (e.data instanceof ArrayBuffer) {
@@ -4526,8 +4834,15 @@
           const fdRec = state.apps.fdInbound.get(sid);
           if (fdRec) {
             fdRec.bytes += payload.byteLength;
-            if (fdRec.chunksBuf && fdRec.bytes <= MAX_FILEDROP_BYTES) fdRec.chunksBuf.push(payload.slice());
-            else fdRec.chunksBuf = null;
+            if (fdRec.chunksBuf && fdRec.bytes <= MAX_FILEDROP_BYTES) {
+              fdRec.chunksBuf.push(payload.slice());
+            } else if (fdRec.chunksBuf) {
+              fdRec.chunksBuf = null;
+              fdRec.oversized = true;
+              const notice = `${fdRec.filename} exceeded ${fmtBytes(MAX_FILEDROP_BYTES)} browser buffer; Save disabled`;
+              pushLog('ERR', 'file_drop', peerShort(fdRec.src), notice);
+              toast(notice);
+            }
             if (!state.apps.fdBusy) {
               $('fdActiveWrap').hidden = false;
               $('fdActiveTitle').textContent = `Receiving ${fdRec.filename} from ${peerShort(fdRec.src)}`;
@@ -4538,7 +4853,14 @@
           }
           return;
         }
-        const msg = JSON.parse(e.data);
+        let msg;
+        try {
+          msg = JSON.parse(e.data);
+        } catch (err) {
+          pushLog('ERR', '-', 'ws', `Invalid control JSON: ${err.message || err}`);
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
         switch (msg.event) {
           case 'peer_list':
             state.peers = msg.peers || [];
@@ -4556,15 +4878,20 @@
           case 'peer_offline':
             pushLog('DATA', 'offline', peerShort(msg.peer_id), 'Disconnected');
             state.peers = state.peers.filter((p) => p.peer_id !== msg.peer_id);
-            delete state.aliases[msg.peer_id];
+            state.aliases.delete(msg.peer_id);
             refreshOnlineUI();
             break;
           case 'message': {
             if (msg.ch === 'peer_alias') {
               try {
+                const sender = typeof msg.src === 'string' ? msg.src.trim() : '';
+                if (!sender || sender === 'pc') break;
                 const o = JSON.parse(msg.payload || '{}');
-                const pid = o.peer_id || msg.src;
-                if (pid && o.name) { state.aliases[pid] = o.name; refreshOnlineUI(); }
+                if (!o || typeof o !== 'object') break;
+                const claimed = typeof o.peer_id === 'string' ? o.peer_id.trim() : '';
+                if (claimed && claimed !== sender) break;
+                const name = typeof o.name === 'string' ? o.name.trim() : '';
+                if (name) { state.aliases.set(sender, name); refreshOnlineUI(); }
               } catch (_) {}
               break;
             }
@@ -4683,7 +5010,21 @@
           }
           case 'stream_close': {
             const sid = Number(msg.stream_id);
-            if (state.apps.vsInbound.has(sid)) { stopVideoStreamSession(); break; }
+            const fdOut = state.apps.fdOutbound.get(sid);
+            if (fdOut && !msg.ok) {
+              fdOut.cancelled = true;
+              fdOut.reason = msg.err_msg || msg.err_code || 'stream rejected/cancelled';
+              break;
+            }
+            if (state.apps.vsInbound.has(sid)) {
+              stopVideoStreamSession();
+              if (!msg.ok) {
+                const reason = `[${msg.err_code || 'ERR'}] ${msg.err_msg || 'video stream aborted'}`;
+                pushLog('ERR', 'video_stream', 'remote', reason);
+                toast(`Video stream closed: ${msg.err_msg || msg.err_code || 'aborted'}`);
+              }
+              break;
+            }
             const fdIn = state.apps.fdInbound.get(sid);
             if (fdIn) {
               state.apps.fdInbound.delete(sid);
@@ -4691,9 +5032,13 @@
               if (msg.ok) {
                 const mbps = (fdIn.bytes / (1024 * 1024)) / Math.max((performance.now() - fdIn.t0) / 1000, 0.001);
                 const blobUrl = fdIn.chunksBuf ? URL.createObjectURL(new Blob(fdIn.chunksBuf, { type: fdIn.mime })) : null;
-                state.apps.fdRecent.unshift({ direction: 'in', filename: fdIn.filename, mime: fdIn.mime, bytes: fdIn.bytes, mbps, peerLabel: peerShort(fdIn.src), blobUrl });
+                state.apps.fdRecent.unshift({ direction: 'in', filename: fdIn.filename, mime: fdIn.mime, bytes: fdIn.bytes, mbps, peerLabel: peerShort(fdIn.src), blobUrl, oversized: Boolean(fdIn.oversized) });
                 pushLog('STREAM', 'file_drop', peerShort(fdIn.src), `Received ${fdIn.filename} (${fmtBytes(fdIn.bytes)})`);
                 renderFileDrop();
+              } else {
+                const reason = `[${msg.err_code || 'ERR'}] ${msg.err_msg || 'stream aborted'}`;
+                pushLog('ERR', 'file_drop', peerShort(fdIn.src), `Failed ${fdIn.filename}: ${reason}`);
+                toast(`File Drop failed: ${msg.err_msg || msg.err_code || 'stream aborted'}`);
               }
             }
             break;
@@ -4706,15 +5051,30 @@
             else c.reject(new Error(`[${msg.err_code}] ${msg.err_msg}`));
             break;
           }
-          case 'error':
-            pushLog('ERR', '-', 'daemon', `[${msg.err_code}] ${msg.err_msg}`);
+          case 'error': {
+            if (demoReplies && msg.conflicting_requests?.some((ch) => ch === 'echo' || ch === 'device_info')) {
+              demoReplies = false;
+              syncReceivers();
+            }
+            const errText = `[${msg.err_code || 'ERR'}] ${msg.err_msg || 'Daemon error'}`;
+            pushLog('ERR', '-', 'daemon', errText);
+            toast(errText);
+            if (state.tab === 'hub') {
+              pushHubFeed({ kind: 'ERR', ch: '-', peer: 'daemon', text: errText, err: true });
+            }
             break;
+          }
         }
       };
     }
 
     // ---------- Event Wiring ----------
     function wire() {
+      $('connAlertRetry').addEventListener('click', () => {
+        state.wsFailStreak = 0;
+        clearConnError();
+        connect();
+      });
       $('themeBtn').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark', true));
       $('qrPairBtn').addEventListener('click', () => openQrModal());
       $('qrCloseBtn').addEventListener('click', () => closeQrModal());
@@ -4739,6 +5099,10 @@
       });
 
       // Hub
+      $('demoRepliesBtn').addEventListener('click', () => {
+        demoReplies = !demoReplies;
+        syncReceivers();
+      });
       $('topoAllBtn').addEventListener('click', () => selectHubTarget('*', true));
       $('topoSvg').addEventListener('click', (e) => {
         const g = e.target.closest('[data-node-peer]');
@@ -4963,7 +5327,7 @@
     applyTheme(state.theme, false);
     wire();
     renderApiDocs();
-    connect();
+    void refreshHealth().then(connect);
   </script>
 </body>
 </html>

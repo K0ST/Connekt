@@ -612,6 +612,7 @@ async fn on_usb_disconnect_grace_window_resumes_stream_and_rpc_after_offline_gap
 
     // Wait 200ms while offline AND keep writing the remaining chunks + firing an RPC during the gap!
     tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(hub.peer_connection_counts().await, (0, 1));
     let rpc_hub = hub.clone();
     let rpc_task = tokio::spawn(async move {
         rpc_hub
@@ -647,6 +648,7 @@ async fn on_usb_disconnect_grace_window_resumes_stream_and_rpc_after_offline_gap
     )
     .await;
     assert!(lan.ack.resumed, "reconnecting within grace window must return resumed=true");
+    assert_eq!(hub.peer_connection_counts().await, (1, 0));
 
     let mut saw_close = false;
     let mut saw_rpc = false;
@@ -868,12 +870,28 @@ async fn new_session_id_and_grace_expiry_cleanly_abort_stale_sessions() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     usb_old.disconnect.cancel();
     drop(usb_old.stream);
+    // Wait until the disconnected USB link has exited active links (entered suspended grace state)
+    // before the restarted app connects over LAN with a brand-new session_id.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if hub
+                .get_peer("phone5/b")
+                .await
+                .is_none_or(|p| p.transports.is_empty())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("disconnected USB link must leave active transports");
 
     let mut usb_new = connect_reliable_pipe(
         &hub,
         "phone5/b",
         "sess-restarted",
-        TransportKind::Lan,
+        TransportKind::Adb,
         0,
         None,
         None,

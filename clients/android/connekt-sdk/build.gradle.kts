@@ -22,10 +22,12 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    sourceSets["test"].java.srcDir(rootProject.file("api-parity-contract/src"))
 }
 
 dependencies {
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")

@@ -1,5 +1,11 @@
-package dev.mobra.connekt
+package dev.mobra.connekt.session
 
+import dev.mobra.connekt.ConnektConfig
+import dev.mobra.connekt.ConnektException
+import dev.mobra.connekt.ErrorCode
+import dev.mobra.connekt.NoopConnektLogger
+import dev.mobra.connekt.Payload
+import dev.mobra.connekt.TransportController
 import dev.mobra.connekt.internal.LocalIdentity
 import dev.mobra.connekt.internal.SessionManager
 import dev.mobra.connekt.protocol.ConnectionState
@@ -8,7 +14,11 @@ import dev.mobra.connekt.protocol.FrameType
 import dev.mobra.connekt.protocol.ProtocolConstants
 import dev.mobra.connekt.protocol.RouteHeader
 import dev.mobra.connekt.protocol.TransportKind
+import dev.mobra.connekt.transport.AdbTransportClient
 import dev.mobra.connekt.transport.FrameConnection
+import dev.mobra.connekt.transport.FrameTransportClient
+import dev.mobra.connekt.transport.StreamConnection
+import dev.mobra.connekt.transport.StreamTransportClient
 import dev.mobra.connekt.transport.TransportClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +32,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -84,7 +96,7 @@ class SessionManagerTest {
     private class ScriptedTransport(
         override val kind: TransportKind,
         private val connections: MutableList<InMemoryConnection>,
-    ) : TransportClient {
+    ) : FrameTransportClient {
         override suspend fun connect(): FrameConnection {
             synchronized(connections) {
                 if (connections.isEmpty()) {
@@ -336,5 +348,80 @@ class SessionManagerTest {
         assertEquals(false, session.post(ProtocolConstants.PEER_PC, "log", "offline-again".toByteArray()))
 
         session.stop()
+    }
+
+    @Test
+    fun customTransportExchangesFramesAndInvalidRegistrationPreservesTheLink() = runBlocking {
+        ServerSocket(0).use { server ->
+            server.soTimeout = 3_000
+            val session = SessionManager(testIdentity, testConfig, emptyList())
+            val controller = TransportController({ 0 }, session::replaceTransport, session::removeTransport)
+            session.onRequest("echo") { Payload.of("got ${it.text}") }
+            session.start()
+            try {
+                controller.register(object : StreamTransportClient {
+                    override val kind = TransportKind.RELAY
+                    override suspend fun connect(): StreamConnection {
+                        val socket = Socket("127.0.0.1", server.localPort)
+                        return object : StreamConnection {
+                            override val input = socket.getInputStream()
+                            override val output = socket.getOutputStream()
+                            override fun close() = socket.close()
+                        }
+                    }
+                })
+                server.accept().use { socket ->
+                    socket.soTimeout = 3_000
+                    val input = socket.getInputStream()
+                    val output = socket.getOutputStream()
+                    assertEquals(FrameType.HELLO, Frame.readFrom(input)?.type)
+                    Frame.writeTo(output, Frame.withJsonHeader(
+                        FrameType.HELLO_ACK,
+                        """{"hub_id":"pc","accepted_peer_id":"abcd1234/com.test.app"}""",
+                    ))
+                    withTimeout(2_000L) { session.connectionState.first { it is ConnectionState.Connected } }
+                    val invalid = object : TransportClient { override val kind = TransportKind.RELAY }
+                    val error = runCatching { controller.register(invalid) }.exceptionOrNull()
+                    assertTrue(error is IllegalArgumentException)
+                    Frame.writeTo(output, Frame.withJsonHeader(
+                        FrameType.REQ, """{"src":"pc","ch":"echo"}""", "hello".toByteArray(), reqId = 23,
+                    ))
+                    val response = checkNotNull(Frame.readFrom(input))
+                    assertEquals(FrameType.RESP, response.type)
+                    assertEquals(23, response.reqId)
+                    assertEquals("got hello", String(response.payload))
+                    controller.remove(TransportKind.RELAY)
+                    assertEquals(-1, input.read())
+                }
+            } finally {
+                session.stop()
+            }
+        }
+    }
+
+    @Test
+    fun handshakeTimeoutAndStopInterruptAnUnlimitedSocketRead() {
+        for (stopEarly in listOf(false, true)) {
+            ServerSocket(0).use { server ->
+                server.soTimeout = 3_000
+                val session = SessionManager(
+                    testIdentity,
+                    testConfig.copy(handshakeTimeoutMs = if (stopEarly) 30_000L else 250L),
+                    listOf(AdbTransportClient(port = server.localPort, readTimeoutMs = 0)),
+                )
+                session.start()
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 2_000
+                        val input = socket.getInputStream()
+                        assertEquals(FrameType.HELLO, Frame.readFrom(input)?.type)
+                        if (stopEarly) session.stop()
+                        assertEquals("The waiting socket must be closed", -1, input.read())
+                    }
+                } finally {
+                    session.stop()
+                }
+            }
+        }
     }
 }

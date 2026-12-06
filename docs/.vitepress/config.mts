@@ -54,6 +54,7 @@ export default defineConfig({
           { text: 'Unified API Contract', link: '/api' },
           { text: 'Wire Protocol (CK v1)', link: '/protocol' },
           { text: 'PC Control API', link: '/control-api' },
+          { text: 'Security Policy', link: 'https://github.com/K0ST/Connekt/blob/main/SECURITY.md' },
         ],
       },
       {
@@ -94,6 +95,7 @@ export default defineConfig({
           { text: 'Unified API Contract', link: '/api' },
           { text: 'Wire Protocol (CK v1)', link: '/protocol' },
           { text: 'PC Control API', link: '/control-api' },
+          { text: 'Security Policy', link: 'https://github.com/K0ST/Connekt/blob/main/SECURITY.md' },
         ],
       },
     ],

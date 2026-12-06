@@ -75,9 +75,14 @@ def spawn_daemon(
     no_bonjour: bool = False,
     adb_reverse_port: Optional[int] = None,
     startup_timeout: float = 10.0,
+    token: Optional[str] = None,
+    app_id: Optional[str] = None,
 ) -> ManagedDaemon:
     """Spawns `connekt-hub` with `--ready-json`, waits for readiness, and connects `ConnektClient`."""
     cmd: List[str] = [binary_path, "--listen", listen, "--ready-json"]
+    app_id = (app_id or "").strip()
+    if app_id:
+        cmd.extend(["--app-id", app_id])
     if no_adb:
         cmd.append("--no-adb")
     if no_usbmux:
@@ -90,6 +95,9 @@ def spawn_daemon(
         cmd.append("--no-bonjour")
     if adb_reverse_port is not None:
         cmd.extend(["--adb-reverse-port", str(adb_reverse_port)])
+    explicit_token = token.strip() if isinstance(token, str) else ""
+    if explicit_token:
+        cmd.extend(["--auth-token", explicit_token])
 
     try:
         proc = subprocess.Popen(
@@ -191,10 +199,19 @@ def spawn_daemon(
             f"connekt-hub did not report ready within {startup_timeout}s{detail}",
         )
 
-    client = ConnektClient(base_url=ready_info["http_url"])
+    effective_token = explicit_token or ready_info.get("auth_token")
+    client = ConnektClient(base_url=ready_info["http_url"], token=effective_token,
+                           app_id=app_id or ready_info.get("app_id"))
     try:
-        connect_timeout = max(0.5, deadline - time.monotonic())
-        client.connect(timeout=min(startup_timeout, connect_timeout) if startup_timeout > 0 else 0.5)
+        if app_id and ready_info.get("app_id") != app_id:
+            raise ConnektError("APP_ID_MISMATCH", "The started Hub did not accept this app ID")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise ConnektError(
+                "TIMEOUT",
+                f"connekt-hub startup timed out before control connect ({startup_timeout}s)",
+            )
+        client.connect(timeout=remaining)
     except Exception:
         client.close()
         _terminate_and_reap(proc, graceful=False)

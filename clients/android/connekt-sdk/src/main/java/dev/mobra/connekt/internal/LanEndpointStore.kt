@@ -13,7 +13,9 @@ import org.json.JSONArray
 internal class LanEndpointStore(
     context: Context? = null,
     private val persist: Boolean = true,
+    appId: String? = null,
 ) {
+    private val key = cacheKey(appId)
     private val prefs = if (persist && context != null) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     } else {
@@ -46,15 +48,22 @@ internal class LanEndpointStore(
         remember(listOf(url))
     }
 
+    @Synchronized
+    fun forget(url: String) {
+        if (url !in cached) return
+        cached = cached - url
+        saveToPrefs(cached)
+    }
+
     /** Clears both in-memory and persisted LAN URLs. */
     @Synchronized
     fun clear() {
         cached = emptyList()
-        prefs?.edit()?.remove(KEY_URLS)?.apply()
+        prefs?.edit()?.remove(key)?.apply()
     }
 
     private fun loadFromPrefs(): List<String> {
-        val raw = prefs?.getString(KEY_URLS, null) ?: return emptyList()
+        val raw = prefs?.getString(key, null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -68,13 +77,18 @@ internal class LanEndpointStore(
 
     private fun saveToPrefs(urls: List<String>) {
         val p = prefs ?: return
-        p.edit().putString(KEY_URLS, JSONArray(urls).toString()).apply()
+        p.edit().putString(key, JSONArray(urls).toString()).apply()
     }
 
     companion object {
         private const val PREFS_NAME = "connekt_sdk_lan"
         private const val KEY_URLS = "lan_urls"
         private const val MAX_URLS = 4
+
+        internal fun cacheKey(appId: String?): String {
+            val id = appId.orEmpty().trim()
+            return if (id.isEmpty()) KEY_URLS else "$KEY_URLS:$id"
+        }
 
         internal fun isValidWsUrl(url: String): Boolean {
             return (url.startsWith("ws://") || url.startsWith("wss://")) && url.length > 8

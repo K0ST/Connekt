@@ -43,6 +43,6 @@ class ConnektClient private constructor() {
         ): ConnektClient = instance
 
         @JvmStatic
-        fun getInstance(): ConnektClient = instance
+        fun getInstance(): ConnektClient? = instance
     }
 }

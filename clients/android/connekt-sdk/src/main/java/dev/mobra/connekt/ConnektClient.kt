@@ -2,6 +2,8 @@ package dev.mobra.connekt
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
 import dev.mobra.connekt.internal.IdentityStore
 import dev.mobra.connekt.internal.LanEndpointStore
 import dev.mobra.connekt.internal.SessionManager
@@ -45,21 +47,37 @@ class ConnektClient private constructor(
         readTimeoutMsProvider = { config.readTimeoutMs },
         replaceFn = { session.replaceTransport(it) },
         removeFn = { session.removeTransport(it) },
-        rememberLanUrlFn = { session.rememberLanUrl(it) },
         cachedLanUrlsFn = { session.cachedLanUrls() },
         clearLanCacheFn = { session.clearLanCache() },
     )
 
-    internal fun rememberLanUrlInternal(url: String) = session.rememberLanUrl(url)
-
     internal val defaultRequestTimeoutMs: Long
         get() = config.defaultRequestTimeoutMs
+
+    // Providers run before Application.onCreate. Make the client available for early listener
+    // registration, but let an explicit init or stop cancel the first network connection.
+    private var autoStartPending = false
+
+    private fun scheduleAutoStart() {
+        autoStartPending = true
+        Handler(Looper.getMainLooper()).post {
+            synchronized(this) {
+                if (autoStartPending) {
+                    autoStartPending = false
+                    start()
+                }
+            }
+        }
+    }
 
     /** Starts background transport loops. Safe to call multiple times. */
     fun start() = session.start()
 
     /** Stops all active connections and background reconnect loops. */
-    fun stop() = session.stop()
+    fun stop() {
+        synchronized(this) { autoStartPending = false }
+        session.stop()
+    }
 
     /** Returns a channel-scoped handle exposing `post`, `send`, `request`, `onMessage`, and `onRequest`. */
     fun channel(name: String): ConnektChannel = ConnektChannel(name) { this }
@@ -133,7 +151,7 @@ class ConnektClient private constructor(
         internal fun initAuto(context: Context, config: ConnektConfig) {
             synchronized(this) {
                 if (defaultInstance != null) return
-                defaultInstance = create(context, config).also { it.start() }
+                defaultInstance = create(context, config).also { it.scheduleAutoStart() }
                 autoInitialized = true
             }
         }
@@ -154,11 +172,15 @@ class ConnektClient private constructor(
             return synchronized(this) {
                 val existing = defaultInstance
                 if (existing != null && !autoInitialized) {
+                    check(existing.config.appId.orEmpty().trim() == config.appId.orEmpty().trim()) {
+                        "Connekt is already initialized with a different appId. Use ConnektClient.create for another appId."
+                    }
                     return existing
                 }
+                val next = create(context, config, extraTransports)
                 existing?.stop()
                 autoInitialized = false
-                create(context, config, extraTransports).also {
+                next.also {
                     defaultInstance = it
                     it.start()
                 }
@@ -175,7 +197,7 @@ class ConnektClient private constructor(
         ): ConnektClient {
             val appCtx = context.applicationContext
             val identity = IdentityStore.load(appCtx, config.appName)
-            val lanStore = LanEndpointStore(appCtx, persist = config.rememberLastLanUrl)
+            val lanStore = LanEndpointStore(appCtx, persist = config.rememberLastLanUrl, appId = config.appId)
             val multicastLockProvider: () -> WifiManager.MulticastLock? = {
                 runCatching {
                     val wifi = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -189,7 +211,7 @@ class ConnektClient private constructor(
                     discoveryPort = config.lanDiscoveryPort,
                     readTimeoutMs = config.readTimeoutMs,
                     candidateUrlsProvider = { lanStore.load() },
-                    onConnectedUrl = { url -> lanStore.promote(url) },
+                    appId = config.appId.orEmpty().trim(),
                     multicastLockProvider = multicastLockProvider,
                 )
             }

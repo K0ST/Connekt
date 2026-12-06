@@ -104,6 +104,8 @@ make server           # Hub + Web Debugger (:9527) & H5 Companion (/m)
 make server-headless  # Headless Hub / Sidecar only (no Web UI)
 ```
 
+> **Security default & shutdown**: Control routes (`/`, `/api/v1/*`, `/api/v1/control`) are **loopback-only** with strict `Origin` checks by default (open `http://127.0.0.1:9527/` rather than `file://`), while device routes (`/ws`, `/sdk/connekt-peer.js`, `/m`) stay open on LAN. Pass `--lan-control` / `--auth-token` / `--allow-origin` for authenticated LAN Control access (see [`docs/control-api.md`](docs/control-api.md) and [`SECURITY.md`](SECURITY.md)). `connekt-hub` handles `SIGINT` and Unix `SIGTERM` cleanly, tearing down Bonjour children and `adb reverse` tunnels before exit.
+
 ### 2. Connect a Device (Mobile & Web Peers)
 
 > Peer SDKs target the PC Hub by default (`Target.PC` / `Target.pc`).
@@ -161,11 +163,14 @@ Connekt.channel("telemetry").post("""{"fps":60}""")
 val response = Connekt.channel("echo").request("ping")
 
 // 3. Binary Stream
-Connekt.channel("files")
-    .openStream(meta = mapOf("mime" to "image/png"))
-    .use { stream ->
-        stream.writeFrom(file.inputStream())
-    }
+val out = Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png"))
+try {
+    file.inputStream().use { out.writeFrom(it) }
+    out.close()
+} catch (t: Throwable) {
+    out.abort("File transfer failed")
+    throw t
+}
 ```
 
 </details>
@@ -368,8 +373,32 @@ make demo-ios       # Open iOS demo in Xcode (or `make ios-sim` for Simulator)
 ## Development & Verification
 
 ```bash
-make check          # Build & test Rust, TS, Python, Android, and iOS SwiftPM
+make check          # Build & test Rust, TS, Python, Android (+No-Op), and iOS SwiftPM
 make release-local  # Package & consumer-verify every SDK locally
+make docs-build     # Build VitePress documentation site
+```
+
+Run individual categorized test suites per component:
+
+```bash
+# Rust Hub & Core (protocol_interop, session_reliability, request_lifecycle, limits_and_backpressure, stream_integration, security_policy, process_lifecycle)
+cargo test --manifest-path server/Cargo.toml --workspace --locked
+cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features --locked
+
+# TypeScript / JS (unit-only: protocol, connection, streams, web-demo-security; or full Hub-backed `npm test`)
+(cd clients/js && npm run test:unit)
+(cd clients/js && npm test)
+
+# Python (connection lifecycle, stream isolation, sidecar E2E)
+(cd clients/python && PYTHONPATH=. python3 -m unittest discover -s tests -v)
+
+# Android SDK + No-Op parity contract + API 21 Lint
+./clients/android/gradlew -p clients/android \
+  :connekt-sdk:testDebugUnitTest :connekt-sdk:lintDebug \
+  :connekt-sdk-no-op:testDebugUnitTest :connekt-sdk-no-op:lintDebug :connekt-sdk-no-op:compileReleaseKotlin --no-daemon
+
+# iOS / macOS SwiftPM (Connekt & ConnektNoOp)
+swift test --package-path . && swift test --package-path clients/ios
 ```
 
 ### Repository Structure
@@ -401,7 +430,8 @@ Full guides, SDK tutorials, and searchable API references are hosted at **[conne
 - **[Getting Started](https://connekt.mobra.dev/guide/getting-started)** & **[Architecture & Failover](https://connekt.mobra.dev/guide/architecture)**
 - **[Unified API Contract](https://connekt.mobra.dev/api)** ([`docs/api.md`](docs/api.md)) — Cross-platform API across all 6 targets.
 - **[Wire Protocol Specification](https://connekt.mobra.dev/protocol)** ([`docs/protocol.md`](docs/protocol.md)) — Compact binary framing, header layout, and stream lifecycle.
-- **[PC Control API](https://connekt.mobra.dev/control-api)** ([`docs/control-api.md`](docs/control-api.md)) — REST endpoints, `/api/v1/control` WS events, and binary streams.
+- **[PC Control API](https://connekt.mobra.dev/control-api)** ([`docs/control-api.md`](docs/control-api.md)) — REST endpoints, `/api/v1/control` WS events, auth/CORS flags, and binary streams.
+- **[Security Policy](SECURITY.md)** — Loopback-only Control default, LAN Bearer auth, Origin enforcement, USB trust precedence, and vulnerability reporting.
 - **SDK Guides**: **[iOS](https://connekt.mobra.dev/sdks/ios)** · **[Android](https://connekt.mobra.dev/sdks/android)** · **[TypeScript & Web](https://connekt.mobra.dev/sdks/typescript)** · **[Python](https://connekt.mobra.dev/sdks/python)** · **[Rust](https://connekt.mobra.dev/sdks/rust)**
 
 ---

@@ -5,7 +5,7 @@ public final class Subscription: @unchecked Sendable {
     private let lock = NSLock()
     private var onCancel: (@Sendable () -> Void)?
 
-    public init(_ onCancel: @escaping @Sendable () -> Void) {
+    public init(_ onCancel: @escaping @Sendable () -> Void = {}) {
         self.onCancel = onCancel
     }
 

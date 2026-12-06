@@ -15,18 +15,33 @@ dependencies {
 }
 ```
 
+The exact same `ConnektConfig` initialization code — including reliable failover options (`sessionResumeTimeoutMs`, `replayMaxBytes`, `ackStallTimeoutMs`) — compiles unchanged in both Debug and Release builds (in Release, all calls are zero-overhead no-ops):
+
+```kotlin
+Connekt.init(
+    context = this,
+    config = ConnektConfig(
+        enableLan = true,
+        lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
+        sessionResumeTimeoutMs = 10_000L,
+        replayMaxBytes = 4 * 1024 * 1024,
+        ackStallTimeoutMs = 800L,
+    ),
+)
+```
+
 ### What CI Verifies Automatically on Every Release
 - Zero `<uses-permission>` entries in `connekt-sdk-no-op`'s merged `AndroidManifest.xml`.
 - Zero `ConnektInitProvider` (`ContentProvider`) entries.
 - Zero `kotlinx-coroutines-android` dependency.
-- 100% compile-time API parity with `dev.mobra.connekt:connekt-sdk` (verified by compiling `examples/android-demo`'s `appARelease` build against `connekt-sdk-no-op`).
+- 100% compile-time API & `ConnektConfig` parity across all app-facing public types (low-level wire/transport implementation types such as `Frame`, `FrameConnection`, `AdbTransportClient`, `LanWsTransportClient`, and `DiscoveredHub` are `internal` to `connekt-sdk`, keeping the public surface matched 1:1 with `connekt-sdk-no-op` — verified via shared `PublicApiParityContractTest` in both `:connekt-sdk` and `:connekt-sdk-no-op` plus compiling `examples/android-demo`'s `appARelease` build against `connekt-sdk-no-op`).
 
 ## iOS (`ConnektNoOp`)
 
 Both products are exported from the root [Package.swift](https://github.com/K0ST/Connekt/blob/main/Package.swift):
 
 - **`Connekt`** — Full USB (`usbmuxd`) + optional LAN SDK, bundled with Apple's required `PrivacyInfo.xcprivacy`.
-- **`ConnektNoOp`** — Pure stub target mirroring every public type, method, and property with zero `Network.framework` sockets or background queues.
+- **`ConnektNoOp`** — Pure stub target mirroring every public type, `ConnektConfig` property, method, and callback signature with zero `Network.framework` sockets or background queues.
 
 ### Conditional Linking in Swift / Xcode
 
@@ -39,11 +54,17 @@ import Connekt
 import ConnektNoOp
 #endif
 
-// Identical call sites everywhere in your app:
-Connekt.start()
+// Identical call sites and configuration everywhere in your app:
+Connekt.start { config in
+    config.enableLan = true
+    config.lanAutoSwitch = .hotStandby
+    config.sessionResumeTimeoutMs = 10_000
+    config.replayMaxBytes = 4 * 1024 * 1024
+    config.ackStallTimeoutMs = 800
+}
 Connekt.channel("telemetry").post("ready")
 ```
 
 ::: tip SwiftPM Contract Testing
-`ConnektNoOpTests` runs in CI on every commit to guarantee `ConnektNoOp` stays 100% signature-compatible with `Connekt`.
+`ConnektNoOpTests` runs in CI on every commit to guarantee `ConnektNoOp` stays 100% signature- and config-compatible with `Connekt`.
 :::

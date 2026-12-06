@@ -117,6 +117,14 @@ data class IncomingRequest(
         get() = payload.text
 }
 
+// Android JSONObject.getString coerces numbers and JSON null into strings.
+internal fun JSONObject.readAppId(): String {
+    if (!has("app_id")) return ""
+    val id = get("app_id")
+    require(id is String) { "app_id must be a string" }
+    return id.trim()
+}
+
 internal data class HelloHeader(
     val peerId: String,
     val deviceId: String,
@@ -133,6 +141,7 @@ internal data class HelloHeader(
     val sessionId: String = "",
     val caps: List<String> = emptyList(),
     val lastRxSeq: Long = 0L,
+    val appId: String = "",
 ) {
     fun toJsonString(): String {
         return JSONObject().apply {
@@ -140,6 +149,7 @@ internal data class HelloHeader(
             put("device_id", deviceId)
             put("package_name", packageName)
             put("app_name", appName)
+            if (appId.isNotEmpty()) put("app_id", appId)
             put("process_name", processName)
             put("pid", pid)
             put("platform", platform)
@@ -164,6 +174,7 @@ internal data class HelloAckHeader(
     val caps: List<String> = emptyList(),
     val lastRxSeq: Long = 0L,
     val resumed: Boolean = false,
+    val appId: String = "",
 ) {
     val supportsReliableFailover: Boolean
         get() = caps.contains(ProtocolConstants.CAP_RELIABLE_FAILOVER)
@@ -194,6 +205,7 @@ internal data class HelloAckHeader(
                 caps = parsedCaps,
                 lastRxSeq = obj.optLong("last_rx_seq", 0L),
                 resumed = obj.optBoolean("resumed", false),
+                appId = obj.readAppId(),
             )
         }
     }

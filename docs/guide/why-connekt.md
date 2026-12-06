@@ -11,7 +11,8 @@ Cross-device communication between desktops, phones, and browsers is still surpr
 ### 1. USB Speed + Wireless Resilience
 - **Android**: Connects automatically through `ADB reverse` — no root access, no manual `adb forward` commands, and zero interference with `adb logcat` or Android Studio.
 - **iOS**: Bridges over native `usbmuxd` USB loopback, with optional LAN WebSocket + Bonjour discovery (`enableLan = false` by default so pure USB debug builds never trigger unexpected iOS Local Network permission dialogs).
-- **Hot-Standby Failover**: When both USB and LAN are active, Connekt prefers USB for minimum latency and automatically promotes the already-warm LAN link the instant you unplug the cable.
+- **Zero-Loss Hot-Standby Failover**: When both USB and LAN are active, Connekt prefers USB for minimum latency and promotes the warm LAN link with sequence replay (`4 MiB` replay buffer, `800ms` stall detection, `10s` offline grace window) so in-flight RPCs and streams survive unplugs with zero dropped frames.
+- **Safe by Default**: `connekt-hub` restricts Control routes (`/`, `/api/v1/*`, `/api/v1/control`) to loopback clients with strict `Origin` checks unless you opt into `--lan-control` / `--auth-token`, protects USB sessions against LAN hijacking, and enforces TLS hostname verification on Android `wss://`.
 
 <ThemeDiagram name="failover" />
 

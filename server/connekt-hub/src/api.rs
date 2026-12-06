@@ -1,4 +1,5 @@
 use crate::DaemonState;
+use connekt_core::protocol::DEFAULT_MAX_PAYLOAD_LEN;
 use connekt_core::{ConnektError, ErrorCode, IntoTargets, PeerInfo, Targets};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -21,22 +22,80 @@ pub enum PayloadEncoding {
     Base64,
 }
 
-/// Decodes a JSON payload string into raw bytes according to `encoding`.
+/// Maximum standard base64 string length that can decode to at most `DEFAULT_MAX_PAYLOAD_LEN` bytes.
+const MAX_BASE64_PAYLOAD_CHARS: usize = DEFAULT_MAX_PAYLOAD_LEN.div_ceil(3) * 4;
+
+/// Decodes a JSON payload string into raw bytes according to `encoding`, enforcing the wire
+/// protocol's `DEFAULT_MAX_PAYLOAD_LEN` (16 MiB) limit on the decoded payload bytes.
 pub fn decode_payload(raw: &str, encoding: PayloadEncoding) -> Result<Bytes, (ErrorCode, String)> {
     match encoding {
-        PayloadEncoding::Utf8 => Ok(Bytes::copy_from_slice(raw.as_bytes())),
-        PayloadEncoding::Base64 => BASE64
-            .decode(raw)
-            .map(Bytes::from)
-            .map_err(|e| (ErrorCode::InvalidRequest, format!("invalid base64 payload: {e}"))),
+        PayloadEncoding::Utf8 => {
+            if raw.len() > DEFAULT_MAX_PAYLOAD_LEN {
+                return Err((
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "payload length {} exceeds max frame payload limit {}",
+                        raw.len(),
+                        DEFAULT_MAX_PAYLOAD_LEN
+                    ),
+                ));
+            }
+            Ok(Bytes::copy_from_slice(raw.as_bytes()))
+        }
+        PayloadEncoding::Base64 => {
+            if raw.len() > MAX_BASE64_PAYLOAD_CHARS {
+                return Err((
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "base64 payload length {} exceeds max frame payload limit {}",
+                        raw.len(),
+                        DEFAULT_MAX_PAYLOAD_LEN
+                    ),
+                ));
+            }
+            let decoded = BASE64
+                .decode(raw)
+                .map_err(|e| (ErrorCode::InvalidRequest, format!("invalid base64 payload: {e}")))?;
+            if decoded.len() > DEFAULT_MAX_PAYLOAD_LEN {
+                return Err((
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "decoded payload length {} exceeds max frame payload limit {}",
+                        decoded.len(),
+                        DEFAULT_MAX_PAYLOAD_LEN
+                    ),
+                ));
+            }
+            Ok(Bytes::from(decoded))
+        }
     }
 }
 
-/// Encodes raw bytes into `(encoding, string)`, using `utf8` when valid UTF-8 and falling back to `base64`.
+/// JSON escaping can expand a single control byte to six bytes. Reserve space for
+/// the envelope, source and channel, and use base64 if escaped UTF-8 would overflow.
+fn fits_json_text(bytes: &[u8]) -> bool {
+    const ROOM: usize = crate::MAX_DAEMON_MESSAGE_BYTES - 1024 * 1024;
+    if bytes.len() <= ROOM / 6 {
+        return true;
+    }
+    let mut len = bytes.len();
+    for &byte in bytes {
+        len += match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 1,
+            0..=31 => 5,
+            _ => 0,
+        };
+        if len > ROOM {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn encode_payload(bytes: &[u8]) -> (PayloadEncoding, String) {
     match std::str::from_utf8(bytes) {
-        Ok(text) => (PayloadEncoding::Utf8, text.to_string()),
-        Err(_) => (PayloadEncoding::Base64, BASE64.encode(bytes)),
+        Ok(text) if fits_json_text(bytes) => (PayloadEncoding::Utf8, text.to_string()),
+        _ => (PayloadEncoding::Base64, BASE64.encode(bytes)),
     }
 }
 
@@ -56,12 +115,14 @@ pub fn map_error(err: ConnektError) -> (ErrorCode, String) {
 
 #[derive(Serialize)]
 pub struct HealthResponse {
+    pub app_id: String,
     pub status: &'static str,
     pub version: &'static str,
     pub web_ui: bool,
     pub uptime_ms: u64,
     pub transports: TransportsHealth,
     pub online_peers: usize,
+    pub reconnecting_peers: usize,
 }
 
 #[derive(Serialize)]
@@ -103,7 +164,9 @@ pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthRespons
     } else {
         Vec::new()
     };
+    let (online_peers, reconnecting_peers) = state.hub.peer_connection_counts().await;
     Json(HealthResponse {
+        app_id: state.hub.app_id().to_owned(),
         status: "ok",
         version: DAEMON_VERSION,
         web_ui: cfg!(feature = "web-ui"),
@@ -129,7 +192,8 @@ pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthRespons
                 enabled: state.config.bonjour_enabled,
             },
         },
-        online_peers: state.hub.peer_count().await,
+        online_peers,
+        reconnecting_peers,
     })
 }
 
@@ -324,5 +388,20 @@ pub async fn send_request(
                 }),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    #[test]
+    fn large_control_character_payload_fits_the_websocket_envelope() {
+        let raw = vec![0; 6 * 1024 * 1024];
+        let (encoding, text) = encode_payload(&raw);
+        assert_eq!(encoding, PayloadEncoding::Base64);
+        assert!(text.len() < crate::MAX_DAEMON_MESSAGE_BYTES);
+        assert_eq!(decode_payload(&text, encoding).unwrap(), raw);
+        assert!(fits_json_text(&vec![b'a'; DEFAULT_MAX_PAYLOAD_LEN]));
     }
 }

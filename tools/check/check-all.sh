@@ -7,7 +7,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "==> [1/7] Checking pure-ASCII source files and Web Demo / SDK JS syntax..."
+echo "==> [1/7] Building the browser SDK and checking source files and Web Demo syntax..."
+node tools/release/build-js.mjs
+if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+  git diff --exit-code -- server/connekt-hub/assets/connekt-peer.js
+fi
 python3 - <<'PY'
 import pathlib, re, subprocess, sys, tempfile
 
@@ -56,20 +60,21 @@ echo "==> [2/7] Running Rust server workspace tests (full + headless connekt-hub
 cargo test --manifest-path server/Cargo.toml --workspace
 cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features
 
-echo "==> [3/7] Building connekt-hub binary and compiling @connekt/client dist..."
+echo "==> [3/7] Building connekt-hub binary for client tests..."
 cargo build --manifest-path server/Cargo.toml -p connekt-hub
-node tools/release/build-js.mjs
 
-echo "==> [4/7] Running JS/TS SDK (Control & Peer) tests..."
-(cd clients/js && node --experimental-strip-types --test test/client.test.ts test/peer.test.ts)
+echo "==> [4/7] Running JS/TS SDK (Control, Peer, Protocol, Streams & Security) tests..."
+(cd clients/js && npm test)
 
 echo "==> [5/7] Running Python SDK Sidecar integration tests..."
-(cd clients/python && PYTHONPATH=. python3 -m unittest discover -s tests -v)
+(cd clients/python && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m unittest discover -s tests -v)
 
-echo "==> [6/7] Running Android SDK unit tests, Lint (API 21 check), No-Op compile, and standalone Demo APKs..."
+echo "==> [6/7] Running Android SDK unit tests, Lint (API 21 check), No-Op parity/lint/compile, and standalone Demo APKs..."
 ./clients/android/gradlew -p clients/android \
   :connekt-sdk:testDebugUnitTest \
   :connekt-sdk:lintDebug \
+  :connekt-sdk-no-op:testDebugUnitTest \
+  :connekt-sdk-no-op:lintDebug \
   :connekt-sdk-no-op:compileReleaseKotlin \
   --no-daemon
 ./examples/android-demo/gradlew -p examples/android-demo \

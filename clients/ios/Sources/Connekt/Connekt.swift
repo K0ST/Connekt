@@ -7,6 +7,8 @@ import Foundation
 public enum Connekt {
     private static let lock = NSLock()
     private static var defaultClient: ConnektClient?
+    // nil until first start, then "" denotes the default group.
+    private static var startedAppId: String?
 
     private static func getOrCreateClient() -> ConnektClient {
         lock.lock()
@@ -14,7 +16,7 @@ public enum Connekt {
         if let existing = defaultClient {
             return existing
         }
-        let created = ConnektClient()
+        let created = ConnektClient(config: ConnektConfig(), ephemeralIdentity: false)
         defaultClient = created
         return created
     }
@@ -22,9 +24,26 @@ public enum Connekt {
     /// Configures (optional) and starts the default singleton client. Safe to call multiple times.
     @discardableResult
     public static func start(config: ConnektConfig = ConnektConfig()) -> ConnektClient {
-        let client = getOrCreateClient()
-        client.updateConfig(config)
+        lock.lock()
+        // Keep pre-start subscriptions and same-app restarts. A different app must
+        // never inherit handlers, observers or channel handles from the old client.
+        let switching = startedAppId.map { !appIdsMatch($0, config.appId) } ?? false
+        let retired = switching ? defaultClient : nil
+        let client: ConnektClient
+        if let current = defaultClient, !switching {
+            client = current
+            client.updateConfig(config)
+        } else {
+            client = ConnektClient(config: config, ephemeralIdentity: false)
+            defaultClient = client
+        }
+        startedAppId = config.appId ?? ""
+        lock.unlock()
+
+        // Both lifecycle methods can call application listeners synchronously.
+        retired?.stop()
         client.start()
+        if lock.withLock({ defaultClient !== client }) { client.stop() }
         return client
     }
 
@@ -91,7 +110,7 @@ public enum Connekt {
 
     /// Returns a modular, channel-scoped handle for sending and handling traffic on `name`.
     public static func channel(_ name: String) -> ConnektChannel {
-        ConnektChannel(name: name) { getOrCreateClient() }
+        getOrCreateClient().channel(name)
     }
 
     /// Subscribes to all incoming `DATA` messages across every channel.

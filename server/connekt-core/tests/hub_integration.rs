@@ -789,3 +789,89 @@ async fn in_flight_requests_fail_fast_on_disconnect_timeout_and_invalid_req() {
 
     hub.shutdown();
 }
+
+#[tokio::test]
+async fn embedded_lan_listener_is_reserved_before_start_reports_success() {
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = taken.local_addr().unwrap();
+    let config = connekt_core::LanWsConfig {
+        listen_addr: addr.to_string(),
+        enable_udp_discovery: false,
+        ..Default::default()
+    };
+    let result = ConnektHub::builder()
+        .with_lan_ws(config.clone())
+        .start()
+        .await;
+    assert!(
+        matches!(result, Err(ConnektError::Io(e)) if e.kind() == std::io::ErrorKind::AddrInUse)
+    );
+    drop(taken);
+    let hub = ConnektHub::builder()
+        .with_lan_ws(config)
+        .start()
+        .await
+        .unwrap();
+    // Connect immediately, without a sleep or probing loop.
+    TcpStream::connect(addr).await.unwrap();
+    hub.shutdown_and_wait(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn synchronous_message_handler_preserves_order_without_blocking_rpc() {
+    let hub = ConnektHub::builder().start().await.unwrap();
+    let (started, mut running) = mpsc::channel(2);
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    hub.on_message("slow", move |msg| {
+        let _ = started.try_send(msg.payload.clone());
+        if msg.payload == "first" {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(3));
+        }
+    })
+    .await;
+    hub.on_request("echo", |req| async move { Ok(req.payload) })
+        .await;
+    let mut peer = MockPeerClient::connect(&hub, "p/slow", "slow", TransportKind::Lan, None).await;
+    let frame = |kind, channel: &str, payload: &'static str| {
+        Frame::with_json_header(
+            kind,
+            &RouteHeader {
+                dst: PEER_PC.into(),
+                ch: channel.into(),
+                ..Default::default()
+            },
+            Bytes::from_static(payload.as_bytes()),
+        )
+        .unwrap()
+    };
+    peer.send_frame(&frame(FrameType::Data, "slow", "first"))
+        .await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), running.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        "first"
+    );
+    peer.send_frame(&frame(FrameType::Data, "slow", "second"))
+        .await;
+    peer.send_frame(&frame(FrameType::Req, "echo", "ready").with_req_id(42))
+        .await;
+    let reply = peer.recv_non_peer_list().await;
+    assert_eq!(reply.frame_type, FrameType::Resp);
+    assert_eq!(reply.payload, "ready");
+    assert!(
+        running.try_recv().is_err(),
+        "second callback must wait for the first"
+    );
+    release.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), running.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        "second"
+    );
+    hub.shutdown();
+}

@@ -1,5 +1,6 @@
 package dev.mobra.connekt.transport
 
+import android.os.Build
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.protocol.Frame
@@ -11,11 +12,20 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSession
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
@@ -26,14 +36,18 @@ internal class WebSocketFrameConnection private constructor(
     private val socket: Socket,
     override val transport: TransportKind,
     private val maxPayloadLen: Int,
+    val url: String,
 ) : FrameConnection {
     private val input = BufferedInputStream(socket.getInputStream())
     private val output = BufferedOutputStream(socket.getOutputStream())
     private val writeLock = Any()
+    private val closed = AtomicBoolean(false)
     private val random = SecureRandom()
 
     override fun readFrame(): Frame? {
         var fragmentBuffer: ByteArrayOutputStream? = null
+        val maxMessageSize = maxPayloadLen.toLong() + ProtocolConstants.FIXED_HEADER_LEN +
+            ProtocolConstants.SEQ_FIELD_LEN + ProtocolConstants.MAX_HEADER_LEN
 
         while (true) {
             val b0 = input.read()
@@ -57,12 +71,20 @@ internal class WebSocketFrameConnection private constructor(
                 }
             }
 
-            val maxAllowed = maxPayloadLen.toLong() + ProtocolConstants.FIXED_HEADER_LEN + 65_535L
-            if (payloadLen < 0L || payloadLen > maxAllowed) {
-                throw ConnektException(
-                    ErrorCode.INTERNAL_ERROR,
-                    "WebSocket frame payload too large: $payloadLen",
-                )
+            // Control frames can occur between fragments and do not count towards the message.
+            val remaining = when (opcode) {
+                OPCODE_BINARY -> {
+                    if (fragmentBuffer != null) throw IOException("Expected WebSocket continuation frame")
+                    maxMessageSize
+                }
+                OPCODE_CONTINUATION -> maxMessageSize - (fragmentBuffer?.size()
+                    ?: throw IOException("Unexpected WebSocket continuation frame"))
+                OPCODE_PING, OPCODE_PONG, OPCODE_CLOSE -> 125L
+                else -> throw IOException("Unsupported WebSocket opcode: 0x${opcode.toString(16)}")
+            }
+            if (payloadLen < 0L || payloadLen > remaining) {
+                close()
+                throw ConnektException(ErrorCode.INTERNAL_ERROR, "WebSocket message exceeds size limit")
             }
 
             val maskKey = if (masked) ByteArray(4).also { readFully(input, it) } else null
@@ -86,14 +108,8 @@ internal class WebSocketFrameConnection private constructor(
                 }
                 OPCODE_PONG -> Unit
                 OPCODE_BINARY -> {
-                    if (fin && fragmentBuffer == null) {
-                        return Frame.decode(data, maxPayloadLen)
-                    }
+                    if (fin) return Frame.decode(data, maxPayloadLen)
                     fragmentBuffer = ByteArrayOutputStream(data.size).apply { write(data) }
-                    if (fin) {
-                        val merged = fragmentBuffer.toByteArray()
-                        return Frame.decode(merged, maxPayloadLen)
-                    }
                 }
                 OPCODE_CONTINUATION -> {
                     val buf = fragmentBuffer
@@ -115,12 +131,17 @@ internal class WebSocketFrameConnection private constructor(
     }
 
     override fun close() {
-        runCatching { writeWsFrame(OPCODE_CLOSE, ByteArray(0)) }
-        runCatching { socket.close() }
+        // Tear down the underlying socket immediately without acquiring writeLock so a stalled
+        // writeFrame() is unblocked right away instead of deadlocking stop()/disconnect.
+        if (closed.compareAndSet(false, true)) {
+            runCatching { socket.close() }
+        }
     }
 
     private fun writeWsFrame(opcode: Int, payload: ByteArray) {
+        if (closed.get()) throw IOException("WebSocket connection closed")
         synchronized(writeLock) {
+            if (closed.get()) throw IOException("WebSocket connection closed")
             val len = payload.size
             output.write(0x80 or (opcode and 0x0F))
             when {
@@ -162,9 +183,16 @@ internal class WebSocketFrameConnection private constructor(
         private const val OPCODE_PING = 0x9
         private const val OPCODE_PONG = 0xA
 
+        internal fun fromSocketForTest(
+            socket: Socket,
+            transport: TransportKind,
+            maxPayloadLen: Int = ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN,
+        ): WebSocketFrameConnection = WebSocketFrameConnection(socket, transport, maxPayloadLen, "")
+
         /**
-         * Opens a TCP (or TLS for `wss://`) socket, performs the RFC 6455 HTTP Upgrade handshake,
-         * and returns a ready [WebSocketFrameConnection].
+         * Opens a TCP (or TLS for `wss://`) socket, performs TLS certificate hostname verification
+         * (Android API 21+ compatible) followed by the RFC 6455 HTTP Upgrade handshake, and
+         * returns a ready [WebSocketFrameConnection].
          */
         fun connect(
             url: String,
@@ -172,9 +200,11 @@ internal class WebSocketFrameConnection private constructor(
             connectTimeoutMs: Int = 3_000,
             readTimeoutMs: Int = 35_000,
             maxPayloadLen: Int = ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN,
+            sslSocketFactory: SSLSocketFactory? = null,
+            hostnameVerifier: HostnameVerifier? = null,
         ): WebSocketFrameConnection {
             val uri = URI(url)
-            val scheme = uri.scheme?.lowercase()
+            val scheme = uri.scheme?.lowercase(Locale.US)
                 ?: throw IllegalArgumentException("Missing scheme in WebSocket URL: $url")
             val isTls = when (scheme) {
                 "ws" -> false
@@ -183,6 +213,7 @@ internal class WebSocketFrameConnection private constructor(
             }
 
             val host = uri.host ?: throw IllegalArgumentException("Missing host in URL: $url")
+            val connectHost = stripIpv6Brackets(host)
             val port = if (uri.port > 0) uri.port else if (isTls) 443 else 80
             val rawPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
             val target = if (uri.rawQuery != null) "$rawPath?${uri.rawQuery}" else rawPath
@@ -194,25 +225,82 @@ internal class WebSocketFrameConnection private constructor(
 
             val socket: Socket = if (isTls) {
                 val base = Socket()
-                base.tcpNoDelay = true
-                if (readTimeoutMs > 0) base.soTimeout = readTimeoutMs
-                base.connect(InetSocketAddress(host, port), connectTimeoutMs)
-                (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                    .createSocket(base, host, port, true)
-            } else {
-                Socket().apply {
-                    tcpNoDelay = true
-                    if (readTimeoutMs > 0) soTimeout = readTimeoutMs
-                    connect(InetSocketAddress(host, port), connectTimeoutMs)
+                val sslSocket = try {
+                    base.tcpNoDelay = true
+                    if (readTimeoutMs > 0) base.soTimeout = readTimeoutMs
+                    base.connect(InetSocketAddress(connectHost, port), connectTimeoutMs)
+                    val factory = sslSocketFactory ?: (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                    val wrapped = factory.createSocket(base, connectHost, port, true)
+                    wrapped as? SSLSocket
+                        ?: throw SSLPeerUnverifiedException("Expected SSLSocket for wss:// connection")
+                } catch (e: Throwable) {
+                    runCatching { base.close() }
+                    throw e
                 }
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        val params = sslSocket.sslParameters
+                        params.endpointIdentificationAlgorithm = "HTTPS"
+                        sslSocket.sslParameters = params
+                    }
+                    sslSocket.startHandshake()
+                    if (!verifyTlsHostname(connectHost, sslSocket.session, hostnameVerifier)) {
+                        throw SSLPeerUnverifiedException(
+                            "TLS certificate hostname verification failed for host '$connectHost'",
+                        )
+                    }
+                } catch (e: Throwable) {
+                    runCatching { sslSocket.close() }
+                    throw e
+                }
+                sslSocket
+            } else {
+                val plain = Socket()
+                try {
+                    plain.tcpNoDelay = true
+                    if (readTimeoutMs > 0) plain.soTimeout = readTimeoutMs
+                    plain.connect(InetSocketAddress(connectHost, port), connectTimeoutMs)
+                } catch (e: Throwable) {
+                    runCatching { plain.close() }
+                    throw e
+                }
+                plain
             }
 
             try {
                 performClientHandshake(socket, hostHeader, target)
-                return WebSocketFrameConnection(socket, transport, maxPayloadLen)
-            } catch (e: Exception) {
+                return WebSocketFrameConnection(socket, transport, maxPayloadLen, url)
+            } catch (e: Throwable) {
                 runCatching { socket.close() }
                 throw e
+            }
+        }
+
+        private fun verifyTlsHostname(
+            host: String,
+            session: SSLSession,
+            customVerifier: HostnameVerifier?,
+        ): Boolean {
+            if (customVerifier != null) {
+                return customVerifier.verify(host, session)
+            }
+            // On Android API 21+, HttpsURLConnection.getDefaultHostnameVerifier() returns the
+            // platform OkHostnameVerifier. On plain OpenJDK JVM unit tests, OpenJDK's built-in
+            // DefaultHostnameVerifier unconditionally returns false, so delegate to our
+            // RFC 6125/2818 X.509 SAN verifier.
+            val platformVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+            return if (platformVerifier.javaClass.name == "javax.net.ssl.HttpsURLConnection\$DefaultHostnameVerifier") {
+                TlsHostnameVerifier.verify(host, session)
+            } else {
+                platformVerifier.verify(host, session)
+            }
+        }
+
+        private fun stripIpv6Brackets(host: String): String {
+            return if (host.startsWith("[") && host.endsWith("]") && host.length > 2) {
+                host.substring(1, host.length - 1)
+            } else {
+                host
             }
         }
 
@@ -323,5 +411,118 @@ internal class WebSocketFrameConnection private constructor(
                 offset += n
             }
         }
+    }
+}
+
+/**
+ * RFC 6125 / RFC 2818 X.509 SAN hostname verifier (API 21+ compatible, zero external dependencies).
+ *
+ * Matches IPv4/IPv6 literals against IP SAN entries (type 7) using canonical address bytes and
+ * matches DNS hostnames against DNS SAN entries (type 2) with strict single-label wildcard rules.
+ */
+internal object TlsHostnameVerifier {
+    private const val ALT_DNS_NAME = 2
+    private const val ALT_IPA_NAME = 7
+    private val IPV4_PATTERN = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+    private val IPV6_CHARS_PATTERN = Regex("^[0-9a-fA-F:.]+$")
+
+    internal fun verify(hostname: String, session: SSLSession): Boolean {
+        val certs = runCatching { session.peerCertificates }.getOrNull() ?: return false
+        val leaf = certs.firstOrNull() as? X509Certificate ?: return false
+        return verify(hostname, leaf)
+    }
+
+    internal fun verify(hostname: String, certificate: X509Certificate): Boolean {
+        val normalized = normalizeHost(hostname)
+        if (normalized.isEmpty()) return false
+        return if (isIpLiteral(normalized)) {
+            verifyIpAddress(normalized, certificate)
+        } else {
+            verifyDnsHostname(normalized, certificate)
+        }
+    }
+
+    private fun normalizeHost(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val unbracketed = if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length > 2) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            trimmed
+        }
+        if (unbracketed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return ""
+        return unbracketed
+    }
+
+    private fun isIpLiteral(host: String): Boolean {
+        if (IPV4_PATTERN.matches(host)) {
+            return host.split('.').all { part ->
+                val v = part.toIntOrNull()
+                v != null && v in 0..255
+            }
+        }
+        return host.contains(':') && IPV6_CHARS_PATTERN.matches(host)
+    }
+
+    private fun parseIpLiteralBytes(literal: String): ByteArray? {
+        val normalized = normalizeHost(literal)
+        if (!isIpLiteral(normalized)) return null
+        return runCatching { InetAddress.getByName(normalized).address }.getOrNull()
+    }
+
+    private fun verifyIpAddress(ipAddress: String, certificate: X509Certificate): Boolean {
+        val expected = parseIpLiteralBytes(ipAddress) ?: return false
+        val sans = runCatching { certificate.subjectAlternativeNames }.getOrNull() ?: return false
+        for (entry in sans) {
+            if (entry.size < 2) continue
+            val type = entry[0] as? Int ?: continue
+            if (type != ALT_IPA_NAME) continue
+            val sanValue = entry[1] as? String ?: continue
+            val sanBytes = parseIpLiteralBytes(sanValue) ?: continue
+            if (expected.contentEquals(sanBytes)) return true
+        }
+        return false
+    }
+
+    private fun verifyDnsHostname(hostname: String, certificate: X509Certificate): Boolean {
+        val normalizedHost = canonicalizeDnsName(hostname) ?: return false
+        val sans = runCatching { certificate.subjectAlternativeNames }.getOrNull() ?: return false
+        for (entry in sans) {
+            if (entry.size < 2) continue
+            val type = entry[0] as? Int ?: continue
+            if (type != ALT_DNS_NAME) continue
+            val pattern = entry[1] as? String ?: continue
+            if (matchDnsPattern(normalizedHost, pattern)) return true
+        }
+        return false
+    }
+
+    private fun canonicalizeDnsName(raw: String): String? {
+        var name = raw.lowercase(Locale.US)
+        if (name.endsWith(".")) {
+            name = name.dropLast(1)
+        }
+        if (name.isEmpty() || name.startsWith(".") || name.contains("..")) return null
+        if (name.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) return null
+        return name
+    }
+
+    internal fun matchDnsPattern(canonicalHost: String, rawPattern: String): Boolean {
+        val pattern = canonicalizeDnsName(rawPattern) ?: return false
+        if (!pattern.contains('*')) {
+            return canonicalHost == pattern
+        }
+        // RFC 6125 Section 6.4.3: wildcard must be the entire leftmost label ("*.domain.tld"),
+        // with no other wildcards and at least two remaining labels.
+        if (!pattern.startsWith("*.")) return false
+        val suffix = pattern.substring(1) // ".domain.tld"
+        if (suffix.contains('*')) return false
+        if (suffix.indexOf('.', startIndex = 1) == -1) return false // reject "*.tld"
+        if (canonicalHost.length <= suffix.length) return false
+        if (!canonicalHost.endsWith(suffix)) return false
+        val prefixEnd = canonicalHost.length - suffix.length
+        // Single-label wildcard match only: reject "a.b.domain.tld" for "*.domain.tld".
+        if (canonicalHost.indexOf('.', startIndex = 0) in 0 until prefixEnd) return false
+        return true
     }
 }

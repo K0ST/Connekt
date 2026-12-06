@@ -10,9 +10,17 @@
  */
 
 import fs from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
+import * as nodeModule from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+const { stripTypeScriptTypes } = nodeModule;
+if (typeof stripTypeScriptTypes !== "function") {
+  console.error(
+    `Building @connekt/client from source requires Node.js with module.stripTypeScriptTypes (for example, Node 22.13+ or 24). Found ${process.version}. The published package can run on Node 22.6+.`,
+  );
+  process.exit(1);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..", "..");

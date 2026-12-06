@@ -18,6 +18,12 @@ class OutboundStream internal constructor(
     suspend fun write(text: String) = Unit
     suspend fun write(payload: Payload) = Unit
 
+    /**
+     * Non-blocking all-or-nothing write (no-op stub: always returns `false`).
+     *
+     * In the real SDK, payloads exceeding the 2 MiB bulk queue capacity also return `false`
+     * without partial writes; use suspending [write] or [writeFrom] for larger payloads.
+     */
     fun tryWrite(data: ByteArray): Boolean = false
     fun tryWrite(text: String): Boolean = false
     fun tryWrite(payload: Payload): Boolean = false

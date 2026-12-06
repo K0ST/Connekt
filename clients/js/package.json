@@ -50,7 +50,8 @@
   "scripts": {
     "build": "node ../../tools/release/build-js.mjs",
     "prepack": "node ../../tools/release/build-js.mjs",
-    "test": "node --experimental-strip-types --test test/client.test.ts test/peer.test.ts"
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test:unit": "node --experimental-strip-types --test test/protocol.test.ts test/connection.test.ts test/streams.test.ts test/web-demo-security.test.ts"
   },
   "engines": {
     "node": ">=22.6.0"

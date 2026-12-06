@@ -13,21 +13,26 @@ internal protocol FrameLink: AnyObject, Sendable {
 
 /// Persistent storage for last known PC Hub LAN WebSocket URLs and stable peer identity.
 internal final class EndpointIdentityStore: @unchecked Sendable {
-    private let lock = NSLock()
+    // All clients update the same UserDefaults keys, including during first launch.
+    private static let lock = NSLock()
     private let defaults: UserDefaults
     private let persistUrls: Bool
     private let peerKey = "dev.mobra.connekt.peer_id"
     private let deviceKey = "dev.mobra.connekt.device_id"
-    private let lanUrlsKey = "dev.mobra.connekt.lan_urls"
+    private let lanUrlsKey: String
 
-    init(persistUrls: Bool, defaults: UserDefaults = .standard) {
+    init(persistUrls: Bool, appId: String? = nil, defaults: UserDefaults = .standard) {
         self.persistUrls = persistUrls
         self.defaults = defaults
+        // Preserve the existing key for unscoped clients. Use the full ID, not the
+        // USB port hash, because unrelated products can share a port range.
+        let suffix = appId.map { "." + Data($0.utf8).base64EncodedString() } ?? ""
+        self.lanUrlsKey = "dev.mobra.connekt.lan_urls" + suffix
     }
 
     func loadOrCreateDeviceId() -> String {
-        lock.lock()
-        defer { lock.unlock() }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         if let existing = defaults.string(forKey: deviceKey), !existing.isEmpty {
             return existing
         }
@@ -37,22 +42,26 @@ internal final class EndpointIdentityStore: @unchecked Sendable {
     }
 
     func loadOrCreatePeerId() -> String {
-        lock.lock()
-        defer { lock.unlock() }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         if let existing = defaults.string(forKey: peerKey), !existing.isEmpty {
             return existing
         }
-        let bundle = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = (bundle?.isEmpty == false) ? bundle! : "ios"
-        let shortId = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10).lowercased()
-        let created = "\(prefix):\(shortId)"
+        let created = Self.makePeerId()
         defaults.set(created, forKey: peerKey)
         return created
     }
 
+    static func makePeerId() -> String {
+        let bundle = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = (bundle?.isEmpty == false) ? bundle! : "ios"
+        let shortId = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10).lowercased()
+        return "\(prefix):\(shortId)"
+    }
+
     func loadLanUrls() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         guard persistUrls else { return [] }
         return defaults.stringArray(forKey: lanUrlsKey) ?? []
     }
@@ -60,8 +69,8 @@ internal final class EndpointIdentityStore: @unchecked Sendable {
     func promoteLanUrl(_ url: String) {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("ws://") || trimmed.hasPrefix("wss://") else { return }
-        lock.lock()
-        defer { lock.unlock() }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         var list = persistUrls ? (defaults.stringArray(forKey: lanUrlsKey) ?? []) : []
         list.removeAll { $0 == trimmed }
         list.insert(trimmed, at: 0)
@@ -74,8 +83,9 @@ internal final class EndpointIdentityStore: @unchecked Sendable {
     }
 
     func clearLanUrls() {
-        lock.lock()
-        defer { lock.unlock() }
+        guard persistUrls else { return }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         defaults.removeObject(forKey: lanUrlsKey)
     }
 }
@@ -421,10 +431,19 @@ internal final class BonjourHubBrowser: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.mobra.connekt.bonjour")
     private let lock = NSLock()
     private var browser: NWBrowser?
+    private let appId: String?
     private let onDiscoveredUrls: @Sendable ([String]) -> Void
 
-    init(onDiscoveredUrls: @escaping @Sendable ([String]) -> Void) {
+    init(appId: String?, onDiscoveredUrls: @escaping @Sendable ([String]) -> Void) {
+        self.appId = appId
         self.onDiscoveredUrls = onDiscoveredUrls
+    }
+
+    static func urls(from record: NWTXTRecord, appId: String?) -> [String] {
+        guard appIdsMatch(appId, record["app_id"]), let urls = record["lan_urls"] else { return [] }
+        return urls.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.hasPrefix("ws://") || $0.hasPrefix("wss://") }
     }
 
     func start() {
@@ -443,13 +462,8 @@ internal final class BonjourHubBrowser: @unchecked Sendable {
             guard let self else { return }
             var foundUrls: [String] = []
             for result in results {
-                if case .bonjour(let txtRecord) = result.metadata,
-                   let urlsStr = txtRecord["lan_urls"] {
-                    let parts = urlsStr
-                        .split(separator: ",")
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { $0.hasPrefix("ws://") || $0.hasPrefix("wss://") }
-                    foundUrls.append(contentsOf: parts)
+                if case .bonjour(let txtRecord) = result.metadata {
+                    foundUrls.append(contentsOf: Self.urls(from: txtRecord, appId: self.appId))
                 }
             }
             if !foundUrls.isEmpty {

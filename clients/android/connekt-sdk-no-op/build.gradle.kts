@@ -22,10 +22,16 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    sourceSets["test"].java.srcDir(rootProject.file("api-parity-contract/src"))
 }
 
 dependencies {
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
 
 val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("dev.mobra.connekt").get()

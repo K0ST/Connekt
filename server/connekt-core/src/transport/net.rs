@@ -85,6 +85,23 @@ pub fn discover_lan_interfaces() -> Vec<LanInterface> {
     list
 }
 
+/// Advertise only addresses served by this listener. Wildcard IPv4 listeners
+/// track interface changes, while a specific bind has at most one candidate.
+pub fn bound_lan_ws_urls(addr: SocketAddr, path: &str) -> Vec<String> {
+    if addr.port() == 0 || addr.ip().to_canonical().is_loopback() {
+        return Vec::new();
+    }
+    if addr.ip().is_unspecified() {
+        return if addr.is_ipv4() {
+            local_lan_ws_urls(addr.port(), path)
+        } else {
+            Vec::new()
+        };
+    }
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    vec![format!("ws://{addr}{slash}{path}")]
+}
+
 /// Returns ordered candidate `ws://<ip>:<port><path>` URLs for this PC on the local network.
 pub fn local_lan_ws_urls(ws_port: u16, ws_path: &str) -> Vec<String> {
     if ws_port == 0 {
@@ -295,6 +312,19 @@ mod tests {
         assert_eq!(list[0].name, "en0");
         assert_eq!(list[1].name, "en1");
         assert_eq!(list[2].name, "utun6");
+    }
+
+    #[test]
+    fn candidates_follow_the_bound_address() {
+        for addr in ["127.0.0.1:9527", "[::1]:9527", "[::ffff:127.0.0.1]:9527"] {
+            assert!(bound_lan_ws_urls(addr.parse().unwrap(), "/ws").is_empty());
+        }
+        for addr in ["192.168.1.4:52", "[fd00::4]:52"] {
+            assert_eq!(
+                bound_lan_ws_urls(addr.parse().unwrap(), "ws"),
+                [format!("ws://{addr}/ws")]
+            );
+        }
     }
 
     #[test]

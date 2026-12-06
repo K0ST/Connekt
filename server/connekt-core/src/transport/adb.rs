@@ -296,14 +296,56 @@ struct DeviceBridge {
     cancel: CancellationToken,
 }
 
+// ADB cannot atomically "replace/remove only if the old target is still X".
+// Serialize each device-side mapping across Hub processes, even when they use
+// different aliases for the same ADB server. Keep the empty lock file in place:
+// unlinking it would let another process lock a different inode while we own it.
+async fn lock_reverse_mapping(serial: &str, port: u16) -> Result<std::fs::File> {
+    let key = serial.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    let path = std::env::temp_dir().join(format!("connekt-adb-{key:016x}-{port}.lock"));
+    let file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .await?
+        .into_std()
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(err) => return Err(std::io::Error::from(err).into()),
+        }
+    }
+}
+
 /// Default ADB transport implementation using direct `127.0.0.1:5037` protocol + per-device reverse bridges.
 pub struct AdbTransport {
     config: AdbConfig,
+    fixed_port: bool,
 }
 
 impl AdbTransport {
     pub fn new(config: AdbConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            fixed_port: false,
+        }
+    }
+
+    /// Keep an explicitly requested port, even when it equals the unscoped default.
+    pub fn with_fixed_port(config: AdbConfig) -> Self {
+        Self {
+            config,
+            fixed_port: true,
+        }
     }
 
     async fn try_start_adb_server(&self) {
@@ -405,6 +447,7 @@ impl AdbTransport {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local_port = listener.local_addr()?.port();
         let device_port = self.config.device_reverse_port;
+        let _mapping_guard = lock_reverse_mapping(serial, device_port).await?;
 
         // First attempt `norebind` so we never silently hijack another live Hub instance's port.
         if let Err(norebind_err) = client
@@ -427,19 +470,23 @@ impl AdbTransport {
                     let existing_port = local_spec
                         .strip_prefix("tcp:")
                         .and_then(|p| p.parse::<u16>().ok());
-                    if let Some(port) = existing_port {
-                        let owner_alive = tokio::time::timeout(
-                            Duration::from_millis(150),
-                            TcpStream::connect(("127.0.0.1", port)),
-                        )
-                        .await
-                        .map(|r| r.is_ok())
-                        .unwrap_or(false);
-                        if owner_alive {
-                            return Err(ConnektError::Adb(format!(
-                                "device reverse port {remote_spec} on {serial} is already owned by an active listener on 127.0.0.1:{port}"
-                            )));
-                        }
+                    // A timeout, an unsupported endpoint, or a transient resource
+                    // error is not proof that another Hub has stopped listening.
+                    let definitely_stale = match existing_port {
+                        Some(port) => matches!(
+                            tokio::time::timeout(
+                                Duration::from_millis(150),
+                                TcpStream::connect(("127.0.0.1", port)),
+                            )
+                            .await,
+                            Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused
+                        ),
+                        None => false,
+                    };
+                    if !definitely_stale {
+                        return Err(ConnektError::Adb(format!(
+                            "device reverse port {remote_spec} on {serial} is already owned by {local_spec}"
+                        )));
                     }
                     // Previous owner is gone (stale mapping after crash); safely rebind to us.
                     debug!(
@@ -505,6 +552,13 @@ impl AdbTransport {
         for (serial, bridge) in bridges {
             bridge.cancel.cancel();
             if remove_remote_reverse {
+                let Ok(_mapping_guard) =
+                    lock_reverse_mapping(&serial, self.config.device_reverse_port).await
+                else {
+                    // Leave the mapping for a later stale-owner check if we
+                    // cannot safely verify and delete it as one operation.
+                    continue;
+                };
                 let expected_local = format!("tcp:{}", bridge.local_port);
                 // Only remove the device-side reverse mapping if it still points to OUR local_port,
                 // preventing one Hub shutdown from tearing down another instance's live bridge.
@@ -540,6 +594,14 @@ impl Default for AdbTransport {
 
 #[async_trait]
 impl Transport for AdbTransport {
+    fn configure_app(&mut self, app_id: &str) {
+        if !self.fixed_port && self.config.device_reverse_port == DEFAULT_DEVICE_REVERSE_PORT {
+            if let Some(port) = super::app_usb_base_port(app_id) {
+                self.config.device_reverse_port = port;
+            }
+        }
+    }
+
     fn name(&self) -> &str {
         "adb"
     }
@@ -1039,6 +1101,12 @@ R5CT1234567            unauthorized transport_id:2\n";
                                     body.push_str(&format!("UsbFfs {r} {l}\n"));
                                 }
                             }
+                            drop(map);
+                            // Allow concurrent contenders to observe the same
+                            // stale target if the mapping lock is ever removed.
+                            if serial == "SER-RACE" {
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                            }
                             let out = format!("OKAY{:04x}{}", body.len(), body);
                             let _ = sock.write_all(out.as_bytes()).await;
                         } else if let Some(remote) = next.strip_prefix("reverse:killforward:") {
@@ -1081,6 +1149,81 @@ R5CT1234567            unauthorized transport_id:2\n";
             Some(format!("tcp:{live_owner_port}").as_str()),
             "live owner mapping must remain intact"
         );
+
+        let other_key = ("SER-OTHER".to_string(), "tcp:19527".to_string());
+        mappings
+            .lock()
+            .await
+            .insert(other_key.clone(), "localabstract:owned".into());
+        assert!(transport
+            .provision_device_bridge(&client, "SER-OTHER", inbound_tx.clone(), &shutdown)
+            .await
+            .is_err());
+        assert_eq!(mappings.lock().await[&other_key], "localabstract:owned");
+
+        // Two products can forward from the same device without affecting one
+        // another, even when one of the applications shuts down.
+        let mut alpha = AdbTransport::new(transport.config.clone());
+        let mut beta = AdbTransport::new(transport.config.clone());
+        alpha.configure_app("alpha");
+        beta.configure_app("beta");
+        let mut active = HashMap::new();
+        let serial = "SER-SHARED";
+        let alpha_link = alpha
+            .provision_device_bridge(&client, serial, inbound_tx.clone(), &shutdown)
+            .await
+            .unwrap();
+        let beta_link = beta
+            .provision_device_bridge(&client, serial, inbound_tx.clone(), &shutdown)
+            .await
+            .unwrap();
+        let beta_target = format!("tcp:{}", beta_link.local_port);
+        active.insert(serial.to_string(), alpha_link);
+        alpha.cleanup_all_bridges(&client, &mut active, true).await;
+        assert!(!mappings
+            .lock()
+            .await
+            .contains_key(&(serial.into(), "tcp:49337".into())));
+        assert_eq!(
+            mappings.lock().await[&(serial.into(), "tcp:36621".into())],
+            beta_target
+        );
+        let _still_listening = TcpStream::connect(("127.0.0.1", beta_link.local_port))
+            .await
+            .unwrap();
+        active.insert(serial.to_string(), beta_link);
+        beta.cleanup_all_bridges(&client, &mut active, true).await;
+        assert_eq!(
+            *kill_calls.lock().await,
+            vec!["SER-SHARED:tcp:49337", "SER-SHARED:tcp:36621"]
+        );
+        kill_calls.lock().await.clear();
+
+        // Both ids map to the same device port. Only one of two concurrent
+        // attempts to take over a dead mapping may claim the resulting bridge.
+        let mut first = AdbTransport::new(transport.config.clone());
+        let mut second = AdbTransport::new(transport.config.clone());
+        first.configure_app("app.208");
+        second.configure_app("app.352");
+        let race_key = ("SER-RACE".to_owned(), "tcp:36764".to_owned());
+        mappings
+            .lock()
+            .await
+            .insert(race_key.clone(), format!("tcp:{stale_port}"));
+        let (a, b) = tokio::join!(
+            first.provision_device_bridge(&client, "SER-RACE", inbound_tx.clone(), &shutdown),
+            second.provision_device_bridge(&client, "SER-RACE", inbound_tx.clone(), &shutdown),
+        );
+        let (winner, err) = match (a, b) {
+            (Ok(bridge), Err(err)) | (Err(err), Ok(bridge)) => (bridge, err),
+            _ => panic!("exactly one Hub should own the mapping"),
+        };
+        assert!(err.to_string().contains("already owned"));
+        assert_eq!(
+            mappings.lock().await[&race_key],
+            format!("tcp:{}", winner.local_port)
+        );
+        winner.cancel.cancel();
 
         // 2. Stale (unlistening) mapping MUST be cleanly reclaimed.
         let bridge = transport

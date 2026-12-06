@@ -62,7 +62,89 @@ export function platformSvgInner(raw) {
 }
 
 export function platformIconHtml(raw, size = 13) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" style="display:inline-block;vertical-align:-2px;flex-shrink:0" aria-hidden="true">${platformSvgInner(raw)}</svg>`;
+  const px = Math.max(1, Math.round(Number(size) || 13));
+  return `<svg width="${px}" height="${px}" viewBox="0 0 24 24" style="display:inline-block;vertical-align:-2px;flex-shrink:0" aria-hidden="true">${platformSvgInner(raw)}</svg>`;
+}
+
+/**
+ * Safely renders a whitelisted static platform icon plus untrusted text via `textContent`.
+ * Never interpolates untrusted text into HTML markup.
+ */
+export function renderIconText(container, platform, size, text) {
+  if (!container) return;
+  const doc = container.ownerDocument || document;
+  container.textContent = '';
+  if (platform) {
+    const iconWrap = doc.createElement('span');
+    iconWrap.style.display = 'inline-flex';
+    iconWrap.style.alignItems = 'center';
+    iconWrap.innerHTML = platformIconHtml(platform, size);
+    container.appendChild(iconWrap);
+    container.appendChild(doc.createTextNode(' '));
+  }
+  const labelNode = doc.createElement('span');
+  labelNode.textContent = String(text ?? '');
+  container.appendChild(labelNode);
+}
+
+/**
+ * Safely renders game score pills using DOM nodes and `textContent` (zero HTML interpolation).
+ */
+export function renderScoreStrip(container, entries, palette) {
+  if (!container) return;
+  const doc = container.ownerDocument || document;
+  container.textContent = '';
+  for (const p of entries) {
+    const idx = Math.abs(Number(p.colorIdx) || 0) % palette.length;
+    const col = palette[idx];
+    const pill = doc.createElement('span');
+    pill.className = 'score-pill';
+    const dot = doc.createElement('span');
+    dot.className = 'score-dot';
+    dot.style.background = col;
+    const scoreEl = doc.createElement('strong');
+    scoreEl.textContent = String(p.score ?? 0);
+    pill.appendChild(dot);
+    pill.appendChild(doc.createTextNode(`${String(p.name ?? '')} `));
+    pill.appendChild(scoreEl);
+    container.appendChild(pill);
+  }
+}
+
+/**
+ * Validates an inbound `peer_alias` message so a sender can only update its own alias (`msg.src`).
+ * Rejects messages that omit `msg.src`, originate from `"pc"`, or attempt to target another `peer_id`.
+ */
+export function parsePeerAliasUpdate(msgSrc, rawText) {
+  const sender = typeof msgSrc === 'string' ? msgSrc.trim() : '';
+  if (!sender || sender === 'pc') return null;
+  let obj;
+  try {
+    obj = JSON.parse(String(rawText ?? ''));
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const claimed = typeof obj.peer_id === 'string' ? obj.peer_id.trim() : '';
+  if (claimed && claimed !== sender) return null;
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  if (!name) return null;
+  return { peerId: sender, name };
+}
+
+/**
+ * Resolves a peer display name from a `Map`-backed alias registry without ever hitting
+ * `Object.prototype` keys (such as `toString`, `constructor`, or `__proto__`).
+ */
+export function resolvePeerDisplayName(aliasesMap, peer, fallbackId = '') {
+  const peerId = peer && typeof peer.peer_id === 'string' ? peer.peer_id : String(fallbackId || '');
+  const alias = aliasesMap instanceof Map ? aliasesMap.get(peerId) : undefined;
+  const chosen =
+    (typeof alias === 'string' && alias.trim()) ||
+    (peer && typeof peer.app_name === 'string' && peer.app_name.trim()) ||
+    (peer && typeof peer.model === 'string' && peer.model.trim()) ||
+    peerId;
+  return String(chosen || 'Unknown').trim();
 }
 
 /**
@@ -680,15 +762,16 @@ export function renderTopologySvg(svg, { peers, myPeerId, target, peerLabel, pul
 
     const mx = (sx + ex) / 2;
     const my = (sy + ey) / 2;
-    const tr = transportLabel(p.active_transport);
+    const waiting = p.transports?.length === 0;
+    const tr = waiting ? 'WAIT' : transportLabel(p.active_transport);
     linksSvg += `<rect x="${mx - 20}" y="${my - 9.5}" width="40" height="19" rx="9.5" fill="var(--surface-2)" stroke="${isActive ? 'var(--accent)' : 'var(--border)'}" stroke-opacity="${isActive ? 0.55 : 1}"/>`;
     linksSvg += `<text x="${mx}" y="${my + 3.5}" text-anchor="middle" font-family="var(--font-mono)" font-size="9.5" font-weight="500" fill="${isActive ? 'var(--accent-text)' : 'var(--text-2)'}">${escSvg(tr)}</text>`;
 
     const title = peerLabel(p).slice(0, 14);
     const modelRaw = String(p.model || '').trim();
     const sub = (modelRaw || platformLabel(p.platform)).slice(0, 20);
-    const statusText = isMe ? 'THIS BROWSER' : (isPicked ? 'SELECTED' : 'ONLINE');
-    const dotCol = isMe ? 'var(--accent)' : 'var(--success)';
+    const statusText = waiting ? 'RECONNECTING' : isMe ? 'THIS BROWSER' : (isPicked ? 'SELECTED' : 'ONLINE');
+    const dotCol = isMe || waiting ? 'var(--accent)' : 'var(--success)';
     const iconCol = isPicked || isMe ? 'var(--accent-text)' : 'var(--text-2)';
 
     nodesSvg += `<g class="topo-node" data-topo-id="${escSvg(p.peer_id)}" transform="translate(${peerX - 92}, ${py - 32})" style="cursor:pointer">
@@ -730,7 +813,7 @@ export function renderTopologySvg(svg, { peers, myPeerId, target, peerLabel, pul
     <rect x="49" y="22" width="14" height="9" rx="1.8" fill="none" stroke="var(--text-1)" stroke-width="1.5"/>
     <line x1="52" y1="34" x2="60" y2="34" stroke="var(--text-1)" stroke-width="1.5"/>
     <text x="56" y="57" text-anchor="middle" font-family="var(--font-sans)" font-size="13.5" font-weight="600" fill="var(--text-1)">PC Hub</text>
-    <text x="56" y="72" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="var(--text-3)">${count} online</text>
+    <text x="56" y="72" text-anchor="middle" font-family="var(--font-mono)" font-size="10" fill="var(--text-3)">${sorted.filter(p => p.transports?.length !== 0).length} online</text>
   </g>`;
 
   svg.innerHTML = dots + linksSvg + pulseSvg + hubNode + nodesSvg;

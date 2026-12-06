@@ -1,6 +1,8 @@
 use crate::error::{ConnektError, Result};
-use crate::protocol::{Frame, TransportKind, DEFAULT_MAX_PAYLOAD_LEN};
-use crate::transport::net::{local_lan_broadcast_addrs, local_lan_ws_urls};
+use crate::protocol::{AppHeader, Frame, TransportKind, DEFAULT_MAX_PAYLOAD_LEN};
+use crate::transport::net::{
+    bound_lan_ws_urls, discover_lan_interfaces, local_lan_broadcast_addrs, local_lan_ws_urls,
+};
 use crate::transport::{ConnectionMeta, FrameReader, FrameWriter, InboundConnection, Transport};
 use async_trait::async_trait;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -112,9 +114,91 @@ pub fn spawn_udp_discovery_broadcaster(
     interval: Duration,
     shutdown: CancellationToken,
 ) {
+    spawn_udp_discovery_for_listener(
+        ([0, 0, 0, 0], ws_port).into(),
+        DEFAULT_LAN_WS_PATH.to_owned(),
+        hub_name,
+        discovery_port,
+        interval,
+        shutdown,
+    );
+}
+
+/// Runs IPv4 discovery on the interface used by the WebSocket listener.
+pub fn spawn_udp_discovery_for_listener(
+    listener: SocketAddr,
+    path: String,
+    hub_name: String,
+    discovery_port: u16,
+    interval: Duration,
+    shutdown: CancellationToken,
+) {
+    spawn_udp_discovery_for_app(
+        listener,
+        path,
+        hub_name,
+        discovery_port,
+        interval,
+        shutdown,
+        "",
+    );
+}
+
+// Broadcast probes must reach every Hub, not just the process that bound first.
+fn bind_discovery_socket(addr: SocketAddr) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    #[cfg(target_vendor = "apple")]
+    socket.set_reuse_port(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    UdpSocket::from_std(socket.into())
+}
+
+/// Broadcast and answer discovery probes only for the requested product.
+pub fn spawn_udp_discovery_for_app(
+    listener: SocketAddr,
+    path: String,
+    hub_name: String,
+    discovery_port: u16,
+    interval: Duration,
+    shutdown: CancellationToken,
+    app_id: &str,
+) {
+    let app_id = app_id.trim().to_owned();
+    let SocketAddr::V4(addr) = listener else {
+        return;
+    };
+    let ip = *addr.ip();
+    if ip.is_loopback() {
+        return;
+    }
+    let ws_port = addr.port();
     tokio::spawn(async move {
-        let bind_addr: SocketAddr = ([0, 0, 0, 0], discovery_port).into();
-        let (socket, listening_probes) = match UdpSocket::bind(bind_addr).await {
+        let beacon = || {
+            AppHeader::new(
+                &app_id,
+                DiscoveryBeacon::with_urls(
+                    ws_port,
+                    hub_name.clone(),
+                    bound_lan_ws_urls(listener, &path),
+                ),
+            )
+        };
+        let broadcasts = || {
+            if ip.is_unspecified() {
+                local_lan_broadcast_addrs()
+            } else {
+                discover_lan_interfaces()
+                    .into_iter()
+                    .filter(|iface| iface.ip == ip)
+                    .filter_map(|iface| iface.broadcast)
+                    .collect()
+            }
+        };
+        let bind_addr: SocketAddr = (ip, discovery_port).into();
+        let (socket, listening_probes) = match bind_discovery_socket(bind_addr) {
             Ok(s) => (s, true),
             Err(err) => {
                 debug!(
@@ -122,7 +206,7 @@ pub fn spawn_udp_discovery_broadcaster(
                     error = %err,
                     "UDP discovery port busy; falling back to broadcast-only ephemeral socket"
                 );
-                match UdpSocket::bind("0.0.0.0:0").await {
+                match UdpSocket::bind((ip, 0)).await {
                     Ok(s) => (s, false),
                     Err(err2) => {
                         warn!(error = %err2, "failed to bind UDP socket for LAN discovery");
@@ -136,8 +220,8 @@ pub fn spawn_udp_discovery_broadcaster(
             return;
         }
 
-        let initial_urls = local_lan_ws_urls(ws_port, DEFAULT_LAN_WS_PATH);
-        let initial_brds = local_lan_broadcast_addrs();
+        let initial_urls = bound_lan_ws_urls(listener, &path);
+        let initial_brds = broadcasts();
         info!(
             discovery_port,
             ws_port,
@@ -155,12 +239,12 @@ pub fn spawn_udp_discovery_broadcaster(
             tokio::select! {
                 _ = shutdown.cancelled() => break,
                 _ = ticker.tick() => {
-                    let beacon = DiscoveryBeacon::new(ws_port, hub_name.clone());
+                    let beacon = beacon();
                     let Ok(payload) = serde_json::to_vec(&beacon) else {
                         continue;
                     };
                     // Send to each physical LAN subnet broadcast first (avoids VPN/TUN routing blackholes).
-                    for brd_ip in local_lan_broadcast_addrs() {
+                    for brd_ip in broadcasts() {
                         let target: SocketAddr = (brd_ip, discovery_port).into();
                         if let Err(err) = socket.send_to(&payload, target).await {
                             debug!(target = %target, error = %err, "directed UDP discovery send failed");
@@ -174,9 +258,9 @@ pub fn spawn_udp_discovery_broadcaster(
                 }
                 recv_res = socket.recv_from(&mut recv_buf), if listening_probes => {
                     if let Ok((len, src_addr)) = recv_res {
-                        if let Ok(probe) = serde_json::from_slice::<DiscoveryProbe>(&recv_buf[..len]) {
-                            if probe.is_valid() {
-                                let beacon = DiscoveryBeacon::new(ws_port, hub_name.clone());
+                        if let Ok(probe) = serde_json::from_slice::<AppHeader<DiscoveryProbe>>(&recv_buf[..len]) {
+                            if probe.header.is_valid() && probe.app_id.trim() == app_id {
+                                let beacon = beacon();
                                 if let Ok(payload) = serde_json::to_vec(&beacon) {
                                     let _ = socket.send_to(&payload, src_addr).await;
                                     debug!(peer = %src_addr, "replied unicast to LAN discovery probe");
@@ -264,12 +348,28 @@ pub fn into_ws_frame_connection(
 
 /// Standalone LAN WebSocket transport (for direct `connekt-core` embedding without `connekt-hub`).
 pub struct LanWsTransport {
+    app_id: String,
     config: LanWsConfig,
+    fixed_listener: bool,
+    listener: Option<TcpListener>,
 }
 
 impl LanWsTransport {
     pub fn new(config: LanWsConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            app_id: String::new(),
+            fixed_listener: false,
+            listener: None,
+        }
+    }
+
+    /// Keep a specified address, including the legacy default, for a named Hub.
+    pub fn with_fixed_listener(config: LanWsConfig) -> Self {
+        Self {
+            fixed_listener: true,
+            ..Self::new(config)
+        }
     }
 }
 
@@ -281,16 +381,37 @@ impl Default for LanWsTransport {
 
 #[async_trait]
 impl Transport for LanWsTransport {
+    fn configure_app(&mut self, app_id: &str) {
+        self.app_id = app_id.trim().to_owned();
+        if !self.fixed_listener
+            && !self.app_id.is_empty()
+            && self.config.listen_addr == "0.0.0.0:9527"
+        {
+            self.config.listen_addr = "0.0.0.0:0".into();
+        }
+    }
+
     fn name(&self) -> &str {
         "lan_ws"
     }
 
+    async fn prepare(&mut self) -> Result<Option<(SocketAddr, String)>> {
+        if self.listener.is_none() {
+            self.listener = Some(TcpListener::bind(&self.config.listen_addr).await?);
+        }
+        let address = self.listener.as_ref().unwrap().local_addr()?;
+        Ok(Some((address, self.config.ws_path.clone())))
+    }
+
     async fn run(
-        self: Box<Self>,
+        mut self: Box<Self>,
         inbound_tx: mpsc::Sender<InboundConnection>,
         shutdown: CancellationToken,
     ) -> Result<()> {
-        let listener = TcpListener::bind(&self.config.listen_addr).await?;
+        let listener = match self.listener.take() {
+            Some(listener) => listener,
+            None => TcpListener::bind(&self.config.listen_addr).await?,
+        };
         let bound_addr = listener.local_addr()?;
         info!(
             addr = %bound_addr,
@@ -299,12 +420,14 @@ impl Transport for LanWsTransport {
         );
 
         if self.config.enable_udp_discovery {
-            spawn_udp_discovery_broadcaster(
-                bound_addr.port(),
+            spawn_udp_discovery_for_app(
+                bound_addr,
+                self.config.ws_path.clone(),
                 self.config.hub_name.clone(),
                 self.config.discovery_port,
                 self.config.discovery_interval,
                 shutdown.clone(),
+                &self.app_id,
             );
         }
 
@@ -452,6 +575,85 @@ mod tests {
         assert_eq!(parsed.ws_port, 9527);
         assert_eq!(parsed.hub_name, "DevMac");
         assert_eq!(parsed.lan_urls, vec!["ws://192.168.1.10:9527/ws"]);
+    }
+
+    #[test]
+    fn named_hub_only_autoselects_default_listeners() {
+        let mut auto = LanWsTransport::default();
+        auto.configure_app("alpha");
+        assert_eq!(auto.config.listen_addr, "0.0.0.0:0");
+        let mut fixed = LanWsTransport::with_fixed_listener(LanWsConfig::default());
+        fixed.configure_app("alpha");
+        assert_eq!(fixed.config.listen_addr, "0.0.0.0:9527");
+    }
+
+    #[tokio::test]
+    async fn discovery_port_can_be_shared_by_multiple_hubs() {
+        let first = bind_discovery_socket(([0, 0, 0, 0], 0).into()).unwrap();
+        let addr = first.local_addr().unwrap();
+        let second = bind_discovery_socket(addr).unwrap();
+        assert_eq!(second.local_addr().unwrap(), addr);
+    }
+
+    #[tokio::test]
+    async fn named_discovery_only_answers_matching_probes() {
+        let discovery_port = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let shutdown = CancellationToken::new();
+        spawn_udp_discovery_for_app(
+            ([0, 0, 0, 0], 45219).into(),
+            "/ws".into(),
+            "Test".into(),
+            discovery_port,
+            Duration::from_secs(60),
+            shutdown.clone(),
+            " alpha ",
+        );
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target: SocketAddr = ([127, 0, 0, 1], discovery_port).into();
+        let probe = |id| {
+            AppHeader::new(
+                id,
+                DiscoveryProbe {
+                    magic: "connekt".into(),
+                    kind: "discover".into(),
+                },
+            )
+        };
+        let mut buf = [0u8; 2048];
+        // Use a successful probe as a readiness barrier for the background task.
+        let count = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let req = serde_json::to_vec(&probe("alpha")).unwrap();
+                client.send_to(&req, target).await.unwrap();
+                if let Ok(Ok((size, _))) =
+                    tokio::time::timeout(Duration::from_millis(100), client.recv_from(&mut buf))
+                        .await
+                {
+                    break size;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let beacon: AppHeader<DiscoveryBeacon> = serde_json::from_slice(&buf[..count]).unwrap();
+        assert_eq!(beacon.app_id, "alpha");
+        assert_eq!(beacon.header.ws_port, 45219);
+        let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for id in ["", "Alpha", "other"] {
+            let req = serde_json::to_vec(&probe(id)).unwrap();
+            other.send_to(&req, target).await.unwrap();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), other.recv_from(&mut buf))
+                .await
+                .is_err()
+        );
+        shutdown.cancel();
     }
 
     #[tokio::test]

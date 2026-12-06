@@ -4,8 +4,10 @@ export declare const MAGIC_0: number;
 export declare const MAGIC_1: number;
 export declare const PROTOCOL_VERSION: number;
 export declare const FIXED_HEADER_LEN: number;
+export declare const SEQ_FIELD_LEN: number;
 export declare const DEFAULT_MAX_PAYLOAD_LEN: number;
 export declare const FLAG_IS_ERROR: number;
+export declare const FLAG_HAS_SEQ: number;
 
 export declare const FrameType: {
   readonly HELLO: 0x01;
@@ -13,6 +15,7 @@ export declare const FrameType: {
   readonly PING: 0x03;
   readonly PONG: 0x04;
   readonly PEER_LIST: 0x05;
+  readonly ACK: 0x06;
   readonly DATA: 0x10;
   readonly REQ: 0x11;
   readonly RESP: 0x12;
@@ -29,11 +32,13 @@ export interface Frame {
   flags: number;
   reqId: number;
   streamId: number;
+  seq?: bigint;
   header: Uint8Array;
   payload: Uint8Array;
 }
 
 export interface HelloHeader {
+  app_id?: string;
   peer_id: string;
   device_id: string;
   package_name: string;
@@ -46,9 +51,11 @@ export interface HelloHeader {
   os_version: string;
   transport: TransportKind;
   sdk_version: string;
+  caps?: string[];
 }
 
 export interface HelloAckHeader {
+  app_id?: string;
   hub_id: string;
   hub_version: string;
   accepted_peer_id: string;
@@ -75,6 +82,7 @@ export declare function makeFrame(opts: {
   flags?: number;
   reqId?: number;
   streamId?: number;
+  seq?: bigint;
   headerObj?: unknown;
   payload?: Uint8Array;
 }): Frame;
@@ -83,3 +91,4 @@ export declare function encodeFrame(frame: Frame, maxPayloadLen?: number): Uint8
 export declare function decodeFrame(raw: Uint8Array, maxPayloadLen?: number): Frame;
 export declare function parseFrameHeader<T>(frame: Frame): T;
 export declare function isFrameError(frame: Frame): boolean;
+export declare function hasFrameSeq(frame: Frame): boolean;

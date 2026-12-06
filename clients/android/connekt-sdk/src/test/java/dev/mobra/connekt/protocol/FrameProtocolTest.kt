@@ -1,8 +1,6 @@
-package dev.mobra.connekt
+package dev.mobra.connekt.protocol
 
-import dev.mobra.connekt.protocol.Frame
-import dev.mobra.connekt.protocol.FrameType
-import dev.mobra.connekt.protocol.ProtocolConstants
+import dev.mobra.connekt.ConnektException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

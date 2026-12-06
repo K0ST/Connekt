@@ -19,6 +19,10 @@ make server           # Hub + Web Debugger (:9527) & H5 Companion (/m)
 make server-headless  # Pure headless Sidecar
 ```
 
+::: info Loopback-Only Control Default & Graceful Shutdown
+Control routes (`/`, `/api/v1/*`, `/api/v1/control`) accept **loopback clients only** (`http://127.0.0.1:9527/`) with strict loopback `Origin` checks by default (opening `examples/web-demo/index.html` directly via `file://` sends `Origin: null` and is rejected with `403`). Mobile device routes (`/ws`, `/sdk/connekt-peer.js`, `/m`) remain open on LAN. Pass `--lan-control` / `--auth-token` / `--allow-origin` to enable authenticated LAN Control access (see [PC Control API](/control-api)). On `SIGINT` or Unix `SIGTERM`, `connekt-hub` drains cleanly within `2s` (reaping Bonjour advertisers and `adb reverse` tunnels).
+:::
+
 ## 2. Connect a Device (Mobile & Web Peers)
 
 Peer SDKs target the PC Hub (`Target.PC` / `Target.pc`) by default.
@@ -64,11 +68,14 @@ Connekt.channel("telemetry").post("""{"fps":60}""")
 val response = Connekt.channel("echo").request("ping")
 
 // 3. Binary Stream
-Connekt.channel("files")
-    .openStream(meta = mapOf("mime" to "image/png"))
-    .use { stream ->
-        stream.writeFrom(file.inputStream())
-    }
+val out = Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png"))
+try {
+    file.inputStream().use { out.writeFrom(it) }
+    out.close()
+} catch (t: Throwable) {
+    out.abort("File transfer failed")
+    throw t
+}
 ```
 
 ```ts [Browser / H5 (TS)]
@@ -174,7 +181,7 @@ stream.close().await?;
 :::
 
 ::: tip Connecting to an already-running Hub
-If `connekt-hub` is already running on `:9527`, skip `spawnDaemon` and connect directly:
-- **TypeScript**: `await ConnektClient.connect({ baseUrl: "http://127.0.0.1:9527" })`
-- **Python**: `with ConnektClient("http://127.0.0.1:9527") as client:`
+If `connekt-hub` is already running on `:9527`, skip `spawnDaemon` and connect directly (pass `token` when `--auth-token` or `--lan-control` is enabled):
+- **TypeScript**: `await ConnektClient.connect({ baseUrl: "http://127.0.0.1:9527", token })`
+- **Python**: `with ConnektClient("http://127.0.0.1:9527", token=...) as client:`
 :::

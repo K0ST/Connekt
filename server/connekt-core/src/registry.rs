@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 pub const DEFAULT_PRIORITY_PAYLOAD_THRESHOLD: usize = 16 * 1024;
 /// Default capacity of the per-link bulk outbound lane (`STREAM_*` and large frames).
 pub const DEFAULT_BULK_QUEUE_CAPACITY: usize = 32;
+/// Reserved space for terminal error frames when normal bulk traffic is full.
+const DEFAULT_BULK_TAIL_CAPACITY: usize = 128;
 /// Default maximum queued bytes in the per-link bulk lane (4 MiB) to prevent unbounded RAM growth
 /// from large frames (e.g. 32 x 16 MiB = 512 MiB) on slow connections.
 pub const DEFAULT_BULK_QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -49,27 +51,41 @@ pub fn is_high_priority_frame(frame: &Frame, payload_threshold: usize) -> bool {
     }
 }
 
-/// Atomic multi-frame reservation on a link's bulk lane (holds both channel slots and byte permits).
-///
-/// Dropping without calling [`BulkReservation::commit`] releases all reserved slots and byte budget
-/// cleanly without sending any frame, enabling all-or-nothing non-blocking multicast writes.
-pub struct BulkReservation<'a> {
-    slots: Vec<mpsc::Permit<'a, (Frame, OwnedSemaphorePermit)>>,
-    byte_permits: Vec<OwnedSemaphorePermit>,
+// One FIFO orders OPEN, CHUNK and CLOSE. Separate slot budgets keep space for
+// terminal errors without allowing normal traffic to exceed its frame limit.
+struct BulkItem {
+    frame: Frame,
+    _slot: OwnedSemaphorePermit,
+    _bytes: Option<OwnedSemaphorePermit>,
 }
 
-impl<'a> BulkReservation<'a> {
-    /// Commits all reserved frames atomically. Caller must pass `frames.len() == reserved_count`.
+struct BulkSlot<'a> {
+    queue: mpsc::Permit<'a, BulkItem>,
+    slot: OwnedSemaphorePermit,
+    bytes: Option<OwnedSemaphorePermit>,
+}
+
+impl BulkSlot<'_> {
+    fn send(self, frame: Frame) {
+        self.queue.send(BulkItem {
+            frame,
+            _slot: self.slot,
+            _bytes: self.bytes,
+        });
+    }
+}
+
+/// Reserves a whole batch without sending any frames. Dropping a reservation
+/// releases the slots and byte budget, including on partial multicast failure.
+pub struct BulkReservation<'a> {
+    slots: Vec<BulkSlot<'a>>,
+}
+
+impl BulkReservation<'_> {
     pub fn commit(self, frames: Vec<Frame>) {
         debug_assert_eq!(self.slots.len(), frames.len());
-        debug_assert_eq!(self.byte_permits.len(), frames.len());
-        for ((slot, permit), frame) in self
-            .slots
-            .into_iter()
-            .zip(self.byte_permits.into_iter())
-            .zip(frames.into_iter())
-        {
-            slot.send((frame, permit));
+        for (slot, frame) in self.slots.into_iter().zip(frames) {
+            slot.send(frame);
         }
     }
 }
@@ -83,7 +99,9 @@ impl<'a> BulkReservation<'a> {
 #[derive(Clone)]
 pub struct LinkTx {
     high: mpsc::Sender<Frame>,
-    bulk: mpsc::Sender<(Frame, OwnedSemaphorePermit)>,
+    bulk: mpsc::Sender<BulkItem>,
+    bulk_slots: Arc<Semaphore>,
+    tail_slots: Arc<Semaphore>,
     bulk_bytes_sem: Arc<Semaphore>,
     bulk_max_kb: u32,
     priority_payload_threshold: usize,
@@ -120,68 +138,110 @@ impl LinkTx {
 
     /// Explicitly queues `frame` on the bulk lane (preserves strict FIFO ordering for streams).
     pub async fn send_bulk(&self, frame: Frame) -> Result<(), mpsc::error::SendError<Frame>> {
-        if self.bulk.is_closed() {
+        let cost = bulk_cost_kb(frame_wire_bytes(&frame), self.bulk_max_kb);
+        // A held batch reservation can outlive the receiver. Stop waiting for
+        // capacity immediately when the receiver goes away.
+        let reserve = async {
+            let slot = self.bulk_slots.clone().acquire_owned().await.ok()?;
+            let bytes = self
+                .bulk_bytes_sem
+                .clone()
+                .acquire_many_owned(cost)
+                .await
+                .ok()?;
+            let queue = self.bulk.reserve().await.ok()?;
+            Some(BulkSlot {
+                queue,
+                slot,
+                bytes: Some(bytes),
+            })
+        };
+        let slot = tokio::select! {
+            biased;
+            slot = reserve => slot,
+            _ = self.bulk.closed() => None,
+        };
+        let Some(slot) = slot else {
             return Err(mpsc::error::SendError(frame));
-        }
-        let cost = bulk_cost_kb(frame_wire_bytes(&frame), self.bulk_max_kb);
-        let permit = match self.bulk_bytes_sem.clone().acquire_many_owned(cost).await {
-            Ok(p) => p,
-            Err(_) => return Err(mpsc::error::SendError(frame)),
         };
-        self.bulk
-            .send((frame, permit))
-            .await
-            .map_err(|err| mpsc::error::SendError(err.0 .0))
-    }
-
-    /// Explicitly queues `frame` non-blockingly on the bulk lane.
-    pub fn try_send_bulk(&self, frame: Frame) -> Result<(), mpsc::error::TrySendError<Frame>> {
-        let slot = match self.bulk.try_reserve() {
-            Ok(s) => s,
-            Err(mpsc::error::TrySendError::Full(())) => {
-                return Err(mpsc::error::TrySendError::Full(frame));
-            }
-            Err(mpsc::error::TrySendError::Closed(())) => {
-                return Err(mpsc::error::TrySendError::Closed(frame));
-            }
-        };
-        let cost = bulk_cost_kb(frame_wire_bytes(&frame), self.bulk_max_kb);
-        let Ok(byte_permit) = self.bulk_bytes_sem.clone().try_acquire_many_owned(cost) else {
-            return Err(mpsc::error::TrySendError::Full(frame));
-        };
-        slot.send((frame, byte_permit));
+        slot.send(frame);
         Ok(())
     }
 
-    /// Atomically reserves channel slots and byte permits for a batch of bulk frames without
-    /// enqueuing anything yet. Returns `Err(Full(()))` or `Err(Closed(()))` if capacity is
-    /// insufficient, releasing any partial reservations automatically.
+    fn try_reserve_slot(
+        &self,
+        size: Option<usize>,
+    ) -> Result<BulkSlot<'_>, mpsc::error::TrySendError<()>> {
+        use mpsc::error::TrySendError::{Closed, Full};
+        if self.bulk.is_closed() {
+            return Err(Closed(()));
+        }
+        let budget = if size.is_some() {
+            &self.bulk_slots
+        } else {
+            &self.tail_slots
+        };
+        let slot = budget.clone().try_acquire_owned().map_err(|_| Full(()))?;
+        let bytes = match size {
+            Some(n) => Some(
+                self.bulk_bytes_sem
+                    .clone()
+                    .try_acquire_many_owned(bulk_cost_kb(n, self.bulk_max_kb))
+                    .map_err(|_| Full(()))?,
+            ),
+            None => None,
+        };
+        Ok(BulkSlot {
+            queue: self.bulk.try_reserve()?,
+            slot,
+            bytes,
+        })
+    }
+
+    fn try_enqueue_bulk(
+        &self,
+        frame: Frame,
+        size: Option<usize>,
+    ) -> Result<(), mpsc::error::TrySendError<Frame>> {
+        use mpsc::error::TrySendError::{Closed, Full};
+        match self.try_reserve_slot(size) {
+            Ok(slot) => {
+                slot.send(frame);
+                Ok(())
+            }
+            Err(Full(())) => Err(Full(frame)),
+            Err(Closed(())) => Err(Closed(frame)),
+        }
+    }
+
+    /// Explicitly queues a normal bulk frame without waiting for capacity.
+    pub fn try_send_bulk(&self, frame: Frame) -> Result<(), mpsc::error::TrySendError<Frame>> {
+        let size = frame_wire_bytes(&frame);
+        self.try_enqueue_bulk(frame, Some(size))
+    }
+
+    /// Appends a terminal error behind prior chunks using the reserved close budget.
+    pub fn try_send_bulk_tail(&self, frame: Frame) -> Result<(), mpsc::error::TrySendError<Frame>> {
+        self.try_enqueue_bulk(frame, None)
+    }
+
+    /// Reserves all slots and bytes without publishing a partial batch.
     pub fn try_reserve_bulk_batch(
         &self,
         frame_sizes: &[usize],
     ) -> Result<BulkReservation<'_>, mpsc::error::TrySendError<()>> {
-        let mut slots = Vec::with_capacity(frame_sizes.len());
-        let mut byte_permits = Vec::with_capacity(frame_sizes.len());
-        for &size in frame_sizes {
-            let slot = self.bulk.try_reserve()?;
-            let cost = bulk_cost_kb(size, self.bulk_max_kb);
-            let Ok(permit) = self.bulk_bytes_sem.clone().try_acquire_many_owned(cost) else {
-                return Err(mpsc::error::TrySendError::Full(()));
-            };
-            slots.push(slot);
-            byte_permits.push(permit);
-        }
-        Ok(BulkReservation {
-            slots,
-            byte_permits,
-        })
+        let slots = frame_sizes
+            .iter()
+            .map(|&size| self.try_reserve_slot(Some(size)))
+            .collect::<Result<_, _>>()?;
+        Ok(BulkReservation { slots })
     }
 }
 
 /// Starvation-free weighted priority receiver paired with [`LinkTx`].
 pub struct LinkRx {
     high: mpsc::Receiver<Frame>,
-    bulk: mpsc::Receiver<(Frame, OwnedSemaphorePermit)>,
+    bulk: mpsc::Receiver<BulkItem>,
     burst_limit: usize,
     high_streak: usize,
     high_closed: bool,
@@ -189,86 +249,52 @@ pub struct LinkRx {
 }
 
 impl LinkRx {
-    /// Receives the next frame to write to the underlying transport.
-    ///
-    /// Always prefers `high` when available, except after `burst_limit` consecutive high-priority
-    /// frames when `bulk` also has a frame waiting, yielding one slot to guarantee forward progress
-    /// for large file transfers even under continuous small-message floods.
+    fn try_recv_bulk(&mut self) -> Option<Frame> {
+        if self.bulk_closed {
+            return None;
+        }
+        match self.bulk.try_recv() {
+            Ok(item) => {
+                self.high_streak = 0;
+                Some(item.frame)
+            }
+            Err(mpsc::error::TryRecvError::Empty) => None,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                self.bulk_closed = true;
+                None
+            }
+        }
+    }
+
+    /// Yield one slot to waiting bulk traffic after each high-priority burst.
+    pub fn try_recv(&mut self) -> Option<Frame> {
+        if self.burst_limit > 0 && self.high_streak >= self.burst_limit {
+            self.high_streak = 0;
+            if let Some(frame) = self.try_recv_bulk() {
+                return Some(frame);
+            }
+        }
+        self.try_recv_high().or_else(|| self.try_recv_bulk())
+    }
+
     pub async fn recv(&mut self) -> Option<Frame> {
-        // 1. Anti-starvation check: yield 1 slot to bulk after `burst_limit` consecutive high frames.
-        if self.burst_limit > 0 && self.high_streak >= self.burst_limit && !self.bulk_closed {
-            match self.bulk.try_recv() {
-                Ok((frame, _permit)) => {
-                    self.high_streak = 0;
-                    return Some(frame);
-                }
-                Err(mpsc::error::TryRecvError::Empty) => {
-                    self.high_streak = 0;
-                }
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    self.bulk_closed = true;
-                    self.high_streak = 0;
-                }
-            }
-        }
-
-        // 2. Express fast path: drain high-priority lane immediately when non-empty.
-        if !self.high_closed {
-            match self.high.try_recv() {
-                Ok(frame) => {
-                    self.high_streak += 1;
-                    return Some(frame);
-                }
-                Err(mpsc::error::TryRecvError::Empty) => {}
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    self.high_closed = true;
-                }
-            }
-        }
-
-        // 3. Bulk fast path: if high is empty, serve bulk immediately without parking.
-        if !self.bulk_closed {
-            match self.bulk.try_recv() {
-                Ok((frame, _permit)) => {
-                    self.high_streak = 0;
-                    return Some(frame);
-                }
-                Err(mpsc::error::TryRecvError::Empty) => {}
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    self.bulk_closed = true;
-                }
-            }
-        }
-
-        // 4. Both lanes empty: asynchronously wait with bias toward `high`.
         loop {
+            if let Some(frame) = self.try_recv() {
+                return Some(frame);
+            }
             if self.high_closed && self.bulk_closed {
                 return None;
             }
             tokio::select! {
                 biased;
-                maybe_high = self.high.recv(), if !self.high_closed => {
-                    match maybe_high {
-                        Some(frame) => {
-                            self.high_streak += 1;
-                            return Some(frame);
-                        }
-                        None => {
-                            self.high_closed = true;
-                        }
-                    }
-                }
-                maybe_bulk = self.bulk.recv(), if !self.bulk_closed => {
-                    match maybe_bulk {
-                        Some((frame, _permit)) => {
-                            self.high_streak = 0;
-                            return Some(frame);
-                        }
-                        None => {
-                            self.bulk_closed = true;
-                        }
-                    }
-                }
+                maybe_high = self.high.recv(), if !self.high_closed => match maybe_high {
+                    Some(frame) => { self.high_streak += 1; return Some(frame); }
+                    None => self.high_closed = true,
+                },
+                maybe_bulk = self.bulk.recv(), if !self.bulk_closed => match maybe_bulk {
+                    Some(item) => { self.high_streak = 0; return Some(item.frame); }
+                    None => self.bulk_closed = true,
+                },
             }
         }
     }
@@ -337,12 +363,19 @@ pub fn link_channel_with_byte_limit(
     high_priority_burst_limit: usize,
 ) -> (LinkTx, LinkRx) {
     let (high_tx, high_rx) = mpsc::channel(high_capacity.max(1));
-    let (bulk_tx, bulk_rx) = mpsc::channel(bulk_capacity.max(1));
+    let bulk_capacity = bulk_capacity.max(1);
+    // Previously, terminal errors could spill into the entire high lane. Give
+    // them the same bounded headroom here so they cannot overtake OPEN or use
+    // slots reserved for heartbeats and upstream cancellations.
+    let tail_capacity = bulk_capacity.max(DEFAULT_BULK_TAIL_CAPACITY) + high_capacity.max(1);
+    let (bulk_tx, bulk_rx) = mpsc::channel(bulk_capacity + tail_capacity);
     let bulk_max_kb = bulk_max_bytes.div_ceil(1024).clamp(1, u32::MAX as usize) as u32;
     (
         LinkTx {
             high: high_tx,
             bulk: bulk_tx,
+            bulk_slots: Arc::new(Semaphore::new(bulk_capacity)),
+            tail_slots: Arc::new(Semaphore::new(tail_capacity)),
             bulk_bytes_sem: Arc::new(Semaphore::new(bulk_max_kb as usize)),
             bulk_max_kb,
             priority_payload_threshold,
@@ -368,6 +401,7 @@ pub struct LinkHandle {
 }
 
 struct PeerEntry {
+    peer_epoch: u64,
     info: PeerInfo,
     links: HashMap<TransportKind, LinkHandle>,
     /// Retained session-level outbound handle while a reliable session is temporarily suspended
@@ -403,6 +437,9 @@ pub enum UnregisterOutcome {
 #[derive(Default)]
 pub struct PeerRegistry {
     peers: HashMap<String, PeerEntry>,
+    /// Monotonic epoch incremented each time a `peer_id` transitions Online, enabling strict
+    /// session isolation for legacy (non-reliable) peer replies.
+    next_peer_epoch: u64,
     /// Remembers last known ADB USB serial per `peer_id` so UI device grouping stays stable
     /// even if the USB cable is unplugged and traffic seamlessly fails over to LAN.
     serial_cache: HashMap<String, String>,
@@ -472,6 +509,13 @@ impl PeerRegistry {
                 .insert(transport_override, handle)
                 .map(|old| old.cancel);
             entry.suspended_link = None;
+            // Same-transport replacement of a single-link (e.g. legacy browser/app) peer
+            // starts a new connection epoch so late responses from the replaced connection
+            // cannot leak into the replacement.
+            if replaced_link_cancel.is_some() && entry.links.len() == 1 {
+                self.next_peer_epoch = self.next_peer_epoch.saturating_add(1);
+                entry.peer_epoch = self.next_peer_epoch;
+            }
 
             recompute_transports(&mut entry.info, &entry.links);
             RegisterOutcome::Updated {
@@ -500,9 +544,12 @@ impl PeerRegistry {
                 connected_at_ms: now_ms(),
             };
 
+            self.next_peer_epoch = self.next_peer_epoch.saturating_add(1);
+            let peer_epoch = self.next_peer_epoch;
             self.peers.insert(
                 peer_id,
                 PeerEntry {
+                    peer_epoch,
                     info: info.clone(),
                     links,
                     suspended_link: None,
@@ -672,8 +719,7 @@ impl PeerRegistry {
     {
         let iter = targets.into_iter();
         let (lower, _) = iter.size_hint();
-        let mut out: Vec<(String, u64, TransportKind, LinkTx)> =
-            Vec::with_capacity(lower.min(32));
+        let mut out: Vec<(String, u64, TransportKind, LinkTx)> = Vec::with_capacity(lower.min(32));
         let mut seen_large: Option<std::collections::HashSet<String>> = None;
 
         for raw in iter {
@@ -712,6 +758,10 @@ impl PeerRegistry {
         out
     }
 
+    pub(crate) fn get_peer(&self, peer_id: &str) -> Option<PeerInfo> {
+        self.peers.get(peer_id).map(|entry| entry.info.clone())
+    }
+
     /// Returns a deterministic snapshot of all online peers sorted by `peer_id`.
     pub fn list_peers(&self) -> Vec<PeerInfo> {
         let mut list: Vec<PeerInfo> = self.peers.values().map(|e| e.info.clone()).collect();
@@ -721,6 +771,31 @@ impl PeerRegistry {
 
     pub fn peer_count(&self) -> usize {
         self.peers.len()
+    }
+
+    pub(crate) fn connection_counts(&self) -> (usize, usize) {
+        let waiting = self
+            .peers
+            .values()
+            .filter(|entry| entry.links.is_empty())
+            .count();
+        (self.peers.len() - waiting, waiting)
+    }
+
+    pub fn contains_peer(&self, peer_id: &str) -> bool {
+        self.peers.contains_key(peer_id)
+    }
+
+    /// Returns the monotonic online epoch for `peer_id`, if currently registered.
+    pub fn peer_epoch(&self, peer_id: &str) -> Option<u64> {
+        self.peers.get(peer_id).map(|entry| entry.peer_epoch)
+    }
+
+    /// Returns `true` if `peer_id` currently has an active higher-trust USB link (`adb` or `usbmux`).
+    pub fn has_active_usb_link(&self, peer_id: &str) -> bool {
+        self.peers
+            .get(peer_id)
+            .is_some_and(|entry| entry.links.keys().any(|t| t.is_usb()))
     }
 }
 
@@ -769,6 +844,81 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn terminal_frames_share_fifo_but_not_normal_capacity() {
+        let (tx, mut rx) = link_channel_with_byte_limit(4, 1, 1024, 16, 1);
+        let open = Frame::new(FrameType::StreamOpen).with_stream_id(1);
+        let close = Frame::new(FrameType::StreamClose).with_stream_id(1);
+        tx.send_bulk(open.clone()).await.unwrap();
+        assert!(tx.try_send_bulk(open.clone()).is_err());
+        for _ in 0..(DEFAULT_BULK_TAIL_CAPACITY + 4) {
+            tx.try_send_bulk_tail(close.clone()).unwrap();
+        }
+        assert!(tx.try_send_bulk_tail(close.clone()).is_err());
+        let cancel = Frame::new(FrameType::StreamClose).with_stream_id(9);
+        tx.try_send_high(cancel).unwrap();
+        tx.try_send_high(Frame::new(FrameType::Pong)).unwrap();
+        assert_eq!(rx.try_recv().unwrap().stream_id, 9);
+        assert_eq!(rx.recv().await.unwrap().frame_type, FrameType::StreamOpen);
+        let batch = tx.try_reserve_bulk_batch(&[1024]).unwrap();
+        assert!(tx.try_send_bulk_tail(close).is_err());
+        batch.commit(vec![open]);
+        assert_eq!(rx.recv().await.unwrap().frame_type, FrameType::Pong);
+        for _ in 0..(DEFAULT_BULK_TAIL_CAPACITY + 4) {
+            assert_eq!(rx.try_recv().unwrap().frame_type, FrameType::StreamClose);
+        }
+        assert_eq!(rx.recv().await.unwrap().frame_type, FrameType::StreamOpen);
+        let _held = tx.try_reserve_bulk_batch(&[1024]).unwrap();
+        drop(rx);
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            tx.send_bulk(Frame::new(FrameType::Data))
+        )
+        .await
+        .unwrap()
+        .is_err());
+    }
+
+    #[test]
+    fn concurrent_close_cannot_overtake_its_open() {
+        let (tx, mut rx) = link_channel(2, 2, 16, 2);
+        let sender = std::thread::spawn(move || {
+            for id in 1..=10_000 {
+                for ty in [FrameType::StreamOpen, FrameType::StreamClose] {
+                    let mut frame = Frame::new(ty).with_stream_id(id);
+                    loop {
+                        let result = if ty == FrameType::StreamOpen {
+                            tx.try_send_bulk(frame)
+                        } else {
+                            tx.try_send_bulk_tail(frame)
+                        };
+                        match result {
+                            Ok(()) => break,
+                            Err(mpsc::error::TrySendError::Full(f)) => {
+                                frame = f;
+                                std::thread::yield_now();
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => return,
+                        }
+                    }
+                }
+            }
+        });
+        for id in 1..=10_000 {
+            for ty in [FrameType::StreamOpen, FrameType::StreamClose] {
+                let item = loop {
+                    if let Some(item) = rx.try_recv() {
+                        break item;
+                    }
+                    assert!(!rx.bulk_closed);
+                    std::thread::yield_now();
+                };
+                assert_eq!((item.stream_id, item.frame_type), (id, ty));
+            }
+        }
+        sender.join().unwrap();
+    }
+
     #[test]
     fn merges_adb_and_lan_and_fails_over_on_unplug() {
         let mut reg = PeerRegistry::new();
@@ -805,7 +955,10 @@ mod tests {
             } => {
                 assert!(replaced_link_cancel.is_none());
                 assert_eq!(info.active_transport, TransportKind::Adb);
-                assert_eq!(info.transports, vec![TransportKind::Adb, TransportKind::Lan]);
+                assert_eq!(
+                    info.transports,
+                    vec![TransportKind::Adb, TransportKind::Lan]
+                );
                 assert_eq!(info.serial.as_deref(), Some("SER-1"));
             }
             _ => panic!("expected Updated"),
@@ -913,7 +1066,10 @@ mod tests {
                 stream_seq.push(f.frame_type);
             }
         }
-        assert!(saw_small_first, "small DATA must jump ahead of bulk stream frames");
+        assert!(
+            saw_small_first,
+            "small DATA must jump ahead of bulk stream frames"
+        );
         assert_eq!(
             stream_seq,
             vec![
@@ -955,7 +1111,9 @@ mod tests {
             Err(mpsc::error::TrySendError::Full(()))
         ));
         // A single 128 KiB reservation still succeeds because the failed batch released permits.
-        let res = tx.try_reserve_bulk_batch(&[128 * 1024]).expect("reserve 128 KiB");
+        let res = tx
+            .try_reserve_bulk_batch(&[128 * 1024])
+            .expect("reserve 128 KiB");
         res.commit(vec![big3]);
     }
 }

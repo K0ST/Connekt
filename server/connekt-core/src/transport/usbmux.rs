@@ -420,11 +420,23 @@ async fn run_device_prober(
 /// Transport backend accepting iOS USB connections via host `usbmuxd`.
 pub struct UsbmuxTransport {
     config: UsbmuxConfig,
+    fixed_ports: bool,
 }
 
 impl UsbmuxTransport {
     pub fn new(config: UsbmuxConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            fixed_ports: false,
+        }
+    }
+
+    /// Keep a user-specified port range when using a product id.
+    pub fn with_fixed_ports(config: UsbmuxConfig) -> Self {
+        Self {
+            config,
+            fixed_ports: true,
+        }
     }
 
     pub fn config(&self) -> &UsbmuxConfig {
@@ -544,6 +556,16 @@ impl UsbmuxTransport {
 
 #[async_trait]
 impl Transport for UsbmuxTransport {
+    fn configure_app(&mut self, app_id: &str) {
+        if !self.fixed_ports
+            && self.config.port_range == (DEFAULT_USBMUX_PORT_START..=DEFAULT_USBMUX_PORT_END)
+        {
+            if let Some(base) = super::app_usb_base_port(app_id) {
+                self.config.port_range = (base + 1)..=(base + 10);
+            }
+        }
+    }
+
     fn name(&self) -> &str {
         "usbmux"
     }
@@ -591,6 +613,22 @@ mod tests {
         assert_eq!(*cfg.port_range.end(), 19539);
         assert_eq!(TransportKind::Usbmux.priority(), TransportKind::Adb.priority());
         assert_eq!(TransportKind::Usbmux.as_str(), "usbmux");
+    }
+
+    #[test]
+    fn named_usbmux_only_adjusts_the_default_port_range() {
+        let mut auto = UsbmuxTransport::new(UsbmuxConfig::default());
+        auto.configure_app("alpha");
+        assert_eq!(auto.config.port_range, 49338..=49347);
+        let mut fixed = UsbmuxTransport::with_fixed_ports(UsbmuxConfig::default());
+        fixed.configure_app("alpha");
+        assert_eq!(fixed.config.port_range, 19530..=19539);
+        let mut custom = UsbmuxTransport::new(UsbmuxConfig {
+            port_range: 49550..=49555,
+            ..UsbmuxConfig::default()
+        });
+        custom.configure_app("alpha");
+        assert_eq!(custom.config.port_range, 49550..=49555);
     }
 
     #[test]

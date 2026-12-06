@@ -16,6 +16,7 @@ export interface SpawnDaemonOptions {
   binaryPath?: string;
   /** Listen address. Defaults to `"127.0.0.1:0"` for zero port conflicts. */
   listen?: string;
+  appId?: string;
   /** Disable ADB transport (useful in LAN-only or unit-test setups). */
   noAdb?: boolean;
   /** Disable iOS usbmuxd USB transport. */
@@ -30,6 +31,8 @@ export interface SpawnDaemonOptions {
   adbReversePort?: number;
   /** Startup readiness timeout in milliseconds (default 10000). */
   startupTimeoutMs?: number;
+  /** Optional bearer token passed via `--auth-token` and forwarded to `ConnektClient`. */
+  token?: string;
 }
 
 export interface DaemonReadyInfo {
@@ -44,10 +47,39 @@ export interface DaemonReadyInfo {
   usbmux_enabled?: boolean;
   lan_ws_enabled: boolean;
   bonjour_enabled?: boolean;
+  auth_token?: string;
+  app_id?: string;
+  adb_reverse_port?: number;
+  usbmux_port_range?: [number, number];
+}
+
+// A fatal exception or process.exit() cannot await ManagedDaemon.stop(). Keep a
+// single synchronous fallback for all children, including those still starting.
+const managedChildren = new Set<ChildProcess>();
+function stopChildrenOnExit(): void {
+  for (const child of managedChildren) {
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // The process may have exited between the status check and the signal.
+    }
+  }
+}
+
+function trackChild(child: ChildProcess): void {
+  if (managedChildren.size === 0) process.once("exit", stopChildrenOnExit);
+  managedChildren.add(child);
+  child.once("close", () => {
+    managedChildren.delete(child);
+    if (managedChildren.size === 0) process.off("exit", stopChildrenOnExit);
+  });
 }
 
 async function terminateChild(child: ChildProcess, force = false): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
     return;
   }
   await new Promise<void>((resolve) => {
@@ -59,6 +91,8 @@ async function terminateChild(child: ChildProcess, force = false): Promise<void>
       child.off("exit", finish);
       child.off("close", finish);
       child.off("error", finish);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       resolve();
     };
     const timer = setTimeout(() => {
@@ -106,6 +140,8 @@ export class ManagedDaemon {
 export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<ManagedDaemon> {
   const binary = options.binaryPath ?? "connekt-hub";
   const args: string[] = ["--listen", options.listen ?? "127.0.0.1:0", "--ready-json"];
+  const appId = options.appId?.trim();
+  if (appId) args.push("--app-id", appId);
   if (options.noAdb) args.push("--no-adb");
   if (options.noUsbmux) args.push("--no-usbmux");
   if (options.noLanWs) args.push("--no-lan-ws");
@@ -114,25 +150,32 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
   if (options.adbReversePort !== undefined) {
     args.push("--adb-reverse-port", String(options.adbReversePort));
   }
+  const explicitToken = options.token?.trim();
+  if (explicitToken) {
+    args.push("--auth-token", explicitToken);
+  }
 
   const child = spawn(binary, args, {
     stdio: ["ignore", "pipe", "pipe"],
   });
+  trackChild(child);
 
   const timeoutMs = options.startupTimeoutMs ?? 10_000;
+  const deadline = Date.now() + Math.max(1, timeoutMs);
   let timedOut = false;
+  let stderrBuf = "";
+  const onStderr = (chunk: Buffer) => {
+    if (stderrBuf.length < 16_384) {
+      stderrBuf += chunk.toString("utf8");
+    }
+  };
+  child.stderr.on("data", onStderr);
+
   let ready: DaemonReadyInfo;
   try {
     ready = await new Promise<DaemonReadyInfo>((resolve, reject) => {
       let settled = false;
       const rl = createInterface({ input: child.stdout });
-      let stderrBuf = "";
-      const onStderr = (chunk: Buffer) => {
-        if (stderrBuf.length < 16_384) {
-          stderrBuf += chunk.toString("utf8");
-        }
-      };
-      child.stderr.on("data", onStderr);
 
       const cleanup = () => {
         clearTimeout(timer);
@@ -140,7 +183,6 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
         rl.close();
         child.off("error", onError);
         child.off("exit", onExit);
-        child.stderr.off("data", onStderr);
       };
 
       const fail = (err: Error) => {
@@ -192,26 +234,90 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
             `connekt-hub did not become ready within ${timeoutMs}ms${detail ? ` (${detail})` : ""}`,
           ),
         );
-      }, timeoutMs);
+      }, Math.max(1, deadline - Date.now()));
 
       child.once("error", onError);
       child.once("exit", onExit);
       rl.on("line", onLine);
     });
   } catch (err) {
+    child.stderr.off("data", onStderr);
     if (timedOut || (child.exitCode === null && child.signalCode === null)) {
       await terminateChild(child, true);
     }
     throw err;
   }
 
-  const client = new ConnektClient({ baseUrl: ready.http_url });
+  const client = new ConnektClient({
+    baseUrl: ready.http_url,
+    appId: appId || ready.app_id,
+    token: explicitToken || ready.auth_token,
+  });
   try {
-    await client.connect();
+    if (appId && appId !== ready.app_id) {
+      throw new ConnektError("APP_ID_MISMATCH", "The started Hub did not accept this app ID");
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new ConnektError(
+        "TIMEOUT",
+        `connekt-hub startup timed out before control connect (${timeoutMs}ms)`,
+      );
+    }
+    if (child.exitCode !== null || child.signalCode !== null) {
+      const detail = stderrBuf.trim();
+      const reason =
+        child.exitCode !== null
+          ? `code=${child.exitCode}`
+          : `signal=${child.signalCode ?? "unknown"}`;
+      throw new ConnektError(
+        "INTERNAL_ERROR",
+        `connekt-hub exited before control connect (${reason})${detail ? `: ${detail}` : ""}`,
+      );
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      let done = false;
+      const finishOk = () => {
+        if (done) return;
+        done = true;
+        child.off("exit", onEarlyExit);
+        child.off("error", onEarlyError);
+        resolve();
+      };
+      const finishErr = (err: Error) => {
+        if (done) return;
+        done = true;
+        child.off("exit", onEarlyExit);
+        child.off("error", onEarlyError);
+        reject(err);
+      };
+      const onEarlyExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        const detail = stderrBuf.trim();
+        const reason = code !== null ? `code=${code}` : `signal=${signal ?? "unknown"}`;
+        client.close();
+        finishErr(
+          new ConnektError(
+            "INTERNAL_ERROR",
+            `connekt-hub exited before initial peer_list (${reason})${detail ? `: ${detail}` : ""}`,
+          ),
+        );
+      };
+      const onEarlyError = (err: Error) => {
+        client.close();
+        finishErr(new ConnektError("INTERNAL_ERROR", `connekt-hub error during connect: ${err.message}`));
+      };
+
+      child.once("exit", onEarlyExit);
+      child.once("error", onEarlyError);
+      client._connectWithTimeout(remainingMs).then(finishOk, finishErr);
+    });
   } catch (err) {
+    child.stderr.off("data", onStderr);
     client.close();
     await terminateChild(child, true);
     throw err;
   }
+  child.stderr.off("data", onStderr);
   return new ManagedDaemon(ready, client, child);
 }

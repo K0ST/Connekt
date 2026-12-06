@@ -15,6 +15,8 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektException
+import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.LanAutoSwitch
 import dev.mobra.connekt.Payload
 import dev.mobra.connekt.Subscription
@@ -525,7 +527,11 @@ class DemoApp : Application() {
                 kind = "ERR",
                 channel = ch,
                 peer = label,
-                text = t.message ?: "Request failed",
+                text = if (target == Target.PC && (t as? ConnektException)?.code == ErrorCode.NO_HANDLER) {
+                    "PC connected. Open the PC debugger or register a reply for '$ch'."
+                } else {
+                    t.message ?: "Request failed"
+                },
                 elapsedMs = ms,
                 isError = true,
             )
@@ -765,12 +771,13 @@ class DemoApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Connekt.init(this) {
-            enableAdb = true
-            adbReversePort = 19527
-            enableLan = true
+            appId = BuildConfig.HUB_APP_ID.ifEmpty { null }
+            enableAdb = BuildConfig.HUB_ADB
+            enableLan = BuildConfig.HUB_LAN
+            lanServerUrl = BuildConfig.HUB_LAN_URL.takeIf { enableLan && it.isNotEmpty() }
             lanAutoSwitch = LanAutoSwitch.HOT_STANDBY
             enableLanDiscovery = true
-            rememberLastLanUrl = true
+            rememberLastLanUrl = BuildConfig.HUB_REMEMBER_LAN
             appName = _myName.value
         }
 
@@ -996,6 +1003,8 @@ class DemoApp : Application() {
             Payload.of(reply)
         }
 
+        StreamReceipts.listen()
+
         // Demo Stream Handler: applies live `streamPolicy` on `meta["mime"]` (accepts or early-rejects),
         // computes streaming CRC32, and saves named files (<= 32 MiB) into cacheDir/connekt_received/.
         Connekt.channel("stream_demo").onStream { stream ->
@@ -1025,6 +1034,7 @@ class DemoApp : Application() {
                     status = "REJECTED",
                     ok = false,
                 )
+                StreamReceipts.respond(stream, rec, rejectReason)
                 _recentStreams.update { (listOf(rec) + it).take(20) }
                 recordLog(
                     direction = LogDirection.SYSTEM,
@@ -1040,14 +1050,15 @@ class DemoApp : Application() {
             val crc = CRC32()
             var outFile: File? = null
             var fos: FileOutputStream? = null
-            if (filename.isNotEmpty()) {
-                val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifBlank { "stream.bin" }
-                val dir = File(cacheDir, "connekt_received").apply { mkdirs() }
-                outFile = File(dir, "${System.currentTimeMillis()}_$safeName")
-                fos = runCatching { FileOutputStream(outFile) }.getOrNull()
-            }
             val maxSaveBytes = 32 * 1024 * 1024
+            val expectedBytes = stream.meta["size"]?.toLongOrNull() ?: -1L
             try {
+                if (filename.isNotEmpty() && expectedBytes <= maxSaveBytes) {
+                    val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
+                    val dir = File(cacheDir, "connekt_received").apply { mkdirs() }
+                    outFile = File.createTempFile("in_", "_$safeName", dir)
+                    fos = FileOutputStream(outFile)
+                }
                 stream.chunks.collect { chunk ->
                     val data = chunk.bytes
                     crc.update(data)
@@ -1064,7 +1075,8 @@ class DemoApp : Application() {
                         }
                     }
                 }
-                runCatching { fos?.close() }
+                checkFileSize(expectedBytes, totalBytes.toLong())
+                fos?.close()
                 fos = null
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
                 val crcHex = String.format(Locale.US, "%08x", crc.value)
@@ -1085,6 +1097,7 @@ class DemoApp : Application() {
                     status = "EOF",
                     ok = true,
                 )
+                StreamReceipts.respond(stream, rec)
                 _recentStreams.update { (listOf(rec) + it).take(20) }
                 val namePrefix = if (filename.isNotEmpty()) "$filename, " else ""
                 recordLog(
@@ -1104,6 +1117,7 @@ class DemoApp : Application() {
                     sizeBytes = totalBytes,
                 )
             } catch (t: Throwable) {
+                stream.cancel("Receive failed")
                 runCatching { fos?.close() }
                 outFile?.delete()
                 val rec = StreamRecord(
@@ -1120,6 +1134,7 @@ class DemoApp : Application() {
                     status = "ERROR",
                     ok = false,
                 )
+                StreamReceipts.respond(stream, rec, t.message ?: "Receive failed")
                 _recentStreams.update { (listOf(rec) + it).take(20) }
                 recordLog(
                     direction = LogDirection.ERROR,
@@ -1184,6 +1199,7 @@ class DemoApp : Application() {
                 }
                 val reply = JSONObject().apply {
                     put("ok", true)
+                    put("status", "SENT")
                     put("frames", frames)
                     put("bytes", sent)
                     put("filename", vName)
@@ -1207,39 +1223,26 @@ class DemoApp : Application() {
                 "size" to payloadBytes.size.toString(),
                 "source" to BuildConfig.DEMO_LABEL,
             )
-            var ok = true
-            var errMsg = ""
-            try {
-                Connekt.channel(channel).openStream(to = dst, meta = meta).use { s ->
-                    var offset = 0
-                    val step = 64 * 1024
-                    while (offset < payloadBytes.size) {
-                        val end = minOf(payloadBytes.size, offset + step)
-                        s.write(payloadBytes.copyOfRange(offset, end))
-                        if (offset == 0 && (mime == "video/mp4" || payloadBytes.size <= 256 * 1024)) {
-                            delay(40L)
-                        }
-                        offset = end
-                    }
-                }
-            } catch (t: Throwable) {
-                ok = false
-                errMsg = t.message ?: t.javaClass.simpleName
-            }
+            val result = StreamReceipts.push(channel, dst, meta, payloadBytes, crcHex)
             recordLog(
-                direction = if (ok) LogDirection.OUT_DATA else LogDirection.ERROR,
+                direction = if (result.ok) LogDirection.OUT_DATA else LogDirection.ERROR,
                 channel = channel,
                 peer = dst,
-                summary = if (ok) "Pushed $filename (${formatBytes(payloadBytes.size)}, crc=$crcHex)" else "Push stream failed: $errMsg",
+                summary = if (result.ok) {
+                    "Receiver confirmed $filename (${formatBytes(payloadBytes.size)}, crc=$crcHex)"
+                } else {
+                    "${result.status}: ${result.error}"
+                },
                 sizeBytes = payloadBytes.size,
             )
             val reply = JSONObject().apply {
-                put("ok", ok)
+                put("ok", result.ok)
+                put("status", result.status)
                 put("bytes", payloadBytes.size)
                 put("crc32", crcHex)
                 put("mime", mime)
                 put("filename", filename)
-                if (errMsg.isNotEmpty()) put("error", errMsg)
+                put("error", result.error)
             }
             Payload.of(reply.toString())
         }
@@ -1514,7 +1517,7 @@ class DemoApp : Application() {
             val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
             val rawName = stream.meta["filename"].orEmpty().trim()
             val safeName = sanitizeFileName(rawName, "file_${stream.streamId}.bin")
-            val expectedBytes = stream.meta["size"]?.toLongOrNull() ?: 0L
+            val expectedBytes = stream.meta["size"]?.toLongOrNull() ?: -1L
             val fromLabel = resolvePeerLabel(stream.src)
             val startNs = System.nanoTime()
             var received = 0L
@@ -1534,6 +1537,7 @@ class DemoApp : Application() {
                         rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
                     )
                 }
+                checkFileSize(expectedBytes, received)
                 withContext(Dispatchers.IO) { sink.finish() }
                 val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
                 val mbps = (received / (1024.0 * 1024.0)) / elapsedS
@@ -1556,6 +1560,7 @@ class DemoApp : Application() {
                     sizeBytes = received.toInt(),
                 )
             } catch (t: Throwable) {
+                stream.cancel("File save failed")
                 runCatching { sink?.abort() }
                 recordLog(
                     direction = LogDirection.ERROR,
@@ -2006,8 +2011,12 @@ class DemoApp : Application() {
                     }
                     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                         ?: throw IllegalStateException("MediaStore insert returned null")
-                    val out = resolver.openOutputStream(uri)
-                        ?: throw IllegalStateException("Failed to open MediaStore output stream")
+                    val out = try {
+                        checkNotNull(resolver.openOutputStream(uri)) { "Failed to open MediaStore output stream" }
+                    } catch (t: Throwable) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        throw t
+                    }
                     return DownloadSink(
                         uri = uri,
                         out = out,
@@ -2015,7 +2024,7 @@ class DemoApp : Application() {
                             out.flush()
                             out.close()
                             val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-                            resolver.update(uri, done, null, null)
+                            check(resolver.update(uri, done, null, null) == 1) { "Could not publish file" }
                         },
                         abort = {
                             runCatching { out.close() }
@@ -2057,38 +2066,43 @@ class DemoApp : Application() {
         }
     }
 
+    private fun checkFileSize(expected: Long, actual: Long) {
+        check(expected < 0 || actual == expected) { "Expected $expected bytes, got $actual" }
+    }
+
     fun sendFileDropUri(uri: Uri, targets: List<String>, targetLabel: String, onDone: (String) -> Unit) {
         appScope.launch(Dispatchers.IO) {
-            var filename = "shared_file.bin"
-            var totalBytes = 0L
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !c.isNull(nameIdx)) filename = c.getString(nameIdx)
-                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) totalBytes = c.getLong(sizeIdx)
-                }
-            }
-            val mime = contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
-            val meta = mapOf(
-                "filename" to filename,
-                "mime" to mime,
-                "size" to totalBytes.toString(),
-                "source" to BuildConfig.DEMO_LABEL,
-            )
-            val startNs = System.nanoTime()
-            var sent = 0L
             try {
-                val input = contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Cannot read selected file")
-                input.use { streamIn ->
-                    Connekt.channel("file_drop").openStream(to = targets, meta = meta).use { out ->
+                var filename = "shared_file.bin"
+                var totalBytes = -1L
+                contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0 && !c.isNull(nameIdx)) filename = c.getString(nameIdx)
+                        if (sizeIdx >= 0 && !c.isNull(sizeIdx)) totalBytes = c.getLong(sizeIdx)
+                    }
+                }
+                val mime = contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+                val meta = buildMap {
+                    put("filename", filename)
+                    put("mime", mime)
+                    if (totalBytes >= 0) put("size", totalBytes.toString())
+                    put("source", BuildConfig.DEMO_LABEL)
+                }
+                val startNs = System.nanoTime()
+                var sent = 0L
+                val out = Connekt.channel("file_drop").openStream(to = targets, meta = meta)
+                try {
+                    val input = contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Cannot read selected file")
+                    input.use { streamIn ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             val n = streamIn.read(buf)
-                            if (n <= 0) break
-                            val chunk = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
-                            out.write(chunk)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            out.write(if (n == buf.size) buf else buf.copyOf(n))
                             sent += n
                             val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
                             val mbps = (sent / (1024.0 * 1024.0)) / elapsedS
@@ -2100,6 +2114,11 @@ class DemoApp : Application() {
                             )
                         }
                     }
+                    checkFileSize(totalBytes, sent)
+                    out.close()
+                } catch (t: Throwable) {
+                    out.abort("File transfer failed")
+                    throw t
                 }
                 val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
                 val mbps = (sent / (1024.0 * 1024.0)) / elapsedS

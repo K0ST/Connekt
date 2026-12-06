@@ -69,19 +69,22 @@ jobs:
           print("Web JS syntax and pure-ASCII check passed.")
           '
 
+      - name: Build browser SDK and verify the embedded copy
+        run: |
+          node tools/release/build-js.mjs
+          git diff --exit-code -- server/connekt-hub/assets/connekt-peer.js
+
       - name: Run Rust server workspace tests (full + headless)
         run: |
           cargo test --manifest-path server/Cargo.toml --workspace
           cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features
 
-      - name: Build connekt-hub binary and compile @connekt/client
-        run: |
-          cargo build --manifest-path server/Cargo.toml -p connekt-hub
-          node tools/release/build-js.mjs
+      - name: Build connekt-hub binary for client tests
+        run: cargo build --manifest-path server/Cargo.toml -p connekt-hub
 
       - name: Run JS/TS Client SDK tests
         working-directory: clients/js
-        run: node --experimental-strip-types --test test/client.test.ts test/peer.test.ts
+        run: npm test
 
       - name: Run Python Client SDK tests
         working-directory: clients/python
@@ -104,12 +107,14 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Android SDK unit tests, Lint (API 21 check), and No-Op compile
+      - name: Run Android SDK unit tests, Lint (API 21 check), and No-Op parity/lint/compile
         run: |
           chmod +x clients/android/gradlew
           ./clients/android/gradlew -p clients/android \
             :connekt-sdk:testDebugUnitTest \
             :connekt-sdk:lintDebug \
+            :connekt-sdk-no-op:testDebugUnitTest \
+            :connekt-sdk-no-op:lintDebug \
             :connekt-sdk-no-op:compileReleaseKotlin \
             --no-daemon
 
@@ -140,6 +145,15 @@ jobs:
             server/target
           key: cargo-${{ runner.os }}-${{ hashFiles('server/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build browser SDK and verify the embedded copy
+        run: |
+          node tools/release/build-js.mjs
+          git diff --exit-code -- server/connekt-hub/assets/connekt-peer.js
 
       - name: Build connekt-hub binary for Swift E2E tests
         run: cargo build --manifest-path server/Cargo.toml -p connekt-hub

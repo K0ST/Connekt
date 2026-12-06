@@ -830,6 +830,7 @@
           <button id="hubSendBtn" class="btn btn-primary"><svg class="i"><use href="#i-send"/></svg>Call</button>
         </div>
         <div id="hubReply" class="reply-box" hidden></div>
+        <div id="hubTargetHint" class="card-desc" hidden>Choose one target for a call, or use Send to reach everyone.</div>
       </section>
 
       <section class="card">
@@ -1085,6 +1086,9 @@
       renderTopologySvg,
       platformIconHtml,
       platformLabel,
+      renderIconText,
+      renderScoreStrip,
+      parsePeerAliasUpdate,
     } from '/demo/renderers.js';
 
     const $ = (id) => document.getElementById(id);
@@ -1154,7 +1158,9 @@
 
     function peerLabel(p) {
       if (!p) return 'PC Hub';
-      return app.aliases.get(p.peer_id) || p.app_name || p.model || p.peer_id;
+      const alias = app.aliases.get(p.peer_id);
+      const name = String((typeof alias === 'string' && alias) || p.app_name || p.model || p.peer_id || '').trim();
+      return name === 'Connekt Web' ? 'Web ' + p.peer_id.slice(-5) : name;
     }
 
     function emitTopoPulse(pid, inbound) {
@@ -1268,13 +1274,21 @@
         pill.className = 'conn-pill';
         txt.textContent = 'Offline';
       }
-      $('peerIdBadge').innerHTML = `${platformIconHtml('web', 11)} WEB \u00B7 ${app.myName || Connekt.peerId.slice(0, 8)}`;
+      renderIconText($('peerIdBadge'), 'web', 11, `WEB \u00B7 ${app.myName || Connekt.peerId.slice(0, 8)}`);
+    }
+
+    function updateCallTarget() {
+      const invalid = app.hubMode === 'request' && app.target === Target.ALL;
+      $('hubSendBtn').disabled = invalid;
+      $('hubTargetHint').hidden = !invalid;
+      if (invalid) $('hubReply').hidden = true;
     }
 
     function renderTargets() {
       const others = app.peers.filter((p) => p.peer_id !== Connekt.peerId);
       const valid = new Set([Target.PC, Target.ALL, ...others.map((p) => p.peer_id)]);
       if (!valid.has(app.target)) app.target = Target.PC;
+      updateCallTarget();
 
       const pickedPeer = others.find((p) => p.peer_id === app.target);
       const label = app.target === Target.PC
@@ -1282,10 +1296,10 @@
         : app.target === Target.ALL
           ? 'All (*)'
           : peerLabel(pickedPeer) || app.target;
-      const targetIcon = app.target === Target.PC
-        ? platformIconHtml('pc', 14)
-        : (pickedPeer ? platformIconHtml(pickedPeer.platform, 14) : '');
-      $('hubTargetLabel').innerHTML = targetIcon ? `${targetIcon} Target: ${label}` : `Target: ${label}`;
+      const targetPlatform = app.target === Target.PC
+        ? 'pc'
+        : (pickedPeer ? (pickedPeer.platform || 'other') : '');
+      renderIconText($('hubTargetLabel'), targetPlatform, 14, `Target: ${label}`);
       $('fdTargetPill').textContent = label.toUpperCase();
       $('topoAllBtn').classList.toggle('on', app.target === Target.ALL);
 
@@ -1330,7 +1344,8 @@
     }
 
     function renderTopology(nowMs = performance.now()) {
-      $('topoSub').textContent = `${app.peers.length} peer${app.peers.length === 1 ? '' : 's'} connected over Connekt`;
+      const online = app.peers.filter(p => p.transports?.length !== 0).length;
+      $('topoSub').textContent = `${online} online` + (app.peers.length > online ? ` · ${app.peers.length - online} reconnecting` : '');
       renderTopologySvg($('topoSvg'), {
         peers: app.peers,
         myPeerId: Connekt.peerId,
@@ -1626,10 +1641,7 @@
     function renderArenaScores() {
       const strip = $('arenaScoreStrip');
       const sorted = Array.from(arena.playersMap.values()).sort((a, b) => b.score - a.score);
-      strip.innerHTML = sorted.map((p) => {
-        const col = ARENA_COLORS[p.colorIdx % ARENA_COLORS.length];
-        return `<span class="score-pill"><span class="score-dot" style="background:${col}"></span>${p.name.replace(/[<>&]/g, '')} <strong>${p.score}</strong></span>`;
-      }).join('');
+      renderScoreStrip(strip, sorted, ARENA_COLORS);
     }
 
     function tickArenaFrame(now) {
@@ -1812,11 +1824,7 @@
         $('pongPadHint').textContent = `${edgeName} WALL`;
         $('pongSmashCd').textContent = me.smashCd > 0.1 ? `${me.smashCd.toFixed(1)}s` : 'READY';
       }
-      const strip = $('pongScoreStrip');
-      strip.innerHTML = pong.paddles.map((p) => {
-        const col = PONG_COLORS[p.colorIdx % PONG_COLORS.length];
-        return `<span class="score-pill"><span class="score-dot" style="background:${col}"></span>${p.name.replace(/[<>&]/g, '')} <strong>${p.score}</strong></span>`;
-      }).join('');
+      renderScoreStrip($('pongScoreStrip'), pong.paddles, PONG_COLORS);
     }
 
     function tickPongFrame(now) {
@@ -1875,15 +1883,11 @@
     });
 
     Connekt.channel('peer_alias').onMessage((msg) => {
-      try {
-        const o = JSON.parse(msg.text);
-        const pid = o.peer_id || msg.src;
-        if (pid && o.name) {
-          app.aliases.set(pid, String(o.name).trim());
-          renderTargets();
-          renderTopology();
-        }
-      } catch (_) {}
+      const update = parsePeerAliasUpdate(msg.src, msg.text);
+      if (!update) return;
+      app.aliases.set(update.peerId, update.name);
+      renderTargets();
+      renderTopology();
     });
 
     Connekt.channel('theme_sync').onMessage((msg) => {
@@ -1962,7 +1966,9 @@
         addLog('STREAM', `Received ${filename} (${fmtBytes(blob.size)})`);
         toast(`Received ${filename}`);
       } catch (err) {
-        addLog('ERR', `File Drop failed: ${err.message || err}`);
+        const msg = `File Drop failed: ${err.message || err}`;
+        addLog('ERR', msg);
+        toast(msg);
       }
     });
 
@@ -1980,7 +1986,17 @@
     });
 
     Connekt.channel('stream_demo').onStream(async (stream) => {
-      if (stream.meta.reject === 'true') { stream.reject('rejected by meta flag'); return; }
+      const receipt = (result) => {
+        if (!stream.meta.receipt_id) return;
+        Connekt.channel('stream_receipt').post(
+          JSON.stringify({ receipt_id: stream.meta.receipt_id, ...result }), stream.src,
+        );
+      };
+      if (stream.meta.reject === 'true') {
+        stream.reject('rejected by meta flag');
+        receipt({ ok: false, status: 'REJECTED', error: 'rejected by meta flag' });
+        return;
+      }
       let total = 0;
       let crc = 0xffffffff;
       try {
@@ -1990,8 +2006,13 @@
           showInboundBench('stream_demo', chunk.bytes.byteLength);
         }
         const hex = ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+        if (stream.meta.size !== undefined && Number(stream.meta.size) !== total) {
+          throw new Error('Received byte count does not match the file size');
+        }
+        receipt({ ok: true, bytes: total, crc32: hex });
         addLog('STREAM', `stream_demo ok: ${fmtBytes(total)} crc32=${hex}`);
       } catch (err) {
+        receipt({ ok: false, status: 'ERROR', error: err.message || String(err) });
         addLog('ERR', `stream_demo failed: ${err.message || err}`);
       }
     });
@@ -2018,6 +2039,7 @@
       const b = e.target.closest('[data-mode]');
       if (!b) return;
       app.hubMode = b.dataset.mode;
+      updateCallTarget();
       $('hubModeSeg').querySelectorAll('[data-mode]').forEach((x) => x.classList.toggle('on', x === b));
       $('hubSendBtn').innerHTML = `<svg class="i"><use href="#i-send"/></svg>${app.hubMode === 'request' ? 'Call' : 'Send'}`;
     });
@@ -2045,7 +2067,8 @@
           addLog('ERR', err.message || String(err));
         }
       } else {
-        const dst = app.target === Target.ALL ? Target.PC : app.target;
+        if (app.target === Target.ALL) return;
+        const dst = app.target;
         const t0 = performance.now();
         box.hidden = false;
         box.textContent = `Calling ${app.hubCh} on ${dst}...`;
@@ -2068,9 +2091,11 @@
       if (!n) return;
       app.myName = n;
       try { localStorage.setItem(STORAGE_NAME_KEY, n); } catch (_) {}
+      renderStatus(Connekt.state);
       if (Connekt.isConnected) {
         app.aliases.set(Connekt.peerId, n);
         Connekt.channel('peer_alias').post(JSON.stringify({ peer_id: Connekt.peerId, name: n }), Target.ALL);
+        renderTargets();
         renderTopology();
         toast(`Renamed to ${n}`);
       }
@@ -2083,10 +2108,14 @@
       b.addEventListener('click', () => setScene('home', true));
     });
 
+    let hideProgressTimer;
     $('fileInput').addEventListener('change', async (e) => {
       const files = Array.from(e.target.files || []);
       e.target.value = '';
       if (!files.length) return;
+      clearTimeout(hideProgressTimer);
+      const target = app.target;
+      $('fileInput').disabled = true;
       const wrap = $('sendProgressWrap');
       const bar = $('sendProgressBar');
       const nameEl = $('sendProgressName');
@@ -2097,8 +2126,9 @@
         pctEl.textContent = '0%';
         bar.style.width = '0%';
         const t0 = performance.now();
+        let stream;
         try {
-          const stream = Connekt.channel('file_drop').openStream(app.target, {
+          stream = Connekt.channel('file_drop').openStream(target, {
             filename: file.name,
             mime: file.type || 'application/octet-stream',
             size: String(file.size),
@@ -2118,14 +2148,20 @@
           stream.close();
           const sec = Math.max(0.001, (performance.now() - t0) / 1000);
           const mbps = (file.size / (1024 * 1024) / sec).toFixed(1);
-          addLog('STREAM', `Sent ${file.name} (${fmtBytes(file.size)}, ${mbps} MB/s) -> ${app.target}`);
+          nameEl.textContent = `Sent ${file.name}`;
+          pctEl.textContent = '100%';
+          bar.style.width = '100%';
+          addLog('STREAM', `Sent ${file.name} (${fmtBytes(file.size)}, ${mbps} MB/s) -> ${target}`);
           toast(`Sent ${file.name} (${mbps} MB/s)`);
         } catch (err) {
+          stream?.abort('File transfer failed');
+          wrap.hidden = true;
           addLog('ERR', `File Drop send failed: ${err.message || err}`);
-          toast('Send failed');
+          toast(err.code === 'NO_HANDLER' ? 'Enable file receiving on the target' : 'Send failed. See Logs for details.');
         }
       }
-      setTimeout(() => { wrap.hidden = true; }, 900);
+      $('fileInput').disabled = false;
+      hideProgressTimer = setTimeout(() => { wrap.hidden = true; }, 900);
     });
 
     // Ember Arena Joystick & Charge/Fire Controls
@@ -2308,7 +2344,12 @@
     async function connectHub() {
       $('nameInput').value = app.myName;
       try {
-        await Connekt.connect({ appName: app.myName, autoReconnect: true });
+        await Connekt.connect({
+          appName: app.myName,
+          appId: new URLSearchParams(location.search).get('app_id')?.trim() || undefined,
+          autoReconnect: true,
+          onProtocolError: (err) => addLog('ERR', `Protocol: ${err.message || String(err)}`),
+        });
         addLog('SYS', `Connected as ${app.myName} (${Connekt.peerId})`);
         Connekt.channel('peer_alias').post(JSON.stringify({ peer_id: Connekt.peerId, name: app.myName }), Target.ALL);
       } catch (err) {

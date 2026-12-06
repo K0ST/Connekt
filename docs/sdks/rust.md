@@ -12,7 +12,8 @@ cargo add connekt-core
 
 ```rust
 use std::time::Duration;
-use connekt_core::{AdbConfig, ConnektHub, Payload, StreamMeta, UsbmuxConfig};
+use bytes::Bytes;
+use connekt_core::{AdbConfig, ConnektHub, StreamMeta, UsbmuxConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -22,15 +23,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .start()
         .await?;
 
-    // Subscribe to incoming messages
-    let _msg_sub = hub.channel("telemetry").on_message(|msg| async move {
-        println!("[{}] {}", msg.src, msg.payload.as_text());
-    }).await;
+    // Subscribe to incoming messages (synchronous callback; never blocks router)
+    hub.channel("telemetry")
+        .on_message(|msg| {
+            let text = std::str::from_utf8(&msg.payload).unwrap_or("<binary>");
+            println!("[{}] {}", msg.src, text);
+        })
+        .await;
 
     // Handle incoming RPC requests from mobile / web peers
-    let _req_sub = hub.channel("echo").on_request(|req| async move {
-        Ok(Payload::from(format!("rust-echo:{}", req.payload.as_text())))
-    }).await;
+    hub.channel("echo")
+        .on_request(|req| async move {
+            let text = std::str::from_utf8(&req.payload).unwrap_or("");
+            Ok(Bytes::from(format!("rust-echo:{text}")))
+        })
+        .await;
 
     // List connected peers
     let peers = hub.list_peers().await;
@@ -43,16 +50,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .channel("ping")
             .request(&peer.peer_id, "hello", Duration::from_secs(5))
             .await?;
-        println!("Reply: {}", resp.as_text());
+        println!("Reply: {}", std::str::from_utf8(&resp).unwrap_or("<binary>"));
 
         // 3. Binary Stream
         let meta = StreamMeta::from([("mime".into(), "image/png".into())]);
-        let mut stream = hub.channel("files").open_stream(&peer.peer_id, meta).await?;
+        let stream = hub.channel("files").open_stream(&peer.peer_id, meta).await?;
         stream.write(png_bytes).await?;
         stream.close().await?;
     }
 
-    hub.shutdown();
+    hub.shutdown_and_wait(Duration::from_secs(2)).await;
     Ok(())
 }
 ```
@@ -62,6 +69,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 If you prefer an out-of-process Sidecar or want the built-in Web Debugger, download `connekt-hub` or `connekt-hub-headless` from [GitHub Releases](https://github.com/K0ST/Connekt/releases/latest) or build from source:
 
 ```bash
-make server           # Full Hub + Web Debugger (:9527)
+make server           # Full Hub + Web Debugger (:9527, loopback-only Control routes by default)
 make server-headless  # Pure headless Sidecar (--no-default-features)
 ```
+
+- **Default security**: Control routes (`/`, `/api/v1/*`, `/api/v1/control`) accept loopback clients only and enforce strict loopback `Origin` checks. Pass `--lan-control` / `--auth-token` / `--allow-origin` for remote LAN Control access (see [PC Control API](/control-api)).
+- **Graceful shutdown**: `connekt-hub` traps both `SIGINT` and Unix `SIGTERM`, draining transport tasks (reaping Bonjour `dns-sd`/`avahi-publish-service` child processes and cleaning up `adb reverse` tunnels) within a `2s` window before exiting cleanly with status `0`.

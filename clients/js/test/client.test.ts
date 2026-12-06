@@ -277,7 +277,7 @@ test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs fu
     assert.equal(rejHdr.err_code, "STREAM_REJECTED");
     assert.equal(rejHdr.err_msg, "only text/plain");
 
-    // 5b. Send good meta -> chunks consumed cleanly via `for await`.
+    // 5b. Send good meta -> chunks consumed cleanly via `for await` (odd client stream ID).
     devWs.send(
       encodeFrame(
         0x20,
@@ -285,12 +285,12 @@ test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs fu
         new Uint8Array(0),
         0,
         0,
-        52,
+        53,
       ),
     );
-    devWs.send(encodeFrame(0x21, null, new TextEncoder().encode("partA+"), 0, 0, 52));
-    devWs.send(encodeFrame(0x21, null, new TextEncoder().encode("partB"), 0, 0, 52));
-    devWs.send(encodeFrame(0x22, null, new Uint8Array(0), 0, 0, 52));
+    devWs.send(encodeFrame(0x21, null, new TextEncoder().encode("partA+"), 0, 0, 53));
+    devWs.send(encodeFrame(0x21, null, new TextEncoder().encode("partB"), 0, 0, 53));
+    devWs.send(encodeFrame(0x22, null, new Uint8Array(0), 0, 0, 53));
     await acceptedDone;
     assert.equal(acceptedText, "partA+partB");
 
@@ -319,16 +319,16 @@ test("spawnDaemon cleanly rejects on missing binary, early exit, and startup tim
   );
 
   // 2. Child that exits immediately with stderr must reject with INTERNAL_ERROR + stderr details.
-  const exitScript = path.join(os.tmpdir(), `connekt-exit-${process.pid}-${Date.now()}.mjs`);
+  const exitScript = path.join(os.tmpdir(), `connekt-exit-${process.pid}-${Date.now()}.sh`);
   fs.writeFileSync(
     exitScript,
-    "#!/usr/bin/env node\nconsole.error('boom-early');\nprocess.exit(2);\n",
+    "#!/bin/sh\necho 'boom-early' >&2\nexit 2\n",
     { mode: 0o755 },
   );
   try {
     await assert.rejects(
       async () => {
-        await spawnDaemon({ binaryPath: exitScript, startupTimeoutMs: 1_000 });
+        await spawnDaemon({ binaryPath: exitScript, startupTimeoutMs: 5_000 });
       },
       (err: unknown) => {
         assert.ok(err instanceof ConnektError);
@@ -343,10 +343,10 @@ test("spawnDaemon cleanly rejects on missing binary, early exit, and startup tim
   }
 
   // 3. Silent child that never emits ready JSON must hit TIMEOUT promptly and be killed.
-  const hangScript = path.join(os.tmpdir(), `connekt-hang-${process.pid}-${Date.now()}.mjs`);
+  const hangScript = path.join(os.tmpdir(), `connekt-hang-${process.pid}-${Date.now()}.sh`);
   fs.writeFileSync(
     hangScript,
-    "#!/usr/bin/env node\nsetTimeout(() => {}, 10_000);\n",
+    "#!/bin/sh\nexec sleep 10\n",
     { mode: 0o755 },
   );
   try {

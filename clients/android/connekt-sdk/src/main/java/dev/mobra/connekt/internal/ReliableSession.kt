@@ -15,6 +15,7 @@ import java.util.TreeMap
  */
 internal class ReliableSession(
     maxReplayBytes: Int = DEFAULT_REPLAY_MAX_BYTES,
+    maxReorderBytes: Long = DEFAULT_MAX_REORDER_BUFFER_BYTES,
 ) {
     private data class BufferedFrame(
         val seq: Long,
@@ -24,6 +25,7 @@ internal class ReliableSession(
 
     private val lock = Any()
     private val maxReplayBytes: Int = maxReplayBytes.coerceAtLeast(64 * 1024)
+    private val maxReorderBytes: Long = maxReorderBytes.coerceAtLeast(64L * 1024L)
 
     // Outbound replay state
     private var nextSeq: Long = 1L
@@ -36,6 +38,7 @@ internal class ReliableSession(
     // Inbound dedup + reorder state
     private var nextExpectedSeq: Long = 1L
     private val reorderBuffer = TreeMap<Long, Frame>()
+    private var reorderBufferBytes: Long = 0L
     private var unackedRxSinceLastAck: Int = 0
     private var lastAckSent: Long = 0L
 
@@ -47,7 +50,10 @@ internal class ReliableSession(
         }
         val seq = nextSeq
         nextSeq += 1L
-        val sequenced = frame.withSeq(seq)
+        val sequenced = frame.withSeq(seq).copy(
+            header = if (frame.header.isEmpty()) ByteArray(0) else frame.header.copyOf(),
+            payload = if (frame.payload.isEmpty()) ByteArray(0) else frame.payload.copyOf(),
+        )
         val bytes = (sequenced.payload.size + sequenced.header.size).coerceAtLeast(1)
         unacked.addLast(BufferedFrame(seq = seq, frame = sequenced, bytes = bytes))
         unackedBytes += bytes
@@ -55,6 +61,10 @@ internal class ReliableSession(
     }
 
     fun onAck(ackSeq: Long): Int = synchronized(lock) {
+        val maxSentSeq = nextSeq - 1L
+        if (ackSeq <= 0L || ackSeq > maxSentSeq) {
+            return 0
+        }
         if (ackSeq > ackedSeq) {
             ackedSeq = ackSeq
         }
@@ -107,6 +117,8 @@ internal class ReliableSession(
 
     fun ackedSeq(): Long = synchronized(lock) { ackedSeq }
 
+    fun maxSentSeq(): Long = synchronized(lock) { nextSeq - 1L }
+
     fun unackedCount(): Int = synchronized(lock) { unacked.size }
 
     fun unackedBytes(): Int = synchronized(lock) { unackedBytes }
@@ -126,6 +138,7 @@ internal class ReliableSession(
             nextExpectedSeq += 1L
             while (true) {
                 val bufferedNext = reorderBuffer.remove(nextExpectedSeq) ?: break
+                reorderBufferBytes = (reorderBufferBytes - frameCostBytes(bufferedNext)).coerceAtLeast(0L)
                 out.add(bufferedNext)
                 nextExpectedSeq += 1L
             }
@@ -138,12 +151,21 @@ internal class ReliableSession(
             return Pair(out, shouldAck)
         }
 
-        // Future frame arrived early across dual links; hold until gap closes.
+        // Future frame arrived early across dual links; hold until gap closes within both
+        // frame-count and total byte limits (excess OOO frames drop with reminder ACK and
+        // recover cleanly via sender replay once the missing gap closes).
         if (reorderBuffer.size < MAX_REORDER_BUFFER_FRAMES && !reorderBuffer.containsKey(seq)) {
-            reorderBuffer[seq] = frame
+            val cost = frameCostBytes(frame)
+            if (reorderBufferBytes + cost <= maxReorderBytes) {
+                reorderBuffer[seq] = frame
+                reorderBufferBytes += cost
+            }
         }
         Pair(emptyList(), true)
     }
+
+    private fun frameCostBytes(frame: Frame): Long =
+        (frame.payload.size.toLong() + frame.header.size.toLong()).coerceAtLeast(1L)
 
     fun lastContiguousSeq(): Long = synchronized(lock) { (nextExpectedSeq - 1L).coerceAtLeast(0L) }
 
@@ -169,6 +191,8 @@ internal class ReliableSession(
 
     fun bufferedOutOfOrderCount(): Int = synchronized(lock) { reorderBuffer.size }
 
+    fun bufferedOutOfOrderBytes(): Long = synchronized(lock) { reorderBufferBytes }
+
     fun reset() = synchronized(lock) {
         nextSeq = 1L
         ackedSeq = 0L
@@ -178,6 +202,7 @@ internal class ReliableSession(
         lastAckProgressNanos = System.nanoTime()
         nextExpectedSeq = 1L
         reorderBuffer.clear()
+        reorderBufferBytes = 0L
         unackedRxSinceLastAck = 0
         lastAckSent = 0L
     }
@@ -189,6 +214,7 @@ internal class ReliableSession(
         const val ACK_EVERY_N_FRAMES = 8
         const val ACK_FLUSH_INTERVAL_MS = 20L
         const val MAX_REORDER_BUFFER_FRAMES = 512
+        const val DEFAULT_MAX_REORDER_BUFFER_BYTES = 16L * 1024L * 1024L
         private const val HIGH_PRIORITY_REPLAY_HEADROOM = 512 * 1024
     }
 }

@@ -73,10 +73,22 @@ public final class Subscription: Sendable {
 
 public struct TransportKind: Hashable, Sendable, CustomStringConvertible {
     public let wireName: String
-    public let priority: Int = 0
 
     public init(_ wireName: String) {
         self.wireName = wireName
+    }
+
+    public var priority: Int {
+        switch wireName {
+        case "adb", "usbmux":
+            return 100
+        case "lan":
+            return 50
+        case "relay":
+            return 10
+        default:
+            return 25
+        }
     }
 
     public var description: String { wireName }
@@ -200,9 +212,30 @@ public struct DefaultConnektLogger: ConnektLogger {
     public func error(_ message: String, error: Error?) {}
 }
 
+private let appIdWhitespace = CharacterSet.whitespacesAndNewlines.subtracting(CharacterSet(charactersIn: "\u{200B}"))
+
 public struct ConnektConfig: Sendable {
+    /// Optional product identifier. Leave unset for the shared default Hub.
+    public var appId: String? {
+        didSet {
+            let trimmed = appId?.trimmingCharacters(in: appIdWhitespace) ?? ""
+            appId = trimmed.isEmpty ? nil : trimmed
+        }
+    }
+    private var explicitUsbPorts: ClosedRange<UInt16>?
+
     public var enableUsb: Bool = true
-    public var usbPortRange: ClosedRange<UInt16> = 19530...19539
+    public var usbPortRange: ClosedRange<UInt16> {
+        get {
+            if let explicitUsbPorts { return explicitUsbPorts }
+            guard let appId else { return 19530...19539 }
+            // FNV-1a over UTF-8, matching the Hub. The first port is reserved for ADB.
+            let hash = appId.utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+            let base = UInt16(20_000 + (hash % 4_000) * 11)
+            return (base + 1)...(base + 10)
+        }
+        set { explicitUsbPorts = newValue }
+    }
     public var enableLan: Bool = false
     public var lanAutoSwitch: LanAutoSwitch = .hotStandby
     public var lanServerUrl: String? = nil
@@ -213,6 +246,9 @@ public struct ConnektConfig: Sendable {
     public var handshakeTimeoutMs: Int = 5_000
     public var defaultRequestTimeoutMs: Int = 5_000
     public var readTimeoutMs: Int = 35_000
+    public var sessionResumeTimeoutMs: Int = 10_000
+    public var replayMaxBytes: Int = 4 * 1024 * 1024
+    public var ackStallTimeoutMs: Int = 800
     public var logger: ConnektLogger = DefaultConnektLogger()
 
     public init() {}

@@ -1,27 +1,29 @@
 pub mod api;
+pub mod security;
 pub mod ws_control;
 pub mod ws_device;
 
-use connekt_core::{
-    ConnektHub, ErrorCode, InboundStream, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
-};
 use axum::extract::DefaultBodyLimit;
-use axum::http::header;
+use axum::http::{header, HeaderValue, Method};
+use axum::middleware;
 #[cfg(feature = "web-ui")]
 use axum::response::Html;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
-use bytes::Bytes;
+use connekt_core::{
+    ConnektHub, ErrorCode, InboundStream, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
+};
+use security::{generate_auth_token, ControlSecurityPolicy};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tokio::sync::{mpsc, RwLock};
 use tokio_util::sync::CancellationToken;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 const PEER_SDK_JS: &str = include_str!("../assets/connekt-peer.js");
 #[cfg(feature = "web-ui")]
@@ -30,6 +32,12 @@ const INDEX_HTML: &str = include_str!("../../../examples/web-demo/index.html");
 const MOBILE_HTML: &str = include_str!("../../../examples/web-demo/mobile.html");
 #[cfg(feature = "web-ui")]
 const DEMO_RENDERERS_JS: &str = include_str!("../../../examples/web-demo/demo-renderers.js");
+
+/// Default maximum total queued outbound bytes per Control API WebSocket client (16 MiB).
+pub const DEFAULT_CONTROL_WS_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
+/// Default timeout waiting to enqueue/flush outbound Control API WebSocket frames before
+/// disconnecting a stalled client and reclaiming its buffered memory.
+pub const DEFAULT_CONTROL_WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runtime configuration metadata exposed via `/api/v1/health` and used by Control API handlers.
 #[derive(Debug, Clone)]
@@ -43,6 +51,22 @@ pub struct ControlServerConfig {
     pub bonjour_enabled: bool,
     /// Timeout when waiting for an external Control API WebSocket client to reply to an Android `REQ`.
     pub control_request_timeout: Duration,
+    /// Maximum total queued outbound bytes per Control API WebSocket client before backpressure/eviction.
+    pub control_ws_max_queued_bytes: usize,
+    /// Maximum wait to enqueue/write on a stalled Control API WebSocket client before disconnecting it.
+    pub control_ws_send_timeout: Duration,
+    /// Allow non-loopback clients to access Control routes (`/`, `/api/v1/*`, `/api/v1/control`).
+    /// When `true`, Bearer token authentication is mandatory for non-loopback clients (and a CSPRNG
+    /// token is auto-generated if `auth_token` is `None`).
+    pub lan_control: bool,
+    /// Optional Bearer token protecting Control routes.
+    pub auth_token: Option<String>,
+    /// When `auth_token` is `Some`, whether loopback clients must also present the token.
+    /// Defaults to `true` (explicit `--auth-token`); set to `false` when auto-generating a token
+    /// purely for `--lan-control` so local loopback clients remain zero-friction.
+    pub require_auth_on_loopback: bool,
+    /// Additional allowed HTTP/WebSocket `Origin` values beyond loopback (`localhost`/`127.0.0.1`/`[::1]`).
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for ControlServerConfig {
@@ -56,7 +80,41 @@ impl Default for ControlServerConfig {
             lan_ws_enabled: true,
             bonjour_enabled: true,
             control_request_timeout: Duration::from_secs(10),
+            control_ws_max_queued_bytes: DEFAULT_CONTROL_WS_MAX_QUEUED_BYTES,
+            control_ws_send_timeout: DEFAULT_CONTROL_WS_SEND_TIMEOUT,
+            lan_control: false,
+            auth_token: None,
+            require_auth_on_loopback: true,
+            allowed_origins: Vec::new(),
         }
+    }
+}
+
+/// One receiver per channel. New registrations cannot displace a live owner.
+#[derive(Default)]
+struct StreamHandlers(HashMap<String, (u64, mpsc::Sender<InboundStream>)>);
+
+impl StreamHandlers {
+    fn register(&mut self, ch: String, id: u64, tx: mpsc::Sender<InboundStream>) -> bool {
+        if self
+            .0
+            .get(&ch)
+            .is_some_and(|(owner, current)| *owner != id && !current.is_closed())
+        {
+            return false;
+        }
+        self.0.insert(ch, (id, tx));
+        true
+    }
+
+    fn remove_handler(&mut self, ch: &str, id: u64) {
+        if self.0.get(ch).is_some_and(|(owner, _)| *owner == id) {
+            self.0.remove(ch);
+        }
+    }
+
+    fn receiver(&self, ch: &str) -> Option<mpsc::Sender<InboundStream>> {
+        self.0.get(ch).map(|(_, tx)| tx.clone())
     }
 }
 
@@ -64,27 +122,42 @@ impl Default for ControlServerConfig {
 pub struct DaemonState {
     pub hub: ConnektHub,
     pub config: ControlServerConfig,
+    pub security: ControlSecurityPolicy,
     pub control_client_count: AtomicUsize,
     pub next_control_client_id: AtomicU64,
-    /// Pending Android-initiated requests waiting for a Control API client `respond` action.
-    /// Keyed by `(src_peer_id, req_id)`.
-    pub pending_inbound_reqs:
-        Mutex<HashMap<(String, u32), oneshot::Sender<Result<Bytes, (ErrorCode, String)>>>>,
+    requests: ws_control::ControlRequests,
     /// Control API clients that registered `on_stream` handlers keyed by channel name.
-    pub control_stream_handlers: RwLock<HashMap<String, (u64, mpsc::Sender<InboundStream>)>>,
+    control_stream_handlers: RwLock<StreamHandlers>,
 }
 
 impl DaemonState {
     /// Creates shared daemon state and installs fallback request/stream handlers on `hub` so
     /// Android-initiated `REQ` and `STREAM_OPEN` frames can be handled by Control API WS clients.
-    pub async fn new(hub: ConnektHub, config: ControlServerConfig) -> Arc<Self> {
+    pub async fn new(hub: ConnektHub, mut config: ControlServerConfig) -> Arc<Self> {
+        if config
+            .auth_token
+            .as_deref()
+            .is_some_and(|t| t.trim().is_empty())
+        {
+            config.auth_token = None;
+        }
+        if config.lan_control && config.auth_token.is_none() {
+            config.auth_token = Some(
+                generate_auth_token()
+                    .expect("OS CSPRNG failed while generating --lan-control bearer token"),
+            );
+            config.require_auth_on_loopback = false;
+        }
+        let security = ControlSecurityPolicy::from_raw_origins(&config.allowed_origins);
+
         let state = Arc::new(Self {
             hub: hub.clone(),
             config,
+            security,
             control_client_count: AtomicUsize::new(0),
             next_control_client_id: AtomicU64::new(1),
-            pending_inbound_reqs: Mutex::new(HashMap::new()),
-            control_stream_handlers: RwLock::new(HashMap::new()),
+            requests: ws_control::ControlRequests::default(),
+            control_stream_handlers: RwLock::new(StreamHandlers::default()),
         });
 
         let weak_state = Arc::downgrade(&state);
@@ -94,35 +167,10 @@ impl DaemonState {
                 let Some(state) = weak_state.upgrade() else {
                     return Err((ErrorCode::InternalError, "daemon shut down".to_string()));
                 };
-                if state.control_client_count.load(Ordering::Relaxed) == 0 {
-                    return Err((
-                        ErrorCode::NoHandler,
-                        format!(
-                            "no handler registered for channel '{}' and no control clients connected",
-                            req.channel
-                        ),
-                    ));
-                }
-
-                let key = (req.src.clone(), req.req_id);
-                let (tx, rx) = oneshot::channel();
-                state.pending_inbound_reqs.lock().await.insert(key.clone(), tx);
-
-                let timeout = state.config.control_request_timeout;
-                match tokio::time::timeout(timeout, rx).await {
-                    Ok(Ok(result)) => result,
-                    Ok(Err(_)) => Err((
-                        ErrorCode::InternalError,
-                        "control responder dropped without replying".to_string(),
-                    )),
-                    Err(_) => {
-                        state.pending_inbound_reqs.lock().await.remove(&key);
-                        Err((
-                            ErrorCode::Timeout,
-                            format!("control client did not respond within {timeout:?}"),
-                        ))
-                    }
-                }
+                state
+                    .requests
+                    .dispatch(req, state.config.control_request_timeout)
+                    .await
             }
         })
         .await;
@@ -139,7 +187,7 @@ impl DaemonState {
                 };
                 let target = {
                     let map = state.control_stream_handlers.read().await;
-                    map.get(stream.channel()).map(|(_, tx)| tx.clone())
+                    map.receiver(stream.channel())
                 };
                 let Some(tx) = target else {
                     let ch = stream.channel().to_string();
@@ -170,32 +218,105 @@ impl DaemonState {
 /// Maximum HTTP body and WebSocket message size (32 MiB, accommodates 16 MiB base64-encoded frames).
 pub const MAX_DAEMON_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
+#[derive(serde::Deserialize)]
+struct AppScope {
+    #[serde(default)]
+    app_id: Option<String>,
+}
+
+async fn check_app_scope(
+    axum::extract::State(state): axum::extract::State<Arc<DaemonState>>,
+    axum::extract::Query(scope): axum::extract::Query<AppScope>,
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    // A health probe can discover the scope. All data endpoints require an exact match.
+    if (req.uri().path() != "/api/v1/health" || scope.app_id.is_some())
+        && scope.app_id.as_deref().unwrap_or_default().trim() != state.hub.app_id()
+    {
+        return (
+            axum::http::StatusCode::CONFLICT,
+            [("x-connekt-error", "APP_ID_MISMATCH")],
+            axum::Json(serde_json::json!({
+                "err_code": "APP_ID_MISMATCH",
+                "err_msg": "The app ID does not match this Hub"
+            })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
 /// Builds the complete Axum [`Router`] with REST API, WebSocket Control API, browser Peer SDK,
 /// and (when the `web-ui` Cargo feature is enabled) the embedded Web Debugger and Demo Companion.
+///
+/// Security boundary:
+/// - **Control routes** (`/`, `/api/v1/health`, `/api/v1/peers`, `/api/v1/send`, `/api/v1/request`,
+///   `/api/v1/control`) are protected by loopback-by-default IP enforcement (`--lan-control` opt-in),
+///   strict `Origin`/CORS allowlisting (loopback + `--allow-origin`), and Bearer token auth.
+/// - **Device-facing routes** (`/ws`, `/sdk/connekt-peer.js`, `/m`, `/demo/renderers.js`) remain
+///   accessible on the LAN without a Control token so mobile/browser peers connect seamlessly.
 pub fn build_router(state: Arc<DaemonState>) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    let cors_policy = state.security.clone();
+    let lan_control = state.config.lan_control;
+    let control_cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, req| {
+            origin.to_str().is_ok_and(|s| {
+                cors_policy.is_origin_allowed_for_headers(s, lan_control, &req.headers)
+            })
+        }))
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .expose_headers([header::HeaderName::from_static("x-connekt-error")])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
 
-    let router = Router::new()
-        .route("/sdk/connekt-peer.js", get(serve_peer_sdk_js))
-        .route("/ws", get(ws_device::device_ws_handler))
+    let control_router = Router::new()
         .route("/api/v1/health", get(api::health))
         .route("/api/v1/peers", get(api::list_peers))
         .route("/api/v1/send", post(api::send_message))
         .route("/api/v1/request", post(api::send_request))
-        .route("/api/v1/control", get(ws_control::ws_handler));
+        .route("/api/v1/control", get(ws_control::ws_handler))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            check_app_scope,
+        ));
 
     #[cfg(feature = "web-ui")]
-    let router = router
-        .route("/", get(serve_web_ui))
+    let control_router = control_router.route("/", get(serve_web_ui));
+
+    // Middleware execution order (outer -> inner):
+    // 1. IP + Origin gate (rejects non-loopback unless --lan-control, and rejects disallowed Origins)
+    // 2. Strict CorsLayer (handles allowed OPTIONS preflights and attaches ACAO/Vary headers)
+    // 3. Bearer token auth gate (runs after CORS preflight so browser preflights succeed)
+    let control_router = control_router
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::control_auth_middleware,
+        ))
+        .layer(control_cors)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::control_ip_and_origin_middleware,
+        ));
+
+    let device_cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::OPTIONS])
+        .allow_headers(Any);
+
+    let device_router = Router::new()
+        .route("/sdk/connekt-peer.js", get(serve_peer_sdk_js))
+        .route("/ws", get(ws_device::device_ws_handler));
+
+    #[cfg(feature = "web-ui")]
+    let device_router = device_router
         .route("/m", get(serve_mobile_h5))
         .route("/demo/renderers.js", get(serve_demo_renderers_js));
 
-    router
+    let device_router = device_router.layer(device_cors);
+
+    control_router
+        .merge(device_router)
         .layer(DefaultBodyLimit::max(MAX_DAEMON_MESSAGE_BYTES))
-        .layer(cors)
         .with_state(state)
 }
 
@@ -238,10 +359,13 @@ pub async fn serve(
 ) -> std::io::Result<SocketAddr> {
     let local_addr = listener.local_addr()?;
     let app = build_router(state);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.cancelled().await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.cancelled().await;
+    })
+    .await?;
     Ok(local_addr)
 }
