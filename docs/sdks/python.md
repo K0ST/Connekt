@@ -1,65 +1,67 @@
-# Python SDK (`connekt`)
+# Python SDK
 
-Zero-dependency **Python 3.9+** SDK (standard library only) for controlling a Hub or running a managed Sidecar.
+Use `connekt` to control connected apps and browser tabs from Python 3.9+. The SDK uses only the standard library.
+
+## Install
 
 ```bash
 pip install connekt
 ```
 
-## Connect to a Hub vs. spawn a Sidecar
+## Send a request and a file
 
-- **Already running `connekt-hub` (`:9527`)**: Use `ConnektClient("http://127.0.0.1:9527")`.
-- **Managed Sidecar (`spawn_daemon`)**: Starts a separate Hub bound to **`127.0.0.1:0`** by default. Existing peers connected to `:9527` do not migrate, and Wi-Fi phones need `listen="0.0.0.0:<port>"`.
+For this example, [run the demo Hub](/guide/demos#build-run) and open [the browser demo](http://127.0.0.1:9527/m) in one tab on your computer. Keep it open. It can answer `echo` requests and receive files on `file_drop`.
 
-## 1. Connect to a running Hub
+Save this as `demo.py` and run `python demo.py`.
 
 ```python
-import os
 from connekt import ConnektClient
 
-with ConnektClient(
-    "http://127.0.0.1:9527",
-    token=os.environ.get("CONNEKT_AUTH_TOKEN"),  # optional
-    # app_id="demo",                             # for --app-id Hubs
-) as client:
-    online = [p for p in client.refresh_peers() if p.transports]
-    if not online:
-        raise SystemExit("No online peers")
+with ConnektClient("http://127.0.0.1:9527") as client:
+    tabs = [
+        p for p in client.refresh_peers()
+        if p.platform == "web" and p.transports
+    ]
+    if len(tabs) != 1:
+        raise SystemExit("Open exactly one Hub /m tab.")
+    peer_id = tabs[0].peer_id
 
-    peer_id = online[0].peer_id
-    print(client.channel("echo").request_to(peer_id, "ping", timeout_ms=3000).text)
-    client.channel("notice").broadcast("reload")
+    reply = client.channel("echo").request_to(peer_id, "ping")
+    print(reply.text)
 
-    with client.channel("files").open_stream(peer_id, {"name": "note.txt"}) as out:
+    meta = {"filename": "note.txt", "mime": "text/plain"}
+    with client.channel("file_drop").open_stream(peer_id, meta) as out:
         out.write(b"Hello from Python")
 ```
 
-## 2. Managed Sidecar (`spawn_daemon`)
+The terminal prints `ping`. In the browser, open **Apps → File Drop** to find `note.txt`.
+
+To send a message without waiting for a reply, use `client.channel("chat").send_to(peer_id, "hello")` inside the client’s `with` block.
+
+## Timeout units
+
+| Setting | Unit |
+| --- | --- |
+| `ConnektClient(default_timeout_ms=5000)` | Milliseconds for each request by default |
+| `channel.request_to(peer_id, "ping", timeout_ms=3000)` | Milliseconds for this request |
+| `client.connect(timeout=5.0)` | Seconds to connect |
+| `spawn_daemon(startup_timeout=10.0)` | Seconds to start the Hub |
+
+## Start a Hub from Python
+
+Use `spawn_daemon` when your script needs its own Hub. Devices connected to an existing Hub stay there.
+
+[Download the Hub](https://github.com/K0ST/Connekt/releases/latest) separately and set `binary_path` to the executable. This example checks the Hub locally with USB and network discovery turned off.
 
 ```python
 from connekt import spawn_daemon
 
 with spawn_daemon(
-    binary_path="./connekt-hub-headless",
-    no_adb=True, no_usbmux=True, no_udp_discovery=True, no_bonjour=True,
-) as daemon:
-    print(daemon.client.health()["status"])  # ok
-    print(daemon.client.refresh_peers())     # []
+    binary_path="./connekt-hub",
+    no_adb=True, no_usbmux=True,
+    no_udp_discovery=True, no_bonjour=True,
+) as hub:
+    print(hub.client.health()["status"])  # ok
 ```
 
-When transferring files through a sidecar, wait for the receiver's confirmation message before leaving the `with spawn_daemon(...)` block so the Hub does not shut down mid-transfer.
-
-## Timeout units
-
-| Parameter | Unit | Default |
-| :--- | :--- | :--- |
-| `ConnektClient(..., default_timeout=5.0)` | **Seconds (`float`)** | `5.0` |
-| `client.connect(timeout=5.0)` | **Seconds (`float`)** | `5.0` |
-| `spawn_daemon(..., startup_timeout=10.0)` | **Seconds (`float`)** | `10.0` |
-| `channel.request_to(..., timeout_ms=3000)` | **Milliseconds (`int`)** | `None` (uses `default_timeout`) |
-
-## Key rules
-
-- **Callbacks**: Message/peer listeners run on the Control WS reader thread — offload blocking work to a worker thread. Listener exceptions are caught and logged per listener.
-- **Streams**: Writes run one at a time. `close()` waits on the write lock before sending EOF (still use a receipt to confirm disk save). `try_write()` returns `False` without sending if busy. Read each `InboundStream` with one iterator (`16 MiB` / `256`-chunk cap; `STREAM_CANCELLED` on overflow).
-- **Limits & cancellation**: Max single WS message is `32 MiB`; `client.close()` wakes blocked readers and cancels a pending `connect()` with `ConnektError("CLOSED", ...)`.
+The Hub stops when the `with` block ends. If you send a file, wait for the receiver to confirm it arrived before leaving the block.

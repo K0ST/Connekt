@@ -1,21 +1,10 @@
 # Production No-Op Builds
 
-Strip all Connekt permissions, background threads, `ContentProvider`, and sockets from mobile Release builds by linking the No-Op artifact instead of the full SDK.
-
-## Runtime behavior differences
-
-Public types and signatures match, **but Swift `send`/`broadcast` throw `.peerOffline` while Android returns `Unit`**:
-
-| Call | Android (`connekt-sdk-no-op`) | iOS (`ConnektNoOp`) |
-| :--- | :--- | :--- |
-| `post` / `postTo` | `false` | `false` |
-| `send` / `sendTo` / `broadcast` | `Unit` (silent no-op) | Throws `ConnektError(.peerOffline)` |
-| `request` / `requestTo` / `openStream` | Throws `ConnektException(PEER_OFFLINE)` (`onError` for async) | Throws `ConnektError(.peerOffline)` |
-| `onMessage` / `onRequest` / `onStream` | Inactive `Subscription` | Inactive `Subscription` |
-
-In Swift code compiled for Release, catch errors (or use `try?` / `post`) — never `try!`.
+If you use Connekt only for debugging, link the no-op SDK in release builds. You can keep the same calls in your app without connecting to a Hub.
 
 ## Android (`connekt-sdk-no-op`)
+
+Choose the SDK for each build type in your app module.
 
 ```kotlin
 // app/build.gradle.kts
@@ -25,27 +14,31 @@ dependencies {
 }
 ```
 
-Your Kotlin call sites compile identically in Debug and Release with zero `#if` guards.
-
-**Verify**: Run `./gradlew :app:assembleRelease`, inspect the merged manifest to confirm no `ConnektInitProvider` or Connekt `<uses-permission>`, and launch the Release APK.
+Build the release APK with `./gradlew :app:assembleRelease`. Check that the merged manifest contains no `ConnektInitProvider` or permissions added by Connekt.
 
 ## iOS / macOS (`ConnektNoOp`)
 
-`#if DEBUG import Connekt #else import ConnektNoOp #endif` alone does **not** prevent linking `Connekt` if your Release target still links the `Connekt` product.
+In Xcode, link the **Connekt** product only to your debug target and **ConnektNoOp** only to your release target. Changing the import alone leaves the full SDK linked.
 
-Link `Connekt` **only** in your Debug target and `ConnektNoOp` **only** in your Release target:
+In source files shared by both targets, import the matching module.
 
 ```swift
-// Package.swift (or separate Debug / Release Xcode targets)
-targets: [
-    .target(name: "MyAppDebug", dependencies: [.product(name: "Connekt", package: "Connekt")]),
-    .target(name: "MyAppRelease", dependencies: [.product(name: "ConnektNoOp", package: "Connekt")]),
-]
+#if DEBUG
+import Connekt
+#else
+import ConnektNoOp
+#endif
 ```
 
-**Verify**: Build a Release archive, confirm `Connekt` is absent from linked libraries (only `ConnektNoOp`), omit Local Network / Bonjour `Info.plist` keys if unused elsewhere, and test all call sites in Release.
+Check the release target's dependencies and remove the Local Network and Bonjour entries from its `Info.plist` if no other feature uses them.
 
-## Automated checks
+## Runtime behavior differences
 
-- `make check` runs `:connekt-sdk-no-op` unit tests, lint, release compilation, `PublicApiParityContractTest`, and (on macOS) `ConnektNoOpTests`.
-- `tools/release/release-local.sh` inspects the Android no-op `.aar`/`.pom` (zero permissions, provider, or `kotlinx-coroutines-android`) and builds an external Swift consumer on macOS.
+| Call | Android | Swift |
+| --- | --- | --- |
+| `post` / `postTo` | Returns `false` | Returns `false` |
+| `send` / `sendTo` / `broadcast` | Returns without sending | Throws `.peerOffline` |
+| Request or open a stream | Reports `PEER_OFFLINE` | Throws `.peerOffline` |
+| Register a listener | No callbacks | No callbacks |
+
+Run the release build and try the screens that use Connekt. In Swift, handle errors from `send` and `broadcast` so an unavailable connection cannot crash the app.

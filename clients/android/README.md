@@ -1,6 +1,6 @@
-# Connekt Android SDK (`dev.mobra.connekt`)
+# Connekt Android SDK
 
-Pure Kotlin Android SDK (`minSdk = 21`, zero NDK) with automatic USB (`adb reverse`) startup and optional LAN Wi-Fi handover.
+Connect an Android 5.0+ app to your computer over USB or Wi-Fi.
 
 ## Install
 
@@ -14,25 +14,20 @@ dependencies {
 
 ## Quick start
 
-Debug builds auto-initialize over USB (`enableLan = false` by default).
+1. [Run the demo Hub](https://connekt.mobra.dev/guide/demos#build-run) on your computer. Open [the Web Debugger](http://127.0.0.1:9527/) and click **Enable demo replies**.
+2. Enable USB debugging, connect the phone and accept the prompt. Launch your debug build. The SDK connects automatically.
+3. When your app appears in the Web Debugger, call `pingComputer()` from a button. Look for `pc-echo:ping` in Logcat.
 
 ```kotlin
 import dev.mobra.connekt.Connekt
 
-// Message & broadcast
-Connekt.channel("telemetry").post("""{"fps":60}""")
-Connekt.channel("sync").broadcast("reload")
-
-// Request / response (register a matching handler on the PC)
-val reply = Connekt.channel("echo").request("ping")
-
-// Binary stream
-val out = Connekt.channel("files").openStream(meta = mapOf("mime" to "image/png"))
-out.write(pngBytes)
-out.close()
+fun pingComputer() {
+    Connekt.channel("echo").requestAsync(
+        "ping",
+        onSuccess = { println(it.text) },
+        onError = { println("Request failed: ${it.message}") }
+    )
+}
 ```
 
-## Documentation
-
-- [Android SDK Guide](../../docs/sdks/android.md) — state observation, Wi-Fi handover, method behavior matrix, streams, and multi-Hub `ConnektClient.create`.
-- [Production No-Op Builds](../../docs/guide/no-op.md) — stripping Connekt from release APKs.
+See the [Android guide](../../docs/sdks/android.md) for messaging, file transfers and Wi-Fi, or [release builds](../../docs/guide/no-op.md) to disable Connekt in production.

@@ -1,6 +1,6 @@
-# `connekt` (Python SDK)
+# `connekt` for Python
 
-Zero-dependency **Python 3.9+** SDK (standard library only) for controlling a Connekt Hub or running a managed Sidecar.
+Control apps and browser tabs from Python 3.9+ using only the standard library.
 
 ```bash
 pip install connekt
@@ -8,21 +8,24 @@ pip install connekt
 
 ## Quick start
 
+[Run the demo Hub](https://connekt.mobra.dev/guide/demos#build-run) and open [the browser demo](http://127.0.0.1:9527/m) in one tab on your computer. Keep it open to answer requests.
+
+Save this as `demo.py` and run `python demo.py`. The terminal should print `ping`.
+
 ```python
 from connekt import ConnektClient
 
 with ConnektClient("http://127.0.0.1:9527") as client:
-    peers = [p for p in client.refresh_peers() if p.transports]
-    if not peers:
-        raise SystemExit("No connected peers.")
-
-    client.channel("notice").broadcast("reload")
-    reply = client.channel("echo").request_to(peers[0].peer_id, "ping", timeout_ms=3000)
-    print(reply.text)  # ping
+    tabs = [
+        p for p in client.refresh_peers()
+        if p.platform == "web" and p.transports
+    ]
+    if len(tabs) != 1:
+        raise SystemExit("Open exactly one Hub /m tab.")
+    reply = client.channel("echo").request_to(tabs[0].peer_id, "ping")
+    print(reply.text)
 ```
 
-*(Note: `default_timeout`, `connect(timeout=...)`, and `startup_timeout` are in **seconds**; `request_to(..., timeout_ms=...)` is in **milliseconds**.)*
+Request timeouts use milliseconds (`default_timeout_ms=5000` or `timeout_ms` for one request). Connection and startup timeouts use seconds.
 
-## Documentation
-
-See the [Python SDK Guide](../../docs/sdks/python.md) for `spawn_daemon`, binary file streams, threading, and cancellation details.
+See the [Python guide](https://connekt.mobra.dev/sdks/python) to send files, adjust timeouts, or start a Hub from Python.

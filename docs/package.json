@@ -8,6 +8,9 @@
     "preview": "vitepress preview ."
   },
   "devDependencies": {
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/oxanium": "^5.3.1",
     "vitepress": "^1.6.3"
   }
 }

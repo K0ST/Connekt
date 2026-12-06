@@ -1,107 +1,91 @@
-# TypeScript & Web SDK (`@connekt/client`)
+# TypeScript & Web SDK
 
-Zero-dependency SDK for Node.js 22.6+, Electron, and modern browsers.
+Use `@connekt/client` to control devices from Node.js or Electron. Use [`@connekt/client/peer`](#browser-peer) to connect a browser tab as a device.
+
+## Install
 
 ```bash
 npm install @connekt/client
 ```
 
-| Subpath | Environment | Purpose |
-| :--- | :--- | :--- |
-| `@connekt/client` | Node 22.6+ / Electron / Browser | PC Control Client (HTTP + Control WS) |
-| `@connekt/client/sidecar` | Node 22.6+ / Electron | Spawn and manage `connekt-hub` |
-| `@connekt/client/peer` | Browsers / Node 22.6+ | Join a Hub as a peer (also served at `/sdk/connekt-peer.js`) |
-| `@connekt/client/protocol` | Node 22.6+ / Browsers | CK v1 binary wire codec |
+Use Node.js 22.6+ to run the examples or 22.13+ to build the SDK from source.
 
-*(Building the package from source requires Node.js 22.13+.)*
+## Send a request and a file
 
-## Connect to a Hub vs. spawn a Sidecar
+For this example, [run the demo Hub](/guide/demos#build-run) and open [the browser demo](http://127.0.0.1:9527/m) in one tab on your computer. Keep it open. It can answer `echo` requests and receive files on `file_drop`.
 
-- **Already running `connekt-hub` (`:9527`)**: Use `ConnektClient.connect()` to talk to peers already connected to that Hub.
-- **Own the Hub lifecycle (`spawnDaemon`)**: Starts a separate `connekt-hub` child process bound to **`127.0.0.1:0`** by default. Existing peers connected to `:9527` do not migrate, and Wi-Fi phones need `listen: "0.0.0.0:<port>"`.
+Save this as `demo.mjs` and run `node demo.mjs`.
 
-## 1. Control Client (`@connekt/client`)
-
-```ts
+```js
 import { ConnektClient } from "@connekt/client";
 
-const client = await ConnektClient.connect({
-  baseUrl: "http://127.0.0.1:9527",
-  token: process.env.CONNEKT_AUTH_TOKEN, // optional
-  // appId: "demo",                      // for --app-id Hubs
-});
-
+const client = await ConnektClient.connect();
 try {
-  const online = (await client.refreshPeers()).filter((p) => p.transports.length > 0);
-  if (!online.length) throw new Error("No online peers");
-  const id = online[0].peer_id;
+  const tabs = (await client.refreshPeers()).filter(
+    (p) => p.platform === "web" && p.transports.length > 0
+  );
+  if (tabs.length !== 1) {
+    throw new Error("Open exactly one Hub /m tab.");
+  }
+  const id = tabs[0].peer_id;
 
-  // Message, RPC, and binary stream
-  await client.channel("notice").broadcast("reload");
-  const reply = await client.channel("echo").requestTo(id, "ping", 3000);
+  const reply = await client.channel("echo").requestTo(id, "ping");
   console.log(reply.text);
 
-  const out = client.channel("files").openStream(id, { name: "note.txt", mime: "text/plain" });
-  await out.write("hello");
+  const out = client.channel("file_drop").openStream(id, {
+    filename: "note.txt",
+    mime: "text/plain",
+  });
+  await out.write("Hello from Node.js");
   out.close();
 } finally {
   client.close();
 }
 ```
 
-## 2. Managed Sidecar (`@connekt/client/sidecar`)
+The terminal prints `ping`. In the browser, open **Apps → File Drop** to find `note.txt`.
 
-Self-contained Node.js example with a local peer, file stream, and receipt before shutting down the sidecar:
+To send a message without waiting for a reply, use `await client.channel("chat").sendTo(id, "hello")` inside the same `try` block.
+
+## Browser peer
+
+To use your own web app in place of the demo tab, register the handlers before connecting. This example runs on the same computer as the Hub.
+
+```js
+import { Connekt } from "@connekt/client/peer";
+
+Connekt.channel("echo").onRequest((request) => request.payload);
+Connekt.channel("file_drop").onStream(async (stream) => {
+  let bytes = 0;
+  for await (const chunk of stream) bytes += chunk.bytes.length;
+  console.log(stream.meta.filename, bytes);
+});
+
+await Connekt.connect({ url: "ws://127.0.0.1:9527/ws" });
+```
+
+Run the Node.js example again. The browser console shows the file name and size.
+
+- On a phone, replace `127.0.0.1` with the computer's local IP address. Connect both devices to the same network.
+- On a page served by the Hub, import from `/sdk/connekt-peer.js` and call `await Connekt.connect()` to use the page's address.
+
+## Start a Hub from Node.js
+
+Use `spawnDaemon` when your script needs its own Hub. Devices connected to an existing Hub stay there.
+
+[Download the Hub](https://github.com/K0ST/Connekt/releases/latest) separately and set `binaryPath` to the executable. This example checks the Hub locally with USB and network discovery turned off.
 
 ```js
 import { spawnDaemon } from "@connekt/client/sidecar";
-import { ConnektPeer } from "@connekt/client/peer";
 
-const daemon = await spawnDaemon({ noAdb: true, noUsbmux: true, noUdpDiscovery: true, noBonjour: true });
-const peer = new ConnektPeer({ autoReconnect: false, persistIdentity: false });
-
+const hub = await spawnDaemon({
+  binaryPath: "./connekt-hub",
+  noAdb: true, noUsbmux: true,
+  noUdpDiscovery: true, noBonjour: true,
+});
 try {
-  peer.channel("echo").onRequest((req) => req.payload);
-  const done = new Promise((resolve) => {
-    peer.channel("files").onStream(async (stream) => {
-      let total = 0;
-      for await (const chunk of stream) total += chunk.bytes.length;
-      resolve(total);
-    });
-  });
-
-  await peer.connect(daemon.ready.device_ws_url);
-  console.log((await daemon.client.channel("echo").requestTo(peer.peerId, "hi")).text);
-
-  const out = daemon.client.channel("files").openStream(peer.peerId, { mime: "text/plain" });
-  await out.write("Hello from Node");
-  out.close();
-  console.log("Bytes received:", await done);
+  console.log((await hub.client.health()).status); // ok
 } finally {
-  peer.disconnect();
-  await daemon.stop();
+  await hub.stop();
 }
 ```
-
-## 3. Browser / H5 Peer (`@connekt/client/peer`)
-
-```ts
-import { Connekt, Target } from "@connekt/client/peer";
-
-Connekt.channel("echo").onRequest((req) => req.payload);
-await Connekt.connect(); // resolves ?hub=... or same-origin /ws
-
-await Connekt.channel("chat").send("hello PC");
-const other = Connekt.peers.find((p) => p.peer_id !== Connekt.peerId && p.transports.length > 0);
-if (other) await Connekt.channel("chat").sendTo(other.peer_id, "hello peer");
-
-const stream = Connekt.channel("files").openStream(Target.PC, { mime: "text/plain" });
-await stream.writeFromBlob(new Blob(["hello"]));
-stream.close();
-```
-
-### Browser identity & key rules
-
-- **Unique `peerId`, shared `device_id`**: Every tab gets its own `peerId`. Tabs share a stored `device_id` via `localStorage` only when **same origin**, **same `appId`**, and `persistIdentity !== false`.
-- **Multiple `appId`s**: Once a `ConnektPeer` connects with an `appId`, it cannot switch groups even after `disconnect()` (`APP_ID_MISMATCH`). Create a separate `new ConnektPeer({ appId })` per group.
-- **Streams & reconnects**: `close()` drains accepted writes before EOF; `tryWrite()` returns `false` with zero bytes sent if busy; reconnecting a browser peer ends open streams and pending requests while keeping listeners active. Inbound streams cap at `16 MiB` / `4096` chunks.

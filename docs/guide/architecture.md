@@ -1,47 +1,26 @@
 # Architecture & Failover
 
-Connekt runs a star-topology **Rust Hub** (`connekt-core` / `connekt-hub`) on your computer. All desktop, mobile, and browser traffic flows through the Hub — app-to-app messages are **relayed by the Hub**, not sent phone-to-phone.
+The Hub runs on your computer and connects your apps. Each app and browser tab has its own address (`peer_id`), so you can reach one app even when several share a phone. Messages between apps also pass through the Hub.
 
-<ThemeDiagram name="architecture" />
+<ThemeDiagram name="architecture" alt="The Hub connects desktop tools to individual apps on Android, iOS and the web." />
 
 ## What happens when you unplug
 
-| Setup | Behavior on unplug | Notes |
-| :--- | :--- | :--- |
-| **USB only (mobile default)** | Link drops; session waits in a `10s` grace window and resumes if USB returns in time. | `enableLan = false` by default. Zero iOS Local Network prompt. |
-| **USB + LAN Wi-Fi (`enableLan = true`)** | Traffic promotes to warm Wi-Fi under the same `peer_id`, replaying unacked frames with zero drops. Plugging USB back in reclaims primary priority. | Requires `enableLan = true`, iOS `Info.plist` + permission, and reaching the **same** Hub. |
-| **Browser / H5** | Reconnects automatically, but ends open streams and pending requests. | Browser peers do not use `reliable_failover`; listeners stay active. |
+Android and iOS use USB by default. For automatic switching, enable Wi-Fi in the [Android](/sdks/android#optional-wi-fi) or [iOS](/sdks/ios#local-network-and-info-plist) SDK. Before unplugging, check that **USB and Wi-Fi are both connected to the same Hub**.
 
-<ThemeDiagram name="failover" />
+<ThemeDiagram name="failover" alt="An app switches to Wi-Fi when the cable is unplugged and returns to USB when reconnected." />
 
-*Animation illustrates the dual-link setup (`enableLan = true` in `HOT_STANDBY` connected to the same Hub).*
+| Connection before unplugging | What to expect |
+| --- | --- |
+| USB only | Communication pauses. Plug back in within 10 seconds to resume the session with the default settings. |
+| USB and Wi-Fi | The app switches to Wi-Fi and keeps its address. When USB reconnects, the app prefers USB again. |
 
-## Connection recovery vs. request timeout
+The Hub lists the app once, even with both connections active. When choosing a recipient, look for an app with at least one entry in `transports`. An empty list means the app is currently unreachable.
 
-Session recovery (`10s` default) and mobile request timeout (`5s` default) run on **separate timers**:
+## If the connection drops
 
-| Outage scenario | Session & streams | In-flight requests |
-| :--- | :--- | :--- |
-| **1. One link drops, standby warm** | Seamless replay on standby link. | Continue normally. |
-| **2. All links drop, reconnect within `10s`** (e.g. at 6s) | Resumes cleanly (`resumed = true`). | A `5s` request already failed with `TIMEOUT` at 5s. Never blindly retry side effects — use an idempotency ID. |
-| **3. Grace window expires (> `10s`)** | Session closes; peer leaves list; streams fail (`PEER_OFFLINE`). | All pending requests fail. |
-| **4. Hub restarts (`resumed = false`)** | Fresh session starts from `seq = 1`. | Old requests and streams do not carry over. |
+A phone can reconnect after a request has already timed out. The default request timeout is **5 seconds**, while the Hub waits **10 seconds** for the phone to reconnect. Check the result before repeating an action such as saving a file.
 
-While paused in the grace window, a peer stays in the peer list with `"transports": []` (while `active_transport` may keep its last value). Filter by non-empty `transports` before sending.
+If the Hub restarts or the session expires, start a new transfer. A browser tab reconnects automatically by default, but open streams end and pending requests fail when its connection drops.
 
-## Transport priority & guarantees
-
-| Transport | Priority | Mechanism |
-| :--- | :---: | :--- |
-| **`adb`** | `100` | Android USB (`adb reverse`, default port `19527`) |
-| **`usbmux`** | `100` | iOS USB (`usbmuxd`, default ports `19530..19539`) |
-| **`lan`** | `50` | LAN WebSocket (`/ws`) via UDP, Bonjour (`_connekt._tcp`), or explicit URL |
-| **`custom`** | `25` | Custom `Transport` adapter |
-| **`relay`** | `10` | Authenticated WAN WebSocket relay |
-
-- **Link merging**: USB and LAN from the same app share one `peer_id` and merge into a single peer entry.
-- **USB trust & Hub isolation**: Once authenticated over USB, the Hub rejects mismatched LAN handshakes for that session's lifetime (including grace window). Mobile clients also reject standby LAN links pointing at a different `hub_id`.
-- **Bounded per-peer queues**: Multicast fans out zero-copy via `bytes::Bytes` with bounded queues so one slow peer never stalls others.
-- **Loopback Control default**: Control routes (`/api/v1/*`, `/api/v1/control`) are loopback-only unless `--lan-control` is set; device routes (`/ws`, `/sdk/connekt-peer.js`) stay open on LAN.
-
-See [Wire Protocol (CK v1)](/protocol) and [PC Control API](/control-api) for exact specifications.
+[Check what a successful send means](/api#what-success-failure-mean) · [Try the device demos](/guide/demos#build-run)

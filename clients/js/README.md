@@ -1,36 +1,34 @@
 # `@connekt/client`
 
-Zero-dependency TypeScript/JavaScript SDK for Node.js 22.6+, Electron, and modern browsers.
+Connect Node.js 22.6+, Electron, and browser apps to a Connekt Hub.
 
 ```bash
 npm install @connekt/client
 ```
 
-| Subpath | Environment | Purpose |
-| :--- | :--- | :--- |
-| `@connekt/client` | Node 22.6+ / Electron / Browser | PC Control client (HTTP + Control WS) |
-| `@connekt/client/sidecar` | Node 22.6+ / Electron | Spawn & supervise `connekt-hub` |
-| `@connekt/client/peer` | Browsers / Node 22.6+ | Connect as a peer (`/sdk/connekt-peer.js`) |
-| `@connekt/client/protocol` | Node 22.6+ / Browsers | CK v1 wire codec |
-
 ## Quick start
+
+[Run the demo Hub](https://connekt.mobra.dev/guide/demos#build-run) and open [the browser demo](http://127.0.0.1:9527/m) in one tab on your computer. Keep it open to answer requests.
+
+Save this as `demo.mjs` and run `node demo.mjs`. The terminal should print `ping`.
 
 ```js
 import { ConnektClient } from "@connekt/client";
 
 const client = await ConnektClient.connect();
 try {
-  const peer = (await client.refreshPeers()).find((p) => p.transports.length > 0);
-  if (!peer) throw new Error("No connected peers.");
-
-  await client.channel("notice").broadcast("reload");
-  const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");
-  console.log(reply.text); // ping
+  const tabs = (await client.refreshPeers()).filter(
+    (p) => p.platform === "web" && p.transports.length > 0
+  );
+  if (tabs.length !== 1) {
+    throw new Error("Open exactly one Hub /m tab.");
+  }
+  const echo = client.channel("echo");
+  const reply = await echo.requestTo(tabs[0].peer_id, "ping");
+  console.log(reply.text);
 } finally {
   client.close();
 }
 ```
 
-## Documentation
-
-See the [TypeScript & Web Guide](../../docs/sdks/typescript.md) for Sidecar (`spawnDaemon`), browser peer (`@connekt/client/peer`), file streams, and `appId` rules.
+See the [TypeScript & Web guide](https://connekt.mobra.dev/sdks/typescript) to send files, connect your own browser app, or start a Hub from Node.js.

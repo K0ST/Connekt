@@ -1,43 +1,51 @@
 # PC Control API (v1)
 
-Local **HTTP REST + WebSocket Control API** exposed by `connekt-hub` for desktop tools, scripts, and managed Sidecars.
+Use HTTP to list connected apps, send a message or get a reply. Use the Control WebSocket to receive events, answer requests or transfer files. Both are available in `connekt-hub` and `connekt-hub-headless`.
 
 ## 1. Quick reference
 
-| Route | Default URL | Access (default) |
-| :--- | :--- | :--- |
-| Health | `GET http://127.0.0.1:9527/api/v1/health` | Loopback only |
-| Peers | `GET http://127.0.0.1:9527/api/v1/peers` | Loopback only |
-| Send | `POST http://127.0.0.1:9527/api/v1/send` | Loopback only |
-| Request | `POST http://127.0.0.1:9527/api/v1/request` | Loopback only |
-| Control WS | `WS ws://127.0.0.1:9527/api/v1/control` | Loopback only |
-| Device WS / Browser SDK | `/ws`, `/sdk/connekt-peer.js` | Open on LAN |
+By default, run these calls on the Hub computer.
+
+| Task | Method and URL |
+| :--- | :--- |
+| Check the Hub | `GET http://127.0.0.1:9527/api/v1/health` |
+| Find recipients | `GET http://127.0.0.1:9527/api/v1/peers` |
+| Send a message | `POST http://127.0.0.1:9527/api/v1/send` |
+| Get a reply | `POST http://127.0.0.1:9527/api/v1/request` |
+| Receive events and transfer files | `ws://127.0.0.1:9527/api/v1/control` |
+
+To try a request, start the full Hub and open [the browser companion](http://127.0.0.1:9527/m). Leave the tab open and list the connected apps.
 
 ```bash
 curl -s http://127.0.0.1:9527/api/v1/peers
+```
+
+Replace `web:abc123` with the tab's `peer_id`. You should see `"ok":true` and `"payload":"ping"` in the reply.
+
+```bash
 curl -s -X POST http://127.0.0.1:9527/api/v1/request \
   -H 'Content-Type: application/json' \
   -d '{"dst":"web:abc123","ch":"echo","payload":"ping","timeout_ms":5000}'
 ```
 
-### HTTP status vs. business `ok`
+### How to read a response {#http-status-vs-business-ok}
 
-Always check **both** HTTP status and JSON `"ok"` — remote errors like `NO_HANDLER` return **HTTP `200`** with `"ok": false`:
+Check the HTTP status and the JSON field `ok`. HTTP `200` alone does not guarantee success.
 
 | Outcome | HTTP | Body (`ok` / `err_code`) |
 | :--- | :---: | :--- |
 | Success | `200` | `ok: true` (`delivered_count` on `/send`, `payload` on `/request`) |
-| Missing remote handler / handler threw | **`200`** | **`ok: false`**, `NO_HANDLER` or `HANDLER_ERROR` |
+| No handler or handler failed | **`200`** | **`ok: false`**, `NO_HANDLER` or `HANDLER_ERROR` |
 | Bad input or `"*"` on `/request` | `400` | `ok: false`, `INVALID_REQUEST` |
 | Missing/bad Bearer token | `401` | `ok: false`, `UNAUTHORIZED` (`WWW-Authenticate: Bearer`) |
-| Non-loopback without `--lan-control`, or bad `Origin` | `403` | `ok: false`, `FORBIDDEN` |
-| Target `peer_id` offline (or passed `device_id`) | `404` | `ok: false`, `PEER_OFFLINE` |
+| Remote control disabled or browser origin blocked | `403` | `ok: false`, `FORBIDDEN` |
+| Single target offline on `/send` or `/request` | `404` | `ok: false`, `PEER_OFFLINE` |
 | Wrong `?app_id=` for named Hub | `409` | `err_code: "APP_ID_MISMATCH"` + header `x-connekt-error` |
-| Request or single-target queue timeout | `504` | `ok: false`, `TIMEOUT` |
+| Request or single send timed out | `504` | `ok: false`, `TIMEOUT` |
 
 ## Separate products
 
-Run isolated Hubs for different products with `--app-id`. Without `--listen`, a named Hub binds an ephemeral port (`0.0.0.0:0`) and derives matching USB ports from `app_id` (see [Wire Protocol §3.2](./protocol.md#_3-2-app-isolation-lifecycle-app-id)).
+Give each product its own Hub and `app_id`. Run these commands in separate terminals. Each Hub picks a free port and prints its URLs. Use the matching URL and app ID in each client.
 
 ```bash
 connekt-hub --app-id app-a --ready-json
@@ -46,18 +54,18 @@ connekt-hub --app-id app-b --ready-json
 
 | Client | Single group | Multiple Hubs / switch group |
 | :--- | :--- | :--- |
-| **Android** | `Connekt.init(ctx) { appId = "app-a" }` | Use `ConnektClient.create(ctx, ConnektConfig(appId = "app-b")).start()` (re-init throws `IllegalStateException`). |
+| **Android** | `Connekt.init(ctx) { appId = "app-a" }` | Use a separate `ConnektClient.create(ctx, ConnektConfig(appId = "app-b"))` and call `start()` on it. |
 | **iOS** | `Connekt.start { $0.appId = "app-a" }` | Use separate `ConnektClient(config:)`, or re-register listeners after `Connekt.start` switches `appId`. |
-| **Browser** | `Connekt.connect({ appId: "app-a", url })` | Create a separate `new ConnektPeer({ appId })` per group (a bound peer cannot switch `appId`). |
+| **Browser** | `Connekt.connect({ appId: "app-a", url })` | Create a `new ConnektPeer({ appId })` for each group. |
 | **Node / Python** | `ConnektClient.connect({ appId, baseUrl })` / `ConnektClient(url, app_id=...)` | One client per Hub URL / `app_id`. |
 | **Rust** | `ConnektHub::builder().with_app_id("app-a")` | One `ConnektHub` per `app_id`. |
 | **Raw HTTP / WS** | Append `?app_id=app-a` | `/api/v1/health` works without `?app_id=` to inspect the Hub's scope. |
 
-`app_id` is a public routing scope, not authentication.
+Use a Bearer token to restrict access. Anyone can read the app ID.
 
 ## 2. HTTP REST API
 
-Payloads accept `payload_encoding`: `"utf8"` (default) or `"base64"` (auto-used when escaped text would exceed the 32 MiB Control envelope). Max decoded payload is `16 MiB`.
+Send text as `"utf8"` (default) or set `payload_encoding` to `"base64"` for binary data. Check `payload_encoding` when reading a reply. The decoded payload limit is 16 MiB. Stream larger files.
 
 ### `GET /api/v1/health`
 
@@ -83,11 +91,11 @@ Payloads accept `payload_encoding`: `"utf8"` (default) or `"base64"` (auto-used 
 }
 ```
 
-When bound to loopback or `--no-lan-ws`, `--ready-json` outputs `"lan_urls": []`, while `/api/v1/health` **omits** `lan_urls`.
+Use `lan_urls`, when present, to connect a phone on the same network.
 
 ### `GET /api/v1/peers`
 
-Returns both online (`transports` non-empty) and reconnecting (`transports: []`, `active_transport` may retain prior value) peers. Filter by non-empty `transports`.
+Choose a `peer_id` with at least one entry in `transports`. An empty list means the app is reconnecting.
 
 ```json
 {
@@ -115,7 +123,12 @@ Returns both online (`transports` non-empty) and reconnecting (`transports: []`,
 
 ### `POST /api/v1/send`
 
-`dst` accepts one `peer_id`, a list `["a", "b"]`, or `"*"`.
+Set `dst` to one `peer_id`, a list of peer IDs, or `"*"` for all peers.
+
+- **One recipient.** An offline target returns HTTP `404` with `PEER_OFFLINE`.
+- **Multiple recipients or broadcast.** Check `delivered_count` even when `ok` is true. If both targets in `["a", "b"]` are offline, the Hub can return HTTP `200` with `delivered_count: 0`.
+
+The count shows how many recipients the Hub queued a message for. Use `/request` when you need confirmation from the receiving app.
 
 ```json
 {
@@ -126,7 +139,7 @@ Returns both online (`transports` non-empty) and reconnecting (`transports: []`,
 }
 ```
 
-Response (`200 OK`):
+Successful send (`200 OK`)
 
 ```json
 {
@@ -136,6 +149,8 @@ Response (`200 OK`):
 ```
 
 ### `POST /api/v1/request`
+
+Send to one `peer_id` and wait for a reply on the same channel. The default timeout is 5,000 ms.
 
 ```json
 {
@@ -147,7 +162,7 @@ Response (`200 OK`):
 }
 ```
 
-Success (`200 OK`):
+Successful reply (`200 OK`)
 
 ```json
 {
@@ -159,7 +174,7 @@ Success (`200 OK`):
 }
 ```
 
-No handler (`200 OK`, `ok: false`):
+No handler (`200 OK`, `ok: false`)
 
 ```json
 {
@@ -172,37 +187,11 @@ No handler (`200 OK`, `ok: false`):
 
 ## 3. Control WebSocket (`WS /api/v1/control`)
 
-JSON text frames carry control actions/events; WebSocket **Binary frames** carry stream chunks (`[4B BE stream_id][raw bytes]`).
+Send actions and read events as JSON. Use binary messages for file data.
 
 ### Hub → Client events
 
-- **Topology**: `peer_list` (full snapshot; includes `"app_id"` on named Hubs), `peer_online`, `peer_updated`, `peer_offline`. Replace local cache on every `peer_list`.
-
-```json
-{
-  "event": "peer_list",
-  "app_id": "demo",
-  "peers": [
-    {
-      "peer_id": "a1b2c3d4/com.demo.shop",
-      "device_id": "dev-9f8e7d6c",
-      "serial": "DEVICE_SERIAL",
-      "package_name": "com.demo.shop",
-      "app_name": "Demo Shop",
-      "process_name": "com.demo.shop",
-      "pid": 14820,
-      "platform": "android",
-      "model": "Pixel 9",
-      "manufacturer": "Google",
-      "os_version": "15",
-      "sdk_version": "0.2.0",
-      "transports": ["adb", "lan"],
-      "active_transport": "adb",
-      "connected_at_ms": 1764759600000
-    }
-  ]
-}
-```
+**Connected apps.** Replace your list when `peer_list` arrives. Each entry has the same fields as [GET /api/v1/peers](#get-api-v1-peers). Apply `peer_online`, `peer_updated` and `peer_offline` events as they arrive.
 
 ```json
 {
@@ -211,7 +200,7 @@ JSON text frames carry control actions/events; WebSocket **Binary frames** carry
 }
 ```
 
-- **Message**:
+**Message**
 
 ```json
 {
@@ -225,7 +214,7 @@ JSON text frames carry control actions/events; WebSocket **Binary frames** carry
 }
 ```
 
-- **Inbound Request** (delivered only to the single Control client that owns `ch` via `request_channels`; missing owner returns `NO_HANDLER`, full queue returns `INTERNAL_ERROR`):
+**Incoming request.** Reply on this connection using the same `req_id`.
 
 ```json
 {
@@ -239,7 +228,7 @@ JSON text frames carry control actions/events; WebSocket **Binary frames** carry
 }
 ```
 
-- **Traffic** (when `include_traffic: true`):
+**Traffic.** Set `include_traffic` to `true` when subscribing to see these events.
 
 ```json
 {
@@ -256,15 +245,15 @@ JSON text frames carry control actions/events; WebSocket **Binary frames** carry
 }
 ```
 
-- **Inbound stream open & close** (Hub assigns even IDs `0x40000000..=0x7ffffffe`):
+**Incoming file.** Match each `stream_close` with its `stream_open` using `stream_id`.
 
 ```json
 {
   "event": "stream_open",
   "stream_id": 1073741826,
   "src": "a1b2c3d4/com.demo.shop",
-  "ch": "files",
-  "meta": { "name": "dump.hprof" }
+  "ch": "file_drop",
+  "meta": { "filename": "note.txt" }
 }
 ```
 
@@ -278,7 +267,7 @@ JSON text frames carry control actions/events; WebSocket **Binary frames** carry
 }
 ```
 
-- **Error** (including `request_channels` conflict):
+**Registration error.** Another client already answers requests on this channel.
 
 ```json
 {
@@ -293,7 +282,7 @@ JSON text frames carry control actions/events; WebSocket **Binary frames** carry
 
 #### 1) `subscribe` & `request_channels`
 
-On named Hubs (`--app-id`), subscribing to `channels` alone does **not** deliver requests — declare owned request channels in `request_channels` (pass `[]` for observer-only clients):
+List the channels you want to monitor in `channels`. Always specify `request_channels` for the requests you want to answer. Set it to `[]` to listen without answering.
 
 ```json
 {
@@ -304,8 +293,7 @@ On named Hubs (`--app-id`), subscribing to `channels` alone does **not** deliver
 }
 ```
 
-- **Exclusive ownership**: Only one Control connection owns a request channel at a time. Conflicts return `error` with `conflicting_requests`, while non-conflicting channels in the same message still register. Once the owner disconnects or drops the channel, another client can claim it.
-- **Preservation**: Omitting `request_channels` on a later `subscribe` keeps current ownership; `[]` releases all owned request channels. `channels` and `peers` filters still apply.
+Only one client can register to answer requests on a channel at a time. Check `conflicting_requests` if registration fails. Send `request_channels: []` to release all your request channels.
 
 #### 2) `send`
 
@@ -319,7 +307,7 @@ On named Hubs (`--app-id`), subscribing to `channels` alone does **not** deliver
 }
 ```
 
-WS `send` emits **no** success ack or `delivered_count` (only an `error` event on failure).
+WebSocket `send` reports errors only. Use HTTP `/send` for a count or `/request` for a reply.
 
 #### 3) `request` & `respond`
 
@@ -335,7 +323,7 @@ WS `send` emits **no** success ack or `delivered_count` (only an `error` event o
 }
 ```
 
-Hub replies with `{"event":"request_result","call_id":"c-1001","ok":true,...}`. To answer an inbound `request`, echo its `req_id` on the same WebSocket:
+Match the `request_result` event to your `call_id` and check `ok`. To answer an incoming `request`, send `respond` with its `req_id` and use the sender’s `src` as `dst`.
 
 ```json
 {
@@ -351,7 +339,9 @@ Hub replies with `{"event":"request_result","call_id":"c-1001","ok":true,...}`. 
 
 #### 4) Streams (`register_stream`, `stream_open`, Binary chunks, `stream_close`)
 
-Register inbound stream channels exclusively with `{"action":"register_stream","ch":"files"}` (remove with `unregister_stream`). Open uploads with a nonzero odd `stream_id` and `"strict_stream_ids": true`:
+To receive files, send `{"action":"register_stream","ch":"file_drop"}`. Only one client can register each channel. Use `unregister_stream` when finished.
+
+To upload a file, choose a positive odd `stream_id` and set `strict_stream_ids` to `true`.
 
 ```json
 {
@@ -359,12 +349,12 @@ Register inbound stream channels exclusively with `{"action":"register_stream","
   "strict_stream_ids": true,
   "stream_id": 1,
   "dst": ["d1/appA", "d2/appB"],
-  "ch": "files",
-  "meta": { "mime": "image/png" }
+  "ch": "file_drop",
+  "meta": { "filename": "photo.png", "mime": "image/png" }
 }
 ```
 
-Send chunks as Binary frames `[4B BE stream_id][raw bytes]`. Close cleanly (`ok: true`) or abort/reject (`ok: false`):
+Start each binary message with the four-byte `stream_id` (big-endian), followed by the file data. Send `stream_close` with `ok: true` to finish or `ok: false` to cancel or reject a transfer.
 
 ```json
 {
@@ -384,16 +374,16 @@ Send chunks as Binary frames `[4B BE stream_id][raw bytes]`. Close cleanly (`ok:
 }
 ```
 
-Uploads buffer up to 16 chunks per stream within a shared `4 MiB` allowance per Control WS; use a separate Control connection if latency-sensitive requests run alongside heavy uploads.
+To confirm a file was saved, ask the receiver to send a message after saving it.
 
 ## 4. Access control, CORS & shutdown
 
-| Flag (Env var) | Behavior | Enables LAN Control? |
-| :--- | :--- | :---: |
-| `--lan-control` (`CONNEKT_LAN_CONTROL`) | Allows non-loopback Control access with mandatory Bearer auth (auto-generates a 256-bit token if `--auth-token` omitted; printed in logs & `--ready-json`, never `/health`). | **Yes** |
-| `--auth-token <tok>` (`CONNEKT_AUTH_TOKEN`) | Requires Bearer auth on **all** Control requests including loopback. | **No** |
-| `--allow-origin <url>` (`CONNEKT_ALLOW_ORIGIN`) | Adds allowed browser CORS / Control WS origins (repeatable; comma-separated in env). | **No** |
+| Flag | Environment variable | Effect |
+| :--- | :--- | :--- |
+| `--lan-control` | `CONNEKT_LAN_CONTROL` | Allows remote control on the local network and requires a Bearer token. If you omit `--auth-token`, the Hub prints a generated token at startup. |
+| `--auth-token <token>` | `CONNEKT_AUTH_TOKEN` | Requires the token even on the Hub computer. |
+| `--allow-origin <url>` | `CONNEKT_ALLOW_ORIGIN` | Allows a browser app from this origin. Repeat the flag for more origins. |
 
-- **Credentials**: Pass `Authorization: Bearer <token>` (or `?token=` on `/api/v1/control` in browsers).
-- **Origin policy**: Allows absent `Origin` (CLI/SDKs), exact loopback origins, `--allow-origin`, and same-`Host` origins when `--lan-control` is on. Rejects `Origin: null` (e.g. `file://`) and spoofed hostnames with `403`.
-- **Shutdown**: On `SIGINT` / `SIGTERM`, `connekt-hub` stops accepting traffic and waits up to a bounded `2s` cleanup timeout to remove owned ADB tunnels and reap Bonjour children.
+Only `--lan-control` enables remote control. Pass `Authorization: Bearer <token>` with HTTP calls. For a browser WebSocket, use `?token=<token>`.
+
+If a browser gets HTTP `403`, open the page over HTTP instead of `file://` and check the allowed origins. Press Ctrl+C in the terminal to stop the Hub.

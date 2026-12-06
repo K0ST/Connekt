@@ -1,29 +1,24 @@
 # Why Connekt
 
-Connecting a computer to phones and browsers usually means maintaining ADB scripts, `usbmuxd` hacks, Bonjour discovery, reconnect loops, and ad-hoc WebSockets across four languages.
+Use Connekt when a tool on your computer needs to talk to running apps on phones or in browsers. Your tool can start the Hub automatically and choose which apps receive each message.
 
-**Connekt replaces that with one local Hub and one channel API.**
+<ThemeDiagram name="hero" alt="A computer connects to Android, iOS and browser apps through one Hub." />
 
-<ThemeDiagram name="hero" />
+## What you can build
 
-## Built for
+- **A debug panel.** Stream logs from a phone and change a setting from your desktop.
+- **A test runner.** Ask two builds of an app for the same data and compare their replies, even on one phone.
+- **A file transfer tool.** Send screenshots or recordings from a test device to your computer.
+- **A shared display.** Broadcast a live preview to several screens or use phones as game controllers.
 
-- **In-app debuggers & inspectors** — stream logs, inspect UI trees, toggle feature flags, inject mocks.
-- **QA & device automation** — drive Android, iOS, and browser tabs from Node.js or Python with correlated RPC.
-- **File & binary transfer** — push screenshots, heap dumps, or media chunks with backpressure and early reject.
-- **Multi-screen tools** — sync desktop tools, phones, and web tabs through one Hub without managing IPs.
+## How to choose an operation
 
-## Key strengths
+| If you want to… | Use |
+| --- | --- |
+| Notify an app that a setting changed | A **message** to one app or a group |
+| Ask one app for its current state | A **request** that waits for a reply |
+| Transfer a file or keep sending video | A **stream** |
 
-- **USB by default, optional Wi-Fi handover**: Zero-root ADB reverse (Android) and `usbmuxd` (iOS) out of the box — no iOS Local Network prompt unless you opt into `enableLan = true` for automatic Wi-Fi handover on unplug.
-- **Three primitives across five runtimes**: Messages, 1-to-1 Request/Response, and 0-RTT Binary Streams on named channels in Kotlin, Swift, TypeScript, Python, and Rust.
-- **Multi-app per device**: Multiple apps on one phone and multiple browser tabs each get their own `peer_id` and communicate through Hub relay. Separate products isolate Hubs with `app_id`.
-- **Clean Release builds**: Drop in `connekt-sdk-no-op` (Android) or `ConnektNoOp` (iOS) to strip permissions, threads, and sockets in production.
+Android and iOS connect over USB by default. You can also [enable Wi-Fi](/guide/architecture#what-happens-when-you-unplug) for cable-free use. If you only need Connekt during development, [disable it in release builds](/guide/no-op) while keeping the same calls in your app.
 
-<ThemeDiagram name="failover" />
-
-## Next steps
-
-- [Getting Started](/guide/getting-started) — install and run your first messages, RPC, and streams.
-- [API Reference](/api) — recipient rules, types, and cross-platform matrix.
-- [Architecture & Failover](/guide/architecture) — how USB, optional Wi-Fi, and reconnects behave.
+[Add Connekt to your project](/guide/getting-started) · [Watch the demos](/guide/demos#showcase-videos)

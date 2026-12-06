@@ -40,6 +40,8 @@ The Android and iOS demos bundle the same font files in these directories.
 - `examples/android-demo/demo-app/src/main/res/font/`
 - `examples/ios-demo/ConnektDemo/Resources/Fonts/`
 
+The documentation site also bundles Space Grotesk, JetBrains Mono and Oxanium through Fontsource, and Inter through VitePress.
+
 ### Font families and copyright notices
 
 - **Inter** (`inter_regular.ttf`, `inter_medium.ttf`, `inter_semibold.ttf`)

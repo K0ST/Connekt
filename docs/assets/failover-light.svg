@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 276" width="1120" height="276" role="img" aria-label="Illustrative animation of Connekt USB to optional LAN Wi-Fi hot-standby failover when dual-link Wi-Fi is enabled">
-  <title>Connekt - USB + Optional LAN Wi-Fi Hot-Standby Failover</title>
+  <title>Connekt - Switching between USB and Wi-Fi</title>
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; }
@@ -97,7 +97,7 @@
   <!-- =================================================================== -->
   <!-- TOP HEADER & SYNCHRONIZED LIVE PHASE STATUS PILL                    -->
   <!-- =================================================================== -->
-  <text x="48" y="34" class="mono overline" fill="#6E6E79">USB + OPTIONAL LAN WI-FI HOT-STANDBY FAILOVER</text>
+  <text x="48" y="34" class="mono overline" fill="#6E6E79">SWITCHING BETWEEN USB AND WI-FI</text>
 
   <!-- Status Pill Container -->
   <g>
@@ -107,28 +107,28 @@
     <g opacity="1">
       <animate attributeName="opacity" values="1;1;0;0;0;1;1" keyTimes="0;0.35;0.37;0.92;0.94;0.96;1" dur="9s" repeatCount="indefinite" />
       <circle cx="821" cy="30" r="3.2" fill="#FF5A1F" />
-      <text x="832" y="33.5" class="mono status-text" fill="#0E0E10">USB ACTIVE &#183; LAN HOT-STANDBY</text>
+      <text x="832" y="33.5" class="mono status-text" fill="#0E0E10">USB ACTIVE &#183; WI-FI READY</text>
     </g>
 
     <!-- Phase 2: USB Unplugged -> Failover -->
     <g opacity="0">
       <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.35;0.37;0.49;0.51;1" dur="9s" repeatCount="indefinite" />
       <circle cx="821" cy="30" r="3.2" fill="#D97706" />
-      <text x="832" y="33.5" class="mono status-text" fill="#B45309">USB UNPLUGGED &#183; WI-FI FAILOVER</text>
+      <text x="832" y="33.5" class="mono status-text" fill="#B45309">USB UNPLUGGED &#183; SWITCHING</text>
     </g>
 
     <!-- Phase 3: Wi-Fi Active -->
     <g opacity="0">
       <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.49;0.51;0.83;0.85;1" dur="9s" repeatCount="indefinite" />
       <circle cx="821" cy="30" r="3.2" fill="#15803D" />
-      <text x="832" y="33.5" class="mono status-text" fill="#15803D">WI-FI ACTIVE &#183; DUAL-LINK REPLAY</text>
+      <text x="832" y="33.5" class="mono status-text" fill="#15803D">WI-FI ACTIVE</text>
     </g>
 
     <!-- Phase 4a: USB Reconnected -->
     <g opacity="0">
       <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.83;0.85;0.93;0.95;1" dur="9s" repeatCount="indefinite" />
       <circle cx="821" cy="30" r="3.2" fill="#FF5A1F" />
-      <text x="832" y="33.5" class="mono status-text" fill="#C2410C">USB RECONNECTED &#183; FAILBACK</text>
+      <text x="832" y="33.5" class="mono status-text" fill="#C2410C">USB RECONNECTED</text>
     </g>
   </g>
 
@@ -140,7 +140,7 @@
     <g opacity="1">
       <animate attributeName="opacity" values="1;1;0;0;1;1" keyTimes="0;0.35;0.365;0.86;0.88;1" dur="9s" repeatCount="indefinite" />
       <rect x="480" y="66" width="160" height="22" rx="11" fill="#FF5A1F" fill-opacity="0.09" stroke="#FF5A1F" stroke-opacity="0.34" stroke-width="1" />
-      <text x="560" y="80.5" text-anchor="middle" class="mono pill-text" fill="#C2410C">USB Cable &#183; Primary</text>
+      <text x="560" y="80.5" text-anchor="middle" class="mono pill-text" fill="#C2410C">USB cable</text>
     </g>
     <g opacity="0">
       <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.365;0.38;0.84;0.86;1" dur="9s" repeatCount="indefinite" />
@@ -304,12 +304,12 @@
     <g opacity="1">
       <animate attributeName="opacity" values="1;1;0;0;1;1" keyTimes="0;0.36;0.375;0.875;0.89;1" dur="9s" repeatCount="indefinite" />
       <rect x="466" y="201" width="188" height="22" rx="11" fill="#FFFFFF" stroke="#DEDEE3" stroke-width="1" />
-      <text x="560" y="215.5" text-anchor="middle" class="mono pill-text" fill="#6E6E79">LAN Wi-Fi &#183; Hot-Standby</text>
+      <text x="560" y="215.5" text-anchor="middle" class="mono pill-text" fill="#6E6E79">Wi-Fi &#183; Ready</text>
     </g>
     <g opacity="0">
       <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.375;0.39;0.86;0.875;1" dur="9s" repeatCount="indefinite" />
       <rect x="466" y="201" width="188" height="22" rx="11" fill="#22C55E" fill-opacity="0.11" stroke="#15803D" stroke-opacity="0.35" stroke-width="1" />
-      <text x="560" y="215.5" text-anchor="middle" class="mono pill-text" fill="#15803D">LAN Wi-Fi &#183; Active Route</text>
+      <text x="560" y="215.5" text-anchor="middle" class="mono pill-text" fill="#15803D">Wi-Fi &#183; Active</text>
     </g>
   </g>
 
@@ -333,7 +333,7 @@
     </svg>
 
     <text x="152" y="145" text-anchor="middle" class="sans card-title" fill="#0E0E10">Connekt Hub</text>
-    <text x="152" y="162" text-anchor="middle" class="mono card-sub" fill="#52525C">PC Host &#183; Link Merger</text>
+    <text x="152" y="162" text-anchor="middle" class="mono card-sub" fill="#52525C">Your computer</text>
 
     <!-- Dual Interface Pills inside PC card -->
     <rect x="74" y="177" width="70" height="21" rx="5.5" fill="#F4F4F6" stroke="#E2E2E8" stroke-width="1" />
@@ -383,8 +383,8 @@
 
     <!-- Uninterrupted Live Stream Visualizer Box -->
     <rect x="880" y="102" width="176" height="62" rx="9" fill="#F4F4F6" stroke="#E4E4EA" stroke-width="1" />
-    <text x="892" y="117" class="mono tag-text" fill="#52525C">DUAL-LINK</text>
-    <text x="1044" y="117" text-anchor="end" class="mono tag-text" fill="#15803D">0 DROPS</text>
+    <text x="892" y="117" class="mono tag-text" fill="#52525C">WI-FI</text>
+    <text x="1044" y="117" text-anchor="end" class="mono tag-text" fill="#15803D">ENABLED</text>
 
     <!-- 11 Animated Waveform Bars -->
     <g>
@@ -422,13 +422,13 @@
 
   <g>
     <circle cx="240" cy="256" r="3.8" fill="#FF5A1F" />
-    <text x="252" y="259.5" class="sans legend-text" fill="#52525C">USB Primary (Default)</text>
+    <text x="252" y="259.5" class="sans legend-text" fill="#52525C">USB by default</text>
 
     <circle cx="432" cy="256" r="3.8" fill="#15803D" />
-    <text x="444" y="259.5" class="sans legend-text" fill="#52525C">LAN Wi-Fi Failover (Opt-in)</text>
+    <text x="444" y="259.5" class="sans legend-text" fill="#52525C">Optional Wi-Fi</text>
 
     <circle cx="672" cy="256" r="3.8" fill="none" stroke="#15803D" stroke-width="1.6" />
     <circle cx="672" cy="256" r="1.5" fill="#15803D" />
-    <text x="684" y="259.5" class="sans legend-text" fill="#52525C">Dual-Link Replay &amp; Auto Failback</text>
+    <text x="684" y="259.5" class="sans legend-text" fill="#52525C">Return to USB when available</text>
   </g>
 </svg>

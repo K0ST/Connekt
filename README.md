@@ -24,8 +24,7 @@
   <a href="https://connekt.mobra.dev/">Documentation</a>
 </p>
 
-Run the Connekt Hub on your computer to connect Android apps, iOS apps, and browser tabs under one channel API.
-Mobile SDKs use **USB by default** (zero root, zero iOS Local Network prompt); enable LAN Wi-Fi on a trusted network for automatic handover when unplugged.
+Add Connekt to your desktop tool and the apps it talks to. Your tool can start the Hub automatically or embed it directly in Rust. Each app or browser tab gets its own address. Android and iOS use USB by default. [Enable Wi-Fi](https://connekt.mobra.dev/guide/architecture#what-happens-when-you-unplug) to stay connected when you unplug.
 
 <p align="center">
   <picture>
@@ -37,25 +36,35 @@ Mobile SDKs use **USB by default** (zero root, zero iOS Local Network prompt); e
 
 ## Quick start
 
-1. **Start the Hub.** Download `connekt-hub` from [GitHub Releases](https://github.com/K0ST/Connekt/releases/latest) and run `./connekt-hub` (or `make server` from source).
-2. **Connect a peer** from your Android app, iOS app, or browser (`@connekt/client/peer`) and register an `echo` handler.
-3. **Call it from your computer** (`npm install @connekt/client` on Node.js 22.6+):
+[Add Connekt to your project](https://connekt.mobra.dev/guide/getting-started) to send your first message from a mobile app to your desktop tool.
+
+To try the **browser demo** on one computer, use Node.js 22.6+ and a browser.
+
+1. Download and extract the full [`connekt-hub` archive](https://github.com/K0ST/Connekt/releases/latest) for your system. Run `./connekt-hub` (`.\connekt-hub.exe` on Windows) and leave it running.
+2. Open [http://127.0.0.1:9527/m](http://127.0.0.1:9527/m) in one browser tab. This page automatically replies to `echo` requests.
+3. In a second terminal, run `npm install @connekt/client`. Save this as `ping.mjs` in the same folder.
 
 ```js
 import { ConnektClient } from "@connekt/client";
 
 const client = await ConnektClient.connect();
 try {
-  const peer = (await client.refreshPeers()).find((p) => p.transports.length > 0);
-  if (!peer) throw new Error("No connected peers.");
-  const reply = await client.channel("echo").requestTo(peer.peer_id, "ping");
-  console.log(reply.text); // ping
+  const tabs = (await client.refreshPeers()).filter(
+    (p) => p.platform === "web" && p.transports.length > 0
+  );
+  if (tabs.length !== 1) {
+    throw new Error("Open exactly one Hub /m tab.");
+  }
+
+  const echo = client.channel("echo");
+  const reply = await echo.requestTo(tabs[0].peer_id, "ping");
+  console.log(reply.text);
 } finally {
   client.close();
 }
 ```
 
-See the [Getting Started guide](https://connekt.mobra.dev/guide/getting-started) for messages, RPC, and binary streams across all five languages.
+Run `node ping.mjs`. The terminal should print **`ping`**, the reply from the browser.
 
 ## SDKs
 
@@ -71,9 +80,9 @@ See [API Reference](https://connekt.mobra.dev/api) and [Architecture & Failover]
 
 ## Interactive demos
 
-Optional sample apps built on top of the SDKs (not part of the core runtime) — see the [Interactive Demos guide](https://connekt.mobra.dev/guide/demos), try the [Web Demo](examples/web-demo/), install the [Android demos](examples/android-demo/) with `make demo-android`, or open the [iOS demo](examples/ios-demo/) with `make demo-ios`.
+[Run the demos](https://connekt.mobra.dev/guide/demos#build-run) to try file transfers, live video and multiplayer games. Explore the source for [Web](examples/web-demo/), [Android](examples/android-demo/) or [iOS](examples/ios-demo/).
 
-### Live Topology, RPC & Instant Theme Sync
+### Connected devices and theme sync
 
 https://github.com/user-attachments/assets/ff080564-e881-4c55-bb3f-dbbb7f3fc7f6
 

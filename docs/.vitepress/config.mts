@@ -1,3 +1,5 @@
+import { copyFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
@@ -16,16 +18,11 @@ export default defineConfig({
     ['meta', { property: 'og:title', content: 'Connekt - USB + Optional Wi-Fi Cross-Device SDK' }],
     ['meta', { property: 'og:description', content: 'USB-first cross-device communication SDK with optional Wi-Fi handover for PC, Android, iOS, and Web.' }],
     ['meta', { property: 'og:url', content: 'https://connekt.mobra.dev/' }],
-    ['link', { rel: 'preconnect', href: 'https://fonts.googleapis.com' }],
-    ['link', { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' }],
-    [
-      'link',
-      {
-        rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Oxanium:wght@600;700&family=Space+Grotesk:wght@500;600;700&display=swap',
-      },
-    ],
   ],
+
+  async buildEnd(site) {
+    await copyFile(resolve(site.srcDir, '../THIRD_PARTY_NOTICES.md'), resolve(site.outDir, 'THIRD_PARTY_NOTICES.md'))
+  },
 
   themeConfig: {
     logo: {

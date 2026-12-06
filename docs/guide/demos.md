@@ -1,127 +1,92 @@
 # Interactive Demos
 
-The repository ships optional sample apps across **PC Web**, **Mobile Web**, **Android**, and **iOS** built **on top of** the Connekt SDKs. They are **not** part of the core SDK runtime (and are excluded from `connekt-hub-headless` and published SDK artifacts).
+Try the demos with two browser tabs, then add an Android phone or iPhone. [Run the demos](#build-run) or [browse the source](https://github.com/K0ST/Connekt/tree/main/examples).
 
 ## Showcase Videos
 
-Recorded live with four simultaneous peers connected to one local Hub (**PC Hub + iOS Native + Android Native + Mobile Web**).
-
-### Live Hub Topology, RPC & Instant Theme Sync
+### Connected devices and theme sync
 
 <div class="ck-video-card">
-  <video controls muted loop playsinline preload="metadata" poster="/videos/topology-sync.jpg">
+  <video controls muted loop playsinline preload="metadata" poster="/videos/topology-sync.jpg" aria-label="See which apps are connected, ask one for a reply and switch themes across screens.">
     <source src="/videos/topology-sync.mp4" type="video/mp4" />
   </video>
   <div class="ck-video-meta">
-    <span><strong>Topology, RPC &amp; Theme Sync</strong> — live USB/LAN transport status, targeted RPC, and instant cross-device Dark/Light sync.</span>
-    <span class="ck-video-pill">DATA · REQ/RESP</span>
+    <span>See which apps are connected, ask one for a reply and switch themes across screens.</span>
   </div>
 </div>
 
-### Live Video Broadcast
+### Live video broadcast
 
 <div class="ck-video-card">
-  <video controls muted loop playsinline preload="metadata" poster="/videos/live-video-broadcast.jpg">
+  <video controls muted loop playsinline preload="metadata" poster="/videos/live-video-broadcast.jpg" aria-label="Stream a video from a computer to Android, iOS and a browser at the same time.">
     <source src="/videos/live-video-broadcast.mp4" type="video/mp4" />
   </video>
   <div class="ck-video-meta">
-    <span><strong>Live Video Broadcast</strong> — real-time frame mirroring from PC to iOS, Android, and Web over 0-RTT binary streams.</span>
-    <span class="ck-video-pill">0-RTT STREAM · FAN-OUT</span>
+    <span>Stream a video from a computer to Android, iOS and a browser at the same time.</span>
   </div>
 </div>
 
-### Ember Arena (4-Player Real-Time Sync)
+### Ember Arena
 
 <div class="ck-video-card">
-  <video controls muted loop playsinline preload="metadata" poster="/videos/ember-arena.jpg">
+  <video controls muted loop playsinline preload="metadata" poster="/videos/ember-arena.jpg" aria-label="Four players join the same match from a computer, two phones and a browser.">
     <source src="/videos/ember-arena.mp4" type="video/mp4" />
   </video>
   <div class="ck-video-meta">
-    <span><strong>Ember Arena</strong> — 60 fps cross-platform twin-stick arena syncing joystick input, projectiles, and scoreboards.</span>
-    <span class="ck-video-pill">60 FPS · MULTICAST</span>
+    <span>Four players join the same match from a computer, two phones and a browser.</span>
   </div>
 </div>
 
-## Included Features & Scenes
-
-All demo surfaces share five synced tabs so switching tabs or toggling Dark/Light theme on one device mirrors across the rest:
-
-| Tab / Scene | What it demonstrates |
-| :--- | :--- |
-| **Hub** | Live topology graph with active transport (`ADB` / `USBMUX` / `LAN`), QR code & LAN URL pairing, targeted `Send` / `Request` / `Subscribe`, and PC **Enable demo replies** (`echo` & `device_info`). |
-| **Apps → File Drop** | PC ↔ Phone and Phone ↔ Phone chunked file transfer on the `file_drop` channel with live progress and early receiver `reject()`. |
-| **Apps → Video Stream** | Live video frame broadcast from PC to selected peers or `*` with FPS, resolution, and bandwidth telemetry. |
-| **Apps → Ember Arena** | 60 fps 4-player cross-platform shooter controlled via keyboard/mouse on PC and dual touch controls on phones. |
-| **Apps → Neon Pong** | Multi-device real-time arcade Pong over low-latency Hub relay. |
-| **Bench** | Interactive throughput and round-trip latency benchmark comparing USB and LAN payloads. |
-| **API** | In-app interactive SDK snippets and live request playground. |
-| **Logs** | Real-time wire traffic & frame log viewer. |
-
 ## Build & Run
 
-### 1. PC Hub, Web Debugger (`/`) & Browser Companion (`/m`)
+Download the full [`connekt-hub` archive](https://github.com/K0ST/Connekt/releases/latest), extract it and run `./connekt-hub` (`.\connekt-hub.exe` on Windows). The `headless` build omits the web demos.
 
-The full `connekt-hub` binary embeds `examples/web-demo/` automatically (`connekt-hub-headless` / `--no-default-features` strips it).
-
-**Option A — Prebuilt binary:** download `connekt-hub` from [GitHub Releases](https://github.com/K0ST/Connekt/releases/latest) and run `./connekt-hub`.
-
-**Option B — Build from source** (requires Rust toolchain + Node.js 22.6+):
+To **build from source** instead, install Rust and Node.js 22.13+ and run these commands from the repository root.
 
 ```bash
-make build-js    # compile @connekt/client and browser peer bundle
-make server      # build & run full connekt-hub with Web UI on :9527
+make build-js
+make server
 ```
 
-Once running:
+### Open the two demo pages
 
-- **Web Debugger** — open `http://127.0.0.1:9527/` in a desktop browser.
-  - Click **Enable demo replies** in the top toolbar to answer `echo` and `device_info` requests from connected phones (off by default).
-  - Open **Apps → File Drop** to register the demo `file_drop` stream receiver.
-  - Always load via `http://127.0.0.1:9527/` — opening `examples/web-demo/index.html` directly over `file://` sends `Origin: null` and is rejected with `403`.
-- **Browser Companion** — open `http://127.0.0.1:9527/m` (or `http://<pc-lan-ip>:9527/m` on a phone browser) to join as a web peer. For a named Hub (`--app-id demo`), pass `/m?app_id=demo`.
+1. On the computer, open the [Web Debugger](http://127.0.0.1:9527/). This is your control panel.
+2. In a second tab, open the [Browser Companion](http://127.0.0.1:9527/m). It appears as a connected app in the debugger.
+3. Open **Apps** in the debugger and choose a demo.
 
-### 2. Android Demos (`appA` & `appB`)
+| Demo | Try it |
+| --- | --- |
+| **File Drop** | Choose a recipient and drop a file onto the page. Open File Drop on the computer to receive a file from a phone. |
+| **Video Stream** | Select one or more recipients and drop in a video. Watch it play on the other screens. |
+| **Ember Arena** | Start a match on the computer and play with friends on their phones. |
+| **Neon Pong** | Use each connected screen as a controller. |
 
-`examples/android-demo/` is a Jetpack Compose project with two flavors (`dev.mobra.connekt.demo.appa` and `.appb`) so you can test multi-app routing and USB ↔ Wi-Fi handover on a single unrooted phone.
+For a phone browser, join the same Wi-Fi network and open `http://<computer-ip>:9527/m` using the computer’s local IP address. If you started the Hub with `--app-id demo`, use `/m?app_id=demo`.
 
-**Prerequisites:** JDK 17, Android SDK (API 35), and an Android device with USB debugging enabled (`adb devices`).
+The **Hub** tab lists connected apps. To answer `echo` and `device_info` requests from a phone, click **Enable demo replies** in the Web Debugger. The Browser Companion already answers these requests.
+
+### Android
+
+Connect a phone with USB debugging enabled. With JDK 17 and Android SDK 35 installed, run this from the repository root.
 
 ```bash
-# Build and install both appA and appB debug APKs via ADB
 make demo-android
 ```
 
-Direct Gradle commands for custom builds:
+Open **ConnektDemo** and **Connekt Demo B**. Both apps can run on the same phone, so you can send a file from one to the other.
+
+### iOS
+
+On a Mac with Xcode 16 or later, open the demo project from the repository root.
 
 ```bash
-# Equivalent Gradle install command
-./examples/android-demo/gradlew -p examples/android-demo \
-  :demo-app:installAppADebug :demo-app:installAppBDebug
-
-# Override Hub app_id or LAN mode at build time
-./examples/android-demo/gradlew -p examples/android-demo :demo-app:installAppADebug \
-  -PappA.appId=demo -PappA.enableLan=true
-
-# Build release APK linked against connekt-sdk-no-op
-./examples/android-demo/gradlew -p examples/android-demo :demo-app:assembleAppARelease
-```
-
-### 3. iOS Demo (`ConnektDemo`)
-
-`examples/ios-demo/` is a SwiftUI app linking the local SwiftPM `Connekt` package.
-
-**Prerequisites:** macOS with Xcode 16+ and a paired iPhone (or iOS Simulator).
-
-```bash
-# Open in Xcode (pick your Signing Team and press Run on a paired iPhone)
 make demo-ios
-
-# Or verify a headless CLI build for the iOS Simulator
-make ios-sim
 ```
 
-*(Note: `examples/ios-demo/ConnektDemo/Info.plist` enables `NSAllowsArbitraryLoads` for local demo convenience. In your own app, use `NSAllowsLocalNetworking` only — see [iOS SDK](/sdks/ios#local-network-and-info-plist).)*
+Choose your signing team and a paired iPhone in Xcode, then click **Run**. You can also try the demo in the iOS Simulator.
 
 | Live Topology | File Drop | Neon Pong | In-App API Samples |
 | :---: | :---: | :---: | :---: |
 | ![Live Topology](../assets/screenshots/ios-hub-light.png) | ![File Drop](../assets/screenshots/ios-file-drop.png) | ![Neon Pong](../assets/screenshots/ios-neon-pong.png) | ![API Samples](../assets/screenshots/ios-api-docs.png) |
+
+Both mobile demos enable Wi-Fi so you can [try unplugging the cable](/guide/architecture#what-happens-when-you-unplug). In your own app, Wi-Fi is optional. See the [Android](/sdks/android) and [iOS](/sdks/ios#local-network-and-info-plist) setup guides.

@@ -1,25 +1,32 @@
-# Connekt PC Server (Rust Workspace)
+# Connekt Hub for Rust
 
-- **`connekt-core`** ([crates.io](https://crates.io/crates/connekt-core)): Async Rust library (`tokio`) providing CK v1 wire framing, `PeerRegistry`, reliable USB ↔ Wi-Fi failover, and embeddable `ConnektHub`.
-- **`connekt-hub`** ([GitHub Releases](https://github.com/K0ST/Connekt/releases/latest)): Standalone Hub / Sidecar exposing the HTTP/WS Control API, ADB/usbmuxd USB bridges, and LAN `/ws` + discovery (`--no-default-features` for headless builds).
+Run [`connekt-hub`](https://github.com/K0ST/Connekt/releases/latest) on your computer, or embed [`connekt-core`](https://crates.io/crates/connekt-core) in a Rust app.
 
 ## Quick start
 
+**Run the Hub from source.** From the repository root, run the following command and open [the Web Demo](http://127.0.0.1:9527/).
+
 ```bash
-cargo add connekt-core   # embed in Rust
-make server              # run Hub (:9527)
-make server-headless     # run headless Sidecar
+make server
+```
+
+For a Hub without the Web Demo, use `make server-headless` instead. Both builds support the [PC Control API](../docs/control-api.md).
+
+**Embed the Hub in your app.** Run this in your Rust project, then follow the [Rust guide](../docs/sdks/rust.md) to enable USB or Wi-Fi.
+
+```bash
+cargo add connekt-core tokio --features tokio/full
 ```
 
 ## Defaults & security
 
-- Control routes (`/api/v1/*`, `/api/v1/control`) are loopback-only by default; device routes (`/ws`, `/sdk/connekt-peer.js`) stay open on LAN.
-- Pass `--lan-control` to enable remote LAN Control (Bearer auth); `--auth-token` or `--allow-origin` alone keeps Control loopback-only.
-- On `SIGINT` / `SIGTERM`, `connekt-hub` cancels listeners and waits up to a bounded `2s` cleanup timeout for ADB/Bonjour teardown before exiting.
+Phones and browsers can connect over the local network. Only the Hub computer can use the Control API by default. For remote control, enable `--lan-control` and provide the Bearer token with each request.
 
-See [Rust Guide](../docs/sdks/rust.md), [PC Control API](../docs/control-api.md), and [Security Policy](../.github/SECURITY.md).
+See the [Security Policy](../.github/SECURITY.md) to report a vulnerability.
 
 ## Tests
+
+Run both commands from the repository root.
 
 ```bash
 cargo test --manifest-path server/Cargo.toml --workspace --locked
