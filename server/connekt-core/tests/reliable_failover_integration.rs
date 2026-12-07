@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 use bytes::Bytes;
-use connekt_core::error::{ConnektError, Result};
-use connekt_core::protocol::{
+use connekt_hub::error::{ConnektError, Result};
+use connekt_hub::protocol::{
     read_frame, write_frame, Frame, FrameType, HelloAckHeader, HelloHeader, RouteHeader,
     TransportKind, CAP_RELIABLE_FAILOVER, DEFAULT_MAX_PAYLOAD_LEN, PEER_PC,
 };
-use connekt_core::session::{InboundReorderBuffer, OutboundReplayBuffer};
-use connekt_core::transport::{ConnectionMeta, FrameReader, FrameWriter, InboundConnection};
-use connekt_core::{ConnektHub, HubConfig, HubEvent, StreamMeta};
+use connekt_hub::session::{InboundReorderBuffer, OutboundReplayBuffer};
+use connekt_hub::transport::{ConnectionMeta, FrameReader, FrameWriter, InboundConnection};
+use connekt_hub::{ConnektHub, HubConfig, HubEvent, StreamMeta};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;

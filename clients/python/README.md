@@ -1,31 +1,34 @@
-# `connekt` for Python
+# Connekt Hub for Python
 
-Control apps and browser tabs from Python 3.9+ using only the standard library.
+Run a Hub inside a Python 3.9+ app and exchange messages and files with Android, iOS and Web clients.
 
 ```bash
-pip install connekt
+python -m pip install connekt-hub
 ```
 
-## Quick start
+The package includes the Hub for macOS (Apple silicon or Intel), Windows x64 or Linux x64 with compatible glibc. Importing the SDK starts nothing. `create()` starts the local Hub and waits until it is ready, with no further downloads.
 
-[Run the demo Hub](https://connekt.mobra.dev/guide/demos#build-run) and open [the browser demo](http://127.0.0.1:9527/m) in one tab on your computer. Keep it open to answer requests.
-
-Save this as `demo.py` and run `python demo.py`. The terminal should print `ping`.
+Save this as `hub.py` and run `python hub.py`. Use the printed address in the [Web Client example](https://connekt.mobra.dev/sdks/web#connect) on this computer. The browser should print `ping`.
 
 ```python
-from connekt import ConnektClient
+from connekt_hub import ConnektHub
 
-with ConnektClient("http://127.0.0.1:9527") as client:
-    tabs = [
-        p for p in client.refresh_peers()
-        if p.platform == "web" and p.transports
-    ]
-    if len(tabs) != 1:
-        raise SystemExit("Open exactly one Hub /m tab.")
-    reply = client.channel("echo").request_to(tabs[0].peer_id, "ping")
-    print(reply.text)
+with ConnektHub.create() as hub:
+    hub.channel("echo").on_request(lambda request: request.payload)
+    hub.channel("chat").on_message(lambda message: print(message.text))
+    print(hub.url)
+    input("Press Enter to stop the Hub\n")
 ```
 
-Request timeouts use milliseconds (`default_timeout_ms=5000` or `timeout_ms` for one request). Connection and startup timeouts use seconds.
+To send a request in the other direction, stop the first script and run this one. Use the new address in the [Web Client with handlers](https://connekt.mobra.dev/sdks/web#receive-requests-and-files).
 
-See the [Python guide](https://connekt.mobra.dev/sdks/python) to send files, adjust timeouts, or start a Hub from Python.
+```python
+from connekt_hub import ConnektHub
+
+with ConnektHub.create() as hub:
+    print(hub.url, flush=True)
+    client = hub.wait_for_client(package_name="example.web", timeout_ms=60000)
+    print(client.channel("echo").request("ping").text)
+```
+
+The Hub stops when the block ends. See the [Python guide](https://connekt.mobra.dev/sdks/python) for Wi-Fi, client selection and file transfers.

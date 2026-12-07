@@ -11,8 +11,8 @@ android {
     defaultConfig {
         minSdk = 21
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
 
     flavorDimensions += "instance"
@@ -67,8 +67,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 
-    debugImplementation("dev.mobra.connekt:connekt-sdk:local")
-    releaseImplementation("dev.mobra.connekt:connekt-sdk-no-op:local")
+    debugImplementation("dev.mobra:connekt-client:local")
+    releaseImplementation("dev.mobra:connekt-client-no-op:local")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.zxing:core:3.5.3")

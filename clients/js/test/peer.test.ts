@@ -3,20 +3,20 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  ConnektClient,
+  HubControl,
   ConnektError as ControlError,
   Payload as ControlPayload,
   Target as ControlTarget,
-} from "../src/index.ts";
+} from "../src/control.ts";
 import {
   Connekt,
   ConnektError as PeerError,
-  ConnektPeer,
+  ConnektClient,
   Payload as PeerPayload,
   resolveHubUrl,
   Target as PeerTarget,
   type IncomingMessage,
-} from "../src/peer.ts";
+} from "../src/client.ts";
 import {
   decodeFrame,
   encodeFrame,
@@ -47,7 +47,6 @@ test("Peer and Control entrypoints share identical value types and CK v1 codec r
   assert.strictEqual(PeerTarget.ALL, "*");
   assert.strictEqual(ControlTarget.PC, "pc");
   assert.strictEqual(ControlTarget.ALL, "*");
-  assert.strictEqual(typeof ConnektClient.connect, "function");
 
   const jsonPayload = PeerPayload.json({ ok: true, n: 42 });
   assert.deepEqual(jsonPayload.json(), { ok: true, n: 42 });
@@ -79,7 +78,7 @@ test("H5 Peer offline guards and URL resolution work cleanly before connect()", 
   assert.strictEqual(resolveHubUrl(" ws://192.168.1.10:9527/ws "), "ws://192.168.1.10:9527/ws");
   assert.strictEqual(resolveHubUrl(), null);
 
-  const peer = new ConnektPeer({ persistIdentity: false });
+  const peer = new ConnektClient({ persistIdentity: false });
   const ch = peer.channel("chat");
   assert.strictEqual(peer.isConnected, false);
   assert.deepEqual(peer.state, { status: "disconnected" });
@@ -107,7 +106,7 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
     noBonjour: true,
   });
 
-  const peerB = new ConnektPeer({
+  const peerB = new ConnektClient({
     appName: "WebPeerB",
     packageName: "test.h5.b",
     persistIdentity: false,
@@ -172,9 +171,9 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
     });
     await peerB.connect(daemon.ready.device_ws_url);
 
-    // Also test ConnektClient.connect() static factory!
-    const control2 = await ConnektClient.connect({ baseUrl: daemon.ready.http_url });
+    const control2 = new HubControl({ baseUrl: daemon.ready.http_url });
     try {
+      await control2.connect();
       await waitFor(() => daemon.client.peers.length === 2 && peerB.peers.length === 2);
 
       const webPeerAInfo = daemon.client.peers.find((p) => p.peer_id === Connekt.peerId);
@@ -309,7 +308,7 @@ test("Named and default Hubs isolate requests, broadcasts and control clients", 
   });
   const ids = ["alpha + one", "beta", ""];
   const hubs: Awaited<ReturnType<typeof start>>[] = [];
-  const peers = ids.map((appId) => new ConnektPeer({
+  const peers = ids.map((appId) => new ConnektClient({
     appId: appId || undefined, persistIdentity: false, autoReconnect: false,
   }));
   const received: string[][] = ids.map(() => []);
@@ -326,8 +325,8 @@ test("Named and default Hubs isolate requests, broadcasts and control clients", 
       assert.equal(await hub.client.channel("notice").broadcast(String(i)), 1);
       assert.equal((await peers[i].channel("same").request("hello")).text, `${i}:hello`);
       for (const id of ids.filter((id) => id !== ids[i])) {
-        const wrong = new ConnektPeer({ appId: id, autoReconnect: false, persistIdentity: false });
-        const control = new ConnektClient({ baseUrl: hub.ready.http_url, appId: id });
+        const wrong = new ConnektClient({ appId: id, autoReconnect: false, persistIdentity: false });
+        const control = new HubControl({ baseUrl: hub.ready.http_url, appId: id });
         try {
           await assert.rejects(wrong.connect(hub.ready.device_ws_url));
           await assert.rejects(control.refreshPeers(), { code: "APP_ID_MISMATCH" });

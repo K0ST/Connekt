@@ -2,14 +2,14 @@ mod common;
 
 use bytes::Bytes;
 use common::{connect_pipe, next_business, route_header, ConnectOpts};
-use connekt_core::error::ErrorCode;
-use connekt_core::protocol::{
+use connekt_hub::error::ErrorCode;
+use connekt_hub::protocol::{
     write_frame, Frame, FrameType, RouteHeader, TransportKind, FIXED_HEADER_LEN, FLAG_HAS_SEQ,
     FLAG_IS_ERROR,
 };
-use connekt_core::ConnektHub;
+use connekt_hub::ConnektHub;
 
-/// Bug 01: Browser Peer SDK (CK v1 without `reliable_failover`) sends `REQ` to a reliable mobile
+/// Bug 01: Browser Client SDK (CK v1 without `reliable_failover`) sends `REQ` to a reliable mobile
 /// peer. The mobile peer replies with `FLAG_HAS_SEQ` (`flags=0x02, seq=1`). Hub MUST strip the
 /// source link's session flag and emit a clean CK v1 `RESP` (`flags=0x00, seq=0`, 19-byte header).
 /// Supports `REVIEW_RESPONSE_BIN` for external TypeScript `decodeFrame()` cross-verification.

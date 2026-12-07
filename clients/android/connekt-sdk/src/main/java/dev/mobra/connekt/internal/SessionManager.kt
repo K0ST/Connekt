@@ -661,9 +661,6 @@ internal class SessionManager(
         runCatching { oldLan?.close() }
     }
 
-    /** Backwards-compatible alias for [replaceTransport]. */
-    fun addTransport(transport: TransportClient) = replaceTransport(transport)
-
     private fun launchTransportJob(targetScope: CoroutineScope, transport: FrameTransportClient) {
         val job = targetScope.launch(start = CoroutineStart.LAZY) {
             runTransportLoop(transport)
@@ -1647,9 +1644,11 @@ internal class SessionManager(
                 }
             }
             FrameType.STREAM_OPEN -> {
+                val sid = frame.streamId
+                // Replying to an invalid open could cancel our own writer with the same ID.
+                if (sid == 0 || (sid and 1) != 0) return
                 val route = runCatching { RouteHeader.fromJsonString(frame.headerAsString()) }
                     .getOrNull() ?: return
-                val sid = frame.streamId
                 val handler = streamHandlers[route.ch]
                 val streamGeneration = synchronized(sessionLock) {
                     if (generation == null && activeConnections[conn.transport] !== conn) return
@@ -1735,29 +1734,13 @@ internal class SessionManager(
                     return
                 }
 
-                // Error closes disambiguate direction by stream_id parity (ODD = client outbound,
-                // EVEN = hub inbound), falling back to the opposite map for legacy hubs.
-                val preferOutbound = (sid and 1) == 1
-                if (preferOutbound) {
-                    val outbound = outboundStreams[sid]
-                    if (outbound != null) {
-                        outbound.onRemoteTerminated(errCode, errMsg)
-                        outboundStreams.remove(sid, outbound)
-                        return
-                    }
-                    val inbound = inboundStreams.remove(sid)
-                    inbound?.fail(ConnektException(errCode, errMsg))
+                // The client opens odd IDs and the Hub opens even IDs.
+                if ((sid and 1) == 1) {
+                    val outbound = outboundStreams[sid] ?: return
+                    outbound.onRemoteTerminated(errCode, errMsg)
+                    outboundStreams.remove(sid, outbound)
                 } else {
-                    val inbound = inboundStreams.remove(sid)
-                    if (inbound != null) {
-                        inbound.fail(ConnektException(errCode, errMsg))
-                        return
-                    }
-                    val outbound = outboundStreams[sid]
-                    if (outbound != null) {
-                        outbound.onRemoteTerminated(errCode, errMsg)
-                        outboundStreams.remove(sid, outbound)
-                    }
+                    inboundStreams.remove(sid)?.fail(ConnektException(errCode, errMsg))
                 }
             }
             else -> Unit

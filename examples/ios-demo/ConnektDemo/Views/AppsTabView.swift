@@ -3,7 +3,7 @@ import CoreImage
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
-import Connekt
+import ConnektClient
 
 struct AppsTabView: View {
     @EnvironmentObject private var store: DemoStore

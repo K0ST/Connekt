@@ -35,8 +35,8 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
 
-val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("dev.mobra.connekt").get()
-val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.2.0").get()
+val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("dev.mobra").get()
+val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.3.0").get()
 val stagingDir = providers.gradleProperty("connektStagingDir").orNull
 val hasSigningCredentials =
     providers.gradleProperty("signingInMemoryKey").isPresent ||
@@ -56,10 +56,10 @@ mavenPublishing {
         signAllPublications()
     }
 
-    coordinates(sdkGroup, "connekt-sdk", sdkVersion)
+    coordinates(sdkGroup, "connekt-client", sdkVersion)
 
     pom {
-        name.set("Connekt Android SDK")
+        name.set("Connekt Android Client SDK")
         description.set("Zero-config bidirectional communication SDK for Android over ADB USB and LAN WebSocket.")
         inceptionYear.set("2026")
         url.set("https://github.com/K0ST/Connekt")

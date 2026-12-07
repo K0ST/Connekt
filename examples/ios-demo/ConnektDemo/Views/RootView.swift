@@ -1,6 +1,6 @@
 import AVFoundation
 import SwiftUI
-import Connekt
+import ConnektClient
 
 struct RootView: View {
     @EnvironmentObject private var store: DemoStore

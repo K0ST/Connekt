@@ -5,8 +5,8 @@ use bytes::Bytes;
 use common::{
     connect_pipe, next_business_timeout, route_header, wait_suspended, ConnectOpts, PipeHandle,
 };
-use connekt_core::protocol::{write_frame, PEER_PC};
-use connekt_core::{
+use connekt_hub::protocol::{write_frame, PEER_PC};
+use connekt_hub::{
     ConnektError, ConnektHub, ErrorCode, Frame, FrameType, HubConfig, RouteHeader,
     TransportKind::{self, Adb, Lan, Usbmux},
 };

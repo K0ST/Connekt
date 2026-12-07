@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Release no-op drop-in replacement for `connekt-sdk`. Performs zero networking or background work.
+ * Release no-op drop-in replacement for `connekt-client`. Performs zero networking or background work.
  */
 class ConnektClient private constructor() {
     val peerId: String = "noop"
@@ -24,6 +24,22 @@ class ConnektClient private constructor() {
     fun onAnyMessage(listener: (IncomingMessage) -> Unit): Subscription = Subscription {}
 
     companion object {
+        // Kotlin and the Java-friendly Connekt shortcut share one default connection.
+        fun init(
+            context: Context,
+            extraTransports: List<TransportClient> = emptyList(),
+            configure: Connekt.ConfigBuilder.() -> Unit,
+        ): ConnektClient = Connekt.init(context, extraTransports, configure)
+
+        fun stop() = Connekt.stop()
+        val peerId: String get() = Connekt.peerId
+        val isConnected: Boolean get() = Connekt.isConnected
+        val state: StateFlow<ConnectionState> get() = Connekt.state
+        val peers: StateFlow<List<PeerInfo>> get() = Connekt.peers
+        val transports: TransportController get() = Connekt.transports
+        fun channel(name: String): ConnektChannel = Connekt.channel(name)
+        fun onAnyMessage(listener: (IncomingMessage) -> Unit): Subscription = Connekt.onAnyMessage(listener)
+
         private val instance = ConnektClient()
 
         @JvmStatic

@@ -1,6 +1,6 @@
 import SwiftUI
 import UIKit
-import Connekt
+import ConnektClient
 
 private let arenaPalette: [Color] = [
     Color(hex: 0xFF5A1F), // Ember

@@ -1,10 +1,13 @@
 import { copyFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vitepress'
+import { preview, sdkGroups, version } from './sdks'
+
+const description = 'Build a Hub into your desktop app with Node.js, Python or Rust. Connect web, Android, iOS and macOS Clients over USB or Wi-Fi.'
 
 export default defineConfig({
   title: 'Connekt',
-  description: 'USB-first cross-device communication SDK with optional Wi-Fi handover for PC, Android, iOS, and Web.',
+  description,
   lang: 'en-US',
   appearance: true,
   cleanUrls: true,
@@ -15,8 +18,8 @@ export default defineConfig({
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
     ['meta', { name: 'theme-color', content: '#FF5A1F' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:title', content: 'Connekt - USB + Optional Wi-Fi Cross-Device SDK' }],
-    ['meta', { property: 'og:description', content: 'USB-first cross-device communication SDK with optional Wi-Fi handover for PC, Android, iOS, and Web.' }],
+    ['meta', { property: 'og:title', content: 'Connekt | Hub and Client SDKs' }],
+    ['meta', { property: 'og:description', content: description }],
     ['meta', { property: 'og:url', content: 'https://connekt.mobra.dev/' }],
   ],
 
@@ -33,17 +36,7 @@ export default defineConfig({
 
     nav: [
       { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
-      {
-        text: 'SDKs',
-        activeMatch: '/sdks/',
-        items: [
-          { text: 'Android (Kotlin)', link: '/sdks/android' },
-          { text: 'iOS & macOS (Swift)', link: '/sdks/ios' },
-          { text: 'TypeScript & Web', link: '/sdks/typescript' },
-          { text: 'Python', link: '/sdks/python' },
-          { text: 'Rust (connekt-core)', link: '/sdks/rust' },
-        ],
-      },
+      ...sdkGroups,
       {
         text: 'Reference',
         activeMatch: '/(api|protocol|control-api)',
@@ -55,13 +48,16 @@ export default defineConfig({
         ],
       },
       {
-        text: 'v0.2.0',
+        text: `v${version}${preview ? ' preview' : ''}`,
         items: [
           { text: 'GitHub Releases', link: 'https://github.com/K0ST/Connekt/releases' },
-          { text: 'Maven Central', link: 'https://central.sonatype.com/artifact/dev.mobra.connekt/connekt-sdk' },
-          { text: 'npm (@connekt/client)', link: 'https://www.npmjs.com/package/@connekt/client' },
-          { text: 'PyPI (connekt)', link: 'https://pypi.org/project/connekt/' },
-          { text: 'crates.io (connekt-core)', link: 'https://crates.io/crates/connekt-core' },
+          ...(preview ? [] : [
+            { text: 'Maven Central', link: 'https://central.sonatype.com/artifact/dev.mobra/connekt-client' },
+            { text: 'npm (@connekt/hub)', link: 'https://www.npmjs.com/package/@connekt/hub' },
+            { text: 'npm (@connekt/client)', link: 'https://www.npmjs.com/package/@connekt/client' },
+            { text: 'PyPI (connekt-hub)', link: 'https://pypi.org/project/connekt-hub/' },
+            { text: 'crates.io (connekt-hub)', link: 'https://crates.io/crates/connekt-hub' },
+          ]),
         ],
       },
     ],
@@ -78,16 +74,7 @@ export default defineConfig({
           { text: 'Interactive Demos', link: '/guide/demos' },
         ],
       },
-      {
-        text: 'SDK Guides',
-        items: [
-          { text: 'Android (Kotlin)', link: '/sdks/android' },
-          { text: 'iOS & macOS (Swift)', link: '/sdks/ios' },
-          { text: 'TypeScript & Web', link: '/sdks/typescript' },
-          { text: 'Python', link: '/sdks/python' },
-          { text: 'Rust (connekt-core)', link: '/sdks/rust' },
-        ],
-      },
+      ...sdkGroups,
       {
         text: 'Reference',
         items: [

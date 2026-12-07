@@ -1,6 +1,6 @@
 import Foundation
 
-/// Release / App Store no-op implementation mirroring the entire public surface of `Connekt`
+/// Release / App Store no-op implementation mirroring the entire public surface of `ConnektClient`
 /// with zero networking code, zero background tasks, and zero permission usage.
 
 public enum Target {
@@ -266,13 +266,13 @@ public final class OutboundStream: Sendable {
     }
 
     public func write(_ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func write(_ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func write(_ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
 
     @discardableResult public func tryWrite(_ data: Data) -> Bool { false }
@@ -281,7 +281,7 @@ public final class OutboundStream: Sendable {
 
     @discardableResult
     public func writeFrom(fileURL: URL, chunkSize: Int = defaultStreamChunkSize) async throws -> Int64 {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
 
     public func close() {}
@@ -332,66 +332,66 @@ public final class ConnektChannel: Sendable {
     @discardableResult public func postTo(_ peerIds: [String], _ payload: Payload) -> Bool { false }
 
     public func send(_ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func send(_ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func send(_ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func sendTo(_ peerId: String, _ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func sendTo(_ peerId: String, _ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func sendTo(_ peerId: String, _ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func sendTo(_ peerIds: [String], _ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func sendTo(_ peerIds: [String], _ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func sendTo(_ peerIds: [String], _ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func broadcast(_ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func broadcast(_ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func broadcast(_ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
 
     public func request(_ data: Data = Data(), timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func request(_ text: String, timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func request(_ payload: Payload, timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func requestTo(_ peerId: String, _ data: Data = Data(), timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func requestTo(_ peerId: String, _ text: String, timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func requestTo(_ peerId: String, _ payload: Payload, timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
 
     public func openStream(to: String = Target.pc, meta: [String: String] = [:]) async throws -> OutboundStream {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
     public func openStream(to targets: [String], meta: [String: String] = [:]) async throws -> OutboundStream {
-        throw ConnektError(.peerOffline, "ConnektNoOp")
+        throw ConnektError(.peerOffline, "ConnektClientNoOp")
     }
 
     @discardableResult
@@ -455,7 +455,7 @@ public final class ConnektClient: Sendable {
     }
 }
 
-public enum Connekt {
+extension ConnektClient {
     private static let shared = ConnektClient()
 
     @discardableResult

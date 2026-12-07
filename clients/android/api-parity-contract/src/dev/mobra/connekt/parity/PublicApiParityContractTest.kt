@@ -33,6 +33,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.InputStream
@@ -252,6 +253,14 @@ class PublicApiParityContractTest {
         sub.cancel()
         assertNotNullState(stateFlow, peersFlow, controller, channel)
 
+        // Both names must use the same default connection in debug and release builds.
+        assertSame(stateFlow, ConnektClient.state)
+        assertSame(peersFlow, ConnektClient.peers)
+        assertSame(controller, ConnektClient.transports)
+        assertEquals(Connekt.peerId, ConnektClient.peerId)
+        assertEquals(Connekt.isConnected, ConnektClient.isConnected)
+        ConnektClient.onAnyMessage { _ -> }.cancel()
+
         // Nullable getInstance() parity (must accept nullable assignment without mismatch).
         val maybeClient: ConnektClient? = ConnektClient.getInstance()
         maybeClient?.channel("parity")
@@ -296,7 +305,7 @@ class PublicApiParityContractTest {
         inbound: InboundStream,
     ) {
         val c1: ConnektClient = Connekt.init(context, ConnektConfig(), customTransports)
-        val c2: ConnektClient = Connekt.init(context, customTransports) {
+        val c2: ConnektClient = ConnektClient.init(context, customTransports) {
             sessionResumeTimeoutMs = 15_000L
             replayMaxBytes = 4 * 1024 * 1024
             ackStallTimeoutMs = 800L
@@ -316,9 +325,9 @@ class PublicApiParityContractTest {
         c4.transports.clearLanCache()
         c4.transports.remove(TransportKind.LAN)
         customTransports.firstOrNull()?.let { c4.transports.register(it) }
-        Connekt.stop()
+        ConnektClient.stop()
 
-        val ch: ConnektChannel = Connekt.channel("demo")
+        val ch: ConnektChannel = ConnektClient.channel("demo")
         val peers = listOf("a", "b")
         val bytes = byteArrayOf(1)
         val payload = Payload.of("text")

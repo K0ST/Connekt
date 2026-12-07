@@ -1,6 +1,6 @@
 # Why Connekt
 
-Use Connekt when a tool on your computer needs to talk to running apps on phones or in browsers. Your tool can start the Hub automatically and choose which apps receive each message.
+A desktop tool can collect phone logs, request a screenshot or send a file to a browser. Add a [Hub SDK](/guide/getting-started#hub-sdk) to the tool and a [Client SDK](/guide/getting-started#client-sdk) to each app or page that connects to it.
 
 <ThemeDiagram name="hero" alt="A computer connects to Android, iOS and browser apps through one Hub." />
 

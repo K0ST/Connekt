@@ -8,14 +8,39 @@ import unittest
 from unittest import mock
 from typing import List, Optional
 
-from connekt import ConnektClient, ConnektError, InboundStream, Payload
+from connekt_hub._control import ControlConnection
+from connekt_hub import ConnektError, InboundStream, Payload
 
 from _mock_ws_server import MockControlWsServer, MockWsConnection
 
 
 class StreamIsolationAndWakeupTest(unittest.TestCase):
+    def test_odd_writer_and_even_reader_close_independently(self) -> None:
+        client = ControlConnection()
+        self.addCleanup(client.close)
+        client._ws = mock.Mock()
+        files = client.channel("files")
+        first = files.open_stream("phone")
+        second = files.open_stream("phone")
+        self.assertEqual([first.stream_id, second.stream_id], [1, 3])
+        client._ws.send_text.reset_mock()
+        for sid in (0, 1):
+            client._handle_event({"event": "stream_open", "stream_id": sid, "ch": "files"})
+        client._ws.send_text.assert_not_called()
+
+        incoming = InboundStream(client, 2, "phone", "files", {})
+        client._inbound_streams[2] = incoming
+        client._handle_event({"event": "stream_close", "stream_id": 1, "ok": True})
+        self.assertFalse(first.is_closed)
+        client._handle_event({"event": "stream_close", "stream_id": 1, "ok": False})
+        self.assertTrue(first.is_closed)
+        self.assertFalse(incoming.is_finished)
+        client._handle_event({"event": "stream_close", "stream_id": 2, "ok": False})
+        self.assertTrue(incoming.is_finished)
+        self.assertFalse(second.is_closed)
+
     def test_second_reader_cannot_take_chunks_or_cancel_first_reader(self) -> None:
-        stream = InboundStream(ConnektClient(), 2, "phone", "files", {})
+        stream = InboundStream(ControlConnection(), 2, "phone", "files", {})
         for chunk in (b"one", b"two", b"three"):
             self.assertTrue(stream._try_push_chunk(chunk))
         stream._push_close(True)
@@ -29,7 +54,7 @@ class StreamIsolationAndWakeupTest(unittest.TestCase):
     def test_whole_writes_and_close_do_not_interleave(self) -> None:
         for action in ("write", "close"):
             with self.subTest(action=action):
-                client = ConnektClient()
+                client = ControlConnection()
                 ws = mock.Mock()
                 client._ws = ws
                 self.addCleanup(client.close)
@@ -59,7 +84,7 @@ class StreamIsolationAndWakeupTest(unittest.TestCase):
                 self.assertEqual(frames, [b"a", b"a", b"b" if action == "write" else "stream_close"])
 
     def test_failed_open_and_invalid_targets_do_not_leave_streams(self) -> None:
-        client = ConnektClient()
+        client = ControlConnection()
         self.addCleanup(client.close)
         ws = mock.Mock()
         client._ws = ws
@@ -76,7 +101,7 @@ class StreamIsolationAndWakeupTest(unittest.TestCase):
         self.assertEqual(client._outbound_streams, {})
 
     def test_old_stream_cancellation_cannot_close_reused_id(self) -> None:
-        client = ConnektClient()
+        client = ControlConnection()
         self.addCleanup(client.close)
         client._ws = mock.Mock()
         old = InboundStream(client, 2, "phone", "files", {})
@@ -87,7 +112,7 @@ class StreamIsolationAndWakeupTest(unittest.TestCase):
         client._ws.send_text.assert_not_called()
 
     def test_try_write_aborts_on_partial_send_instead_of_returning_false(self) -> None:
-        client = ConnektClient()
+        client = ControlConnection()
         ws = mock.Mock()
         ws.send_binary.side_effect = [None, OSError("second send failed")]
         client._ws = ws
@@ -117,7 +142,7 @@ class StreamIsolationAndWakeupTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
 
             stalled_release = threading.Event()
             stalled_opened = threading.Event()
@@ -245,7 +270,7 @@ class StreamIsolationAndWakeupTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
 
             reader_started = threading.Event()
             reader_done = threading.Event()
@@ -326,7 +351,7 @@ class StreamIsolationAndWakeupTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             received_chunks = [0]
             received_bytes = [0]
             stream_done = threading.Event()

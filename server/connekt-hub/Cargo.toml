@@ -1,20 +1,23 @@
 [package]
-name = "connekt-hub"
-description = "PC Hub Server & Sidecar exposing HTTP/WebSocket Control API, LAN /ws, USB ADB/usbmuxd, and optional Web Debugger for Connekt"
+name = "connekt-runtime"
+publish = false
+description = "Internal runtime for the Connekt Hub SDK and Web Demo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-keywords = ["connekt", "adb", "usbmux", "sidecar", "websocket"]
-categories = ["network-programming", "development-tools::debugging"]
+
+[[bin]]
+name = "connekt-hub"
+path = "src/main.rs"
 
 [features]
 default = ["web-ui"]
 web-ui = []
 
 [dependencies]
-connekt-core = { version = "0.2.0", path = "../connekt-core" }
+connekt-hub = { path = "../connekt-core" }
 async-trait.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"

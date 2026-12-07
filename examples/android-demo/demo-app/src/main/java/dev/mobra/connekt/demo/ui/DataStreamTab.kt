@@ -47,7 +47,7 @@ import dev.mobra.connekt.demo.DemoApp
 import dev.mobra.connekt.demo.InboundBenchState
 import dev.mobra.connekt.demo.LiveEventItem
 import dev.mobra.connekt.demo.LiveEventRxState
-import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.Target
 import dev.mobra.connekt.protocol.PeerInfo
 import kotlinx.coroutines.launch
@@ -78,7 +78,7 @@ fun DataStreamTab(
 ) {
     val c = ConnektTheme.colors
     val scope = rememberCoroutineScope()
-    val otherPeers = peers.filter { it.peerId != Connekt.peerId }
+    val otherPeers = peers.filter { it.peerId != ConnektClient.peerId }
 
     var target by rememberSaveable { mutableStateOf(Target.PC) }
     var sizeIndex by rememberSaveable { mutableIntStateOf(1) }

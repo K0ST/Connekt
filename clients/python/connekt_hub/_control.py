@@ -1,10 +1,4 @@
-"""High-level Python client for connekt-hub with the same orthogonal API as Android and TS SDKs.
-
-- Root `ConnektClient`: `connect`, `close`, `health`, `peers`, `refresh_peers`, `on_peers_changed`,
-  `subscribe_filter`, `channel(name)`, and `on_any_message`
-- Channel `ConnektChannel`: `send_to`, `broadcast`, `request_to`, `open_stream`, `on_message`, `on_request`, `on_stream`
-- Unified `Payload` (`.bytes`, `.text`, `.json()`), `Target.ALL`, and `Subscription.cancel()`
-"""
+"""Control connection and channel operations for the local Hub."""
 
 import base64
 from collections import deque
@@ -22,7 +16,7 @@ from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Sequenc
 
 from ._ws import OPCODE_BINARY, OPCODE_TEXT, SimpleWebSocket, WebSocketUpgradeError
 
-_logger = logging.getLogger("connekt")
+_logger = logging.getLogger(__name__)
 
 
 class Target:
@@ -80,7 +74,7 @@ PayloadInput = Union[str, bytes, Payload]
 
 
 class ConnektError(Exception):
-    """Error raised when a daemon or remote peer operation fails."""
+    """Error raised when a Hub or Client operation fails."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(f"[{code}] {message}")
@@ -217,7 +211,7 @@ def _wire_target(dst: TargetInput) -> Union[str, List[str]]:
 class OutboundStream:
     """Sender handle for a 0-RTT unidirectional outbound stream over binary Control WS frames."""
 
-    def __init__(self, client: "ConnektClient", stream_id: int, channel: str) -> None:
+    def __init__(self, client: "ControlConnection", stream_id: int, channel: str) -> None:
         self._client = client
         self.stream_id = stream_id
         self.channel = channel
@@ -301,7 +295,7 @@ class InboundStream:
 
     def __init__(
         self,
-        client: "ConnektClient",
+        client: "ControlConnection",
         stream_id: int,
         src: str,
         channel: str,
@@ -434,9 +428,9 @@ class InboundStream:
 
 
 class ConnektChannel:
-    """Sends messages, requests, and streams on one PC control channel."""
+    """Send messages, requests, and streams from the Hub to connected Clients."""
 
-    def __init__(self, client: "ConnektClient", name: str) -> None:
+    def __init__(self, client: "ControlConnection", name: str) -> None:
         self._client = client
         self.name = name
 
@@ -478,8 +472,8 @@ class ConnektChannel:
         return self._client._on_stream(self.name, handler)
 
 
-class ConnektClient:
-    """Zero-dependency client for `connekt-hub` (HTTP REST + background Control WebSocket)."""
+class ControlConnection:
+    """HTTP and WebSocket access to the Hub started by this application."""
 
     def __init__(
         self,
@@ -514,7 +508,7 @@ class ConnektClient:
         self._stream_seq = 1
         self._peers_listeners: List[Callable[[List[PeerInfo]], None]] = []
 
-    def __enter__(self) -> "ConnektClient":
+    def __enter__(self) -> "ControlConnection":
         self.connect()
         return self
 
@@ -532,7 +526,7 @@ class ConnektClient:
     def _begin_connect_attempt(self) -> int:
         superseded_err = ConnektError(
             "CLOSED",
-            "ConnektClient connect attempt was superseded by a newer connect()",
+            "ControlConnection connect attempt was superseded by a newer connect()",
         )
         with self._lock:
             self._connect_gen += 1
@@ -621,7 +615,7 @@ class ConnektClient:
 
             with self._lock:
                 if self._connect_gen != gen:
-                    raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
+                    raise ConnektError("CLOSED", "ControlConnection closed during connect handshake")
                 self._pending_connect_cancels[gen] = _interrupt
 
         try:
@@ -634,7 +628,7 @@ class ConnektClient:
                 self._pending_connect_cancels.pop(gen, None)
                 cancelled = self._connect_gen != gen
             if cancelled:
-                raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
+                raise ConnektError("CLOSED", "ControlConnection closed during connect handshake")
             if isinstance(exc, WebSocketUpgradeError):
                 if exc.status == 409:
                     raise ConnektError("APP_ID_MISMATCH", "The app ID does not match this Hub") from exc
@@ -655,7 +649,7 @@ class ConnektClient:
                 self._in_flight_ws[gen] = ws
         if cancelled:
             ws.close()
-            raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
+            raise ConnektError("CLOSED", "ControlConnection closed during connect handshake")
 
         ready_event = threading.Event()
         ready_lock = threading.Lock()
@@ -677,7 +671,7 @@ class ConnektClient:
             while True:
                 with self._lock:
                     if self._connect_gen != gen or self._reader_thread is not threading.current_thread():
-                        raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
+                        raise ConnektError("CLOSED", "ControlConnection closed during connect handshake")
                     desired = set(self._stream_handlers)
                     subscription = self._subscription_json()
                     if desired == registered and subscription == advertised:
@@ -790,7 +784,7 @@ class ConnektClient:
         try:
             with self._lock:
                 if self._connect_gen != gen:
-                    raise ConnektError("CLOSED", "ConnektClient closed during connect handshake")
+                    raise ConnektError("CLOSED", "ControlConnection closed during connect handshake")
                 self._reader_thread = thread
                 self._pending_connect_cancels[gen] = _cancel_pending
                 thread.start()
@@ -830,7 +824,7 @@ class ConnektClient:
                 closed_after_ready = self._connect_gen != gen or self._ws is not ws
             if closed_after_ready:
                 self._cleanup_connection(ws, thread)
-                raise ConnektError("CLOSED", "ConnektClient closed during connect")
+                raise ConnektError("CLOSED", "ControlConnection closed during connect")
         finally:
             with self._lock:
                 self._pending_connect_cancels.pop(gen, None)
@@ -872,7 +866,7 @@ class ConnektClient:
                 pass
 
     def close(self) -> None:
-        close_err = ConnektError("CLOSED", "ConnektClient closed during connect")
+        close_err = ConnektError("CLOSED", "ControlConnection closed during connect")
         with self._lock:
             self._connect_gen += 1
             ws = self._ws
@@ -1051,7 +1045,7 @@ class ConnektClient:
         try:
             ws.send_text(
                 json.dumps(
-                    {"action": "stream_open", "strict_stream_ids": True, "stream_id": sid,
+                    {"action": "stream_open", "stream_id": sid,
                      "dst": wire_dst, "ch": ch, "meta": meta}
                 )
             )
@@ -1269,7 +1263,9 @@ class ConnektClient:
                     daemon=True,
                 ).start()
         elif event == "stream_open":
-            sid = int(msg.get("stream_id", 0))
+            sid = msg.get("stream_id")
+            if not isinstance(sid, int) or sid <= 0 or sid % 2:
+                return
             src = str(msg.get("src", ""))
             ch = str(msg.get("ch", ""))
             meta = dict(msg.get("meta") or {})
@@ -1303,15 +1299,8 @@ class ConnektClient:
             with self._lock:
                 if expected_gen is not None and self._connect_gen != expected_gen:
                     return
-                if ok:
-                    inbound = self._inbound_streams.pop(sid, None)
-                    outbound = None
-                elif (sid & 1) == 1:
-                    outbound = self._outbound_streams.pop(sid, None)
-                    inbound = self._inbound_streams.pop(sid, None) if outbound is None else None
-                else:
-                    inbound = self._inbound_streams.pop(sid, None)
-                    outbound = self._outbound_streams.pop(sid, None) if inbound is None else None
+                inbound = self._inbound_streams.pop(sid, None) if sid % 2 == 0 else None
+                outbound = self._outbound_streams.pop(sid, None) if sid % 2 and not ok else None
             if inbound is not None:
                 inbound._push_close(ok, err_code, err_msg)
             elif outbound is not None:

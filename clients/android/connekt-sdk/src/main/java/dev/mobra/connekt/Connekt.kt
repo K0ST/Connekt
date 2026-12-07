@@ -8,15 +8,7 @@ import dev.mobra.connekt.transport.TransportClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * Zero-boilerplate global entry point for `connekt-sdk`.
- *
- * Exposes a clean, minimal top-level surface:
- * - Lifecycle: [init] (optional; auto-initialized via [dev.mobra.connekt.internal.ConnektInitProvider])
- * - Status: [peerId], [isConnected], [state], [peers]
- * - Transports: [transports] (`connectLan`, `disconnectLan`, `register`, `remove`)
- * - Messaging: [channel] for computer, peer, and broadcast messages, plus [onAnyMessage]
- */
+/** Short name for the default [ConnektClient] connection, also usable from Java. */
 object Connekt {
     private val emptyPeers = MutableStateFlow<List<PeerInfo>>(emptyList())
     private val disconnectedState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)

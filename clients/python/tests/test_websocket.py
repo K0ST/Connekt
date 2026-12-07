@@ -6,7 +6,7 @@ import threading
 import unittest
 from unittest import mock
 
-from connekt._ws import MAX_MESSAGE_BYTES, OPCODE_BINARY, SimpleWebSocket, _mask_payload
+from connekt_hub._ws import MAX_MESSAGE_BYTES, OPCODE_BINARY, SimpleWebSocket, _mask_payload
 
 from _mock_ws_server import MockControlWsServer
 
@@ -15,8 +15,8 @@ class WebSocketTest(unittest.TestCase):
     def test_slow_upgrade_bytes_do_not_extend_the_deadline(self) -> None:
         sock = mock.Mock()
         sock.recv.return_value = b"H"
-        with mock.patch("connekt._ws.socket.create_connection", return_value=sock), \
-                mock.patch("connekt._ws.time.monotonic", side_effect=[0, 0.1, 0.2, 0.8, 1.1]):
+        with mock.patch("connekt_hub._ws.socket.create_connection", return_value=sock), \
+                mock.patch("connekt_hub._ws.time.monotonic", side_effect=[0, 0.1, 0.2, 0.8, 1.1]):
             with self.assertRaises(TimeoutError):
                 SimpleWebSocket.connect("ws://localhost/ws", timeout=1)
         self.assertEqual(sock.recv.call_count, 2)
@@ -68,7 +68,7 @@ class WebSocketTest(unittest.TestCase):
 
     def test_rejects_fragmented_overflow_before_reading_last_fragment(self) -> None:
         local, remote = socket.socketpair()
-        with local, remote, mock.patch("connekt._ws.MAX_MESSAGE_BYTES", 4):
+        with local, remote, mock.patch("connekt_hub._ws.MAX_MESSAGE_BYTES", 4):
             local.settimeout(0.5)
             ws = SimpleWebSocket(local)
             remote.sendall(b"\x01\x03abc\x80\x02")
@@ -78,7 +78,7 @@ class WebSocketTest(unittest.TestCase):
 
     def test_ping_between_fragments_does_not_consume_budget(self) -> None:
         local, remote = socket.socketpair()
-        with local, remote, mock.patch("connekt._ws.MAX_MESSAGE_BYTES", 4):
+        with local, remote, mock.patch("connekt_hub._ws.MAX_MESSAGE_BYTES", 4):
             local.settimeout(0.5)
             ws = SimpleWebSocket(local)
             remote.sendall(b"\x02\x03abc\x89\x02hi\x80\x01d")
@@ -99,7 +99,7 @@ class WebSocketTest(unittest.TestCase):
                 self.assertEqual(addr[0], "::1")
                 return connect(("127.0.0.1", srv.port), timeout)
 
-            with mock.patch("connekt._ws.socket.create_connection", side_effect=redirect):
+            with mock.patch("connekt_hub._ws.socket.create_connection", side_effect=redirect):
                 for address in ("[::1]:9527", "[::1]"):
                     received.clear()
                     ws = SimpleWebSocket.connect(f"ws://{address}/api/v1/control")

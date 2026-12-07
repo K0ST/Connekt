@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Connekt, ConnektError, ConnektPeer } from "../src/peer.ts";
+import { Connekt, ConnektError, ConnektClient } from "../src/client.ts";
 import { spawnDaemon, type ManagedDaemon } from "../src/sidecar.ts";
 
 const start = (appId: string) => spawnDaemon({
@@ -17,13 +17,13 @@ test("The singleton keeps its first verified app ID and its existing handlers", 
   const options = { autoReconnect: false, persistIdentity: false };
   try {
     const b = await start("beta");
-    const independent = new ConnektPeer({ ...options, appId: "beta" });
+    const independent = new ConnektClient({ ...options, appId: "beta" });
     try {
       const url = a.ready.device_ws_url;
       await assert.rejects(Connekt.connect({ ...options, url, appId: "typo" }));
       const first = Connekt.connect({ ...options, url, appId: " alpha " });
       const switchGroup = () => Connekt.connect({ url: b.ready.device_ws_url, appId: "beta" });
-      const mismatch = { code: "APP_ID_MISMATCH", message: /ConnektPeer/ };
+      const mismatch = { code: "APP_ID_MISMATCH", message: /ConnektClient/ };
       await assert.rejects(switchGroup(), mismatch);
       await first;
       await assert.rejects(switchGroup(), mismatch);
@@ -51,14 +51,14 @@ test("The singleton keeps its first verified app ID and its existing handlers", 
 
 async function twoHubs(t: TestContext, first: string, second: string) {
   const hubs: ManagedDaemon[] = [];
-  const peers: ConnektPeer[] = [];
+  const peers: ConnektClient[] = [];
   t.after(async () => {
     peers.forEach((peer) => peer.disconnect());
     await Promise.all(hubs.map((hub) => hub.stop()));
   });
   for (const id of [first, second]) hubs.push(await start(id));
   const newPeer = (appId: string) => {
-    const peer = new ConnektPeer({ appId, packageName: "test.same", persistIdentity: false, autoReconnect: false });
+    const peer = new ConnektClient({ appId, packageName: "test.same", persistIdentity: false, autoReconnect: false });
     peers.push(peer);
     return peer;
   };

@@ -318,7 +318,15 @@ test("S4: mobile.html and index.html scripts are valid JS and contain no unsafe 
   );
   assert.ok(
     indexScript.includes("swift: 'Swift'") &&
-      indexScript.includes("ConnektHub::builder()") &&
+      indexScript.includes("ConnektHub::create().await?") &&
+      indexScript.includes("import dev.mobra.connekt.ConnektClient") &&
+      indexScript.includes("ConnektClient.start()") &&
+      !/\b(?:Web|H5) Peer\b/.test(indexScript) &&
+      indexScript.includes("await ConnektHub.create()") &&
+      indexScript.includes("with ConnektHub.create() as hub:") &&
+      indexScript.includes("await ConnektClient.connect({ url })") &&
+      mobileScript.includes("/sdk/connekt-client.js") &&
+      !indexScript.includes("@connekt/client/sidecar") &&
       !indexScript.includes("connectSidecar(") &&
       !indexScript.includes("connect_sidecar(") &&
       !/\bHub::builder\(\)/.test(indexScript),

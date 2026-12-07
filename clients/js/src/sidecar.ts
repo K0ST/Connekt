@@ -1,18 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
-import {
-  ConnektClient,
-  ConnektError,
-  InboundStream,
-  OutboundStream,
-  Payload,
-  Target,
-} from "./index.ts";
-
-export { ConnektClient, ConnektError, InboundStream, OutboundStream, Payload, Target };
+import { ConnektError, HubControl } from "./control.ts";
 
 export interface SpawnDaemonOptions {
-  /** Path to the `connekt-hub` binary (defaults to `"connekt-hub"` on PATH). */
+  /** Use this executable instead of looking for the npm Hub and then connekt-hub on PATH. */
   binaryPath?: string;
   /** Listen address. Defaults to `"127.0.0.1:0"` for zero port conflicts. */
   listen?: string;
@@ -31,7 +23,8 @@ export interface SpawnDaemonOptions {
   adbReversePort?: number;
   /** Startup readiness timeout in milliseconds (default 10000). */
   startupTimeoutMs?: number;
-  /** Optional bearer token passed via `--auth-token` and forwarded to `ConnektClient`. */
+  defaultTimeoutMs?: number;
+  /** Optional bearer token passed via `--auth-token` and forwarded to `HubControl`. */
   token?: string;
 }
 
@@ -117,31 +110,49 @@ async function terminateChild(child: ChildProcess, force = false): Promise<void>
   });
 }
 
-/** Managed Sidecar handle wrapping an `connekt-hub` child process and connected client. */
+/** The local Hub process and its control connection. */
 export class ManagedDaemon {
   readonly ready: DaemonReadyInfo;
-  readonly client: ConnektClient;
+  readonly client: HubControl;
   readonly child: ChildProcess;
 
-  constructor(ready: DaemonReadyInfo, client: ConnektClient, child: ChildProcess) {
+  constructor(ready: DaemonReadyInfo, client: HubControl, child: ChildProcess) {
     this.ready = ready;
     this.client = client;
     this.child = child;
   }
 
-  /** Closes the client WebSocket and terminates the Sidecar daemon cleanly. */
+  /** Close the control connection and stop the Hub. */
   async stop(): Promise<void> {
     this.client.close();
     await terminateChild(this.child, false);
   }
 }
 
+function installedHub(): string | undefined {
+  const require = createRequire(import.meta.url);
+  const name = `@connekt/hub-${process.platform}-${process.arch}`;
+  try {
+    if (!Object.hasOwn(require("../package.json").optionalDependencies ?? {}, name)) return;
+    // Resolve relative to the SDK, including nested installs. Never load the executable as JS.
+    const binary = require.resolve(`${name}/binary`);
+    // A copied node_modules tree or a forced install can bypass npm's libc filter.
+    if (process.platform === "linux") {
+      const report = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
+      if (!report.header.glibcVersionRuntime) return;
+    }
+    return binary;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND") throw err;
+  }
+}
+
 /**
  * Spawns `connekt-hub` with `--ready-json`, waits for its bound port, connects an
- * [`ConnektClient`], and returns a [`ManagedDaemon`] handle.
+ * [`HubControl`], and returns a [`ManagedDaemon`] handle.
  */
 export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<ManagedDaemon> {
-  const binary = options.binaryPath ?? "connekt-hub";
+  const binary = options.binaryPath ?? installedHub() ?? "connekt-hub";
   const args: string[] = ["--listen", options.listen ?? "127.0.0.1:0", "--ready-json"];
   const appId = options.appId?.trim();
   if (appId) args.push("--app-id", appId);
@@ -197,7 +208,16 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
         reject(err);
       };
 
-      const onError = (err: Error) => {
+      const onError = (err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT" && options.binaryPath == null && binary === "connekt-hub") {
+          fail(new ConnektError(
+            "INTERNAL_ERROR",
+            `No Connekt Hub found for ${process.platform}-${process.arch}. ` +
+              "On macOS (arm64/x64), Windows x64 or Linux x64 (glibc), run " +
+              "'npm install --include=optional @connekt/hub'.",
+          ));
+          return;
+        }
         fail(new ConnektError("INTERNAL_ERROR", `failed to spawn '${binary}': ${err.message}`));
       };
 
@@ -254,13 +274,14 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
     throw err;
   }
 
-  let client: ConnektClient;
+  let client: HubControl;
   try {
     if (typeof ready.http_url !== "string" || !/^https?:\/\//.test(ready.http_url)) {
       throw new ConnektError("INTERNAL_ERROR", "Hub ready event is missing a valid http_url");
     }
-    client = new ConnektClient({
+    client = new HubControl({
       baseUrl: ready.http_url,
+      defaultTimeoutMs: options.defaultTimeoutMs,
       appId: appId || ready.app_id,
       token: explicitToken || ready.auth_token,
     });
@@ -326,7 +347,7 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
 
       child.once("exit", onEarlyExit);
       child.once("error", onEarlyError);
-      client._connectWithTimeout(remainingMs).then(finishOk, finishErr);
+      client.connect(remainingMs).then(finishOk, finishErr);
     });
   } catch (err) {
     child.stderr.off("data", onStderr);

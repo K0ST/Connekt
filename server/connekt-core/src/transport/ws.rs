@@ -346,7 +346,7 @@ pub fn into_ws_frame_connection(
     }
 }
 
-/// Standalone LAN WebSocket transport (for direct `connekt-core` embedding without `connekt-hub`).
+/// LAN WebSocket support for Rust apps embedding the Hub.
 pub struct LanWsTransport {
     app_id: String,
     config: LanWsConfig,

@@ -7,9 +7,12 @@ import struct
 import threading
 import time
 import unittest
+from unittest import mock
 
-from connekt import ConnektClient, ConnektError, Payload, Target, spawn_daemon
-from connekt._ws import OPCODE_BINARY, SimpleWebSocket
+from connekt_hub._control import ControlConnection
+from connekt_hub import ConnektError, ConnektHub, Payload, Target
+from connekt_hub._process import spawn_daemon
+from connekt_hub._ws import OPCODE_BINARY, SimpleWebSocket
 
 DAEMON_BIN = str(
     pathlib.Path(__file__).resolve().parents[3] / "server" / "target" / "debug" / "connekt-hub"
@@ -46,7 +49,7 @@ class PythonClientIntegrationTest(unittest.TestCase):
             self.assertEqual(a.client.refresh_peers(), [])
             self.assertEqual(b.client.refresh_peers(), [])
             for daemon, wrong in ((a, None), (a, "beta"), (b, "alpha + one")):
-                client = ConnektClient(daemon.ready["http_url"], app_id=wrong)
+                client = ControlConnection(daemon.ready["http_url"], app_id=wrong)
                 try:
                     for call in (client.connect, client.refresh_peers,
                                  lambda: client.channel("same").broadcast("no")):
@@ -56,24 +59,18 @@ class PythonClientIntegrationTest(unittest.TestCase):
                 finally:
                     client.close()
 
-    def test_sidecar_spawn_and_full_bidirectional_flow(self) -> None:
-        with spawn_daemon(
-            binary_path=DAEMON_BIN,
-            listen="127.0.0.1:0",
-            no_adb=True,
-            no_usbmux=True,
-            no_udp_discovery=True,
-        ) as daemon:
-            client = daemon.client
-            health = client.health()
+    @mock.patch("connekt_hub.hub._bundled_binary", return_value=DAEMON_BIN)
+    def test_hub_bidirectional_flow(self, _binary) -> None:
+        with ConnektHub.create(usb=False) as hub:
+            health = hub.health()
             self.assertEqual(health["status"], "ok")
             self.assertEqual(health["online_peers"], 0)
 
             peer_online = threading.Event()
-            client.on_peers_changed(lambda peers: peer_online.set() if len(peers) == 1 else None)
+            hub.on_client_connected(lambda client: peer_online.set())
 
             # Connect a simulated Android device to `/ws` using our pure-stdlib WebSocket client.
-            dev_ws = SimpleWebSocket.connect(daemon.ready["device_ws_url"])
+            dev_ws = SimpleWebSocket.connect(hub.url)
             dev_got_resp = threading.Event()
             dev_resp_holder = []
             notices = queue.Queue()
@@ -142,20 +139,21 @@ class PythonClientIntegrationTest(unittest.TestCase):
             )
 
             self.assertTrue(peer_online.wait(timeout=3.0))
-            self.assertEqual(len(client.peers), 1)
-            peer_id = client.peers[0].peer_id
+            self.assertEqual(len(hub.clients), 1)
+            client = hub.wait_for_client(package_name="com.demo", timeout_ms=500)
+            peer_id = client.id
             self.assertEqual(peer_id, "pydev/com.demo")
 
             # 1. PC -> Device RPC via channel handle returns unified Payload (text & non-UTF-8 binary).
-            echo_ch = client.channel("echo")
-            self.assertEqual(echo_ch.request_to(peer_id, "hello-py").text, "py-device:hello-py")
+            echo_ch = hub.channel("echo")
+            self.assertEqual(client.channel("echo").request("hello-py").text, "py-device:hello-py")
             self.assertEqual(echo_ch.request_to(peer_id, timeout_ms=1000).text, "py-device:")
             raw_bin = b"\x00\xff\xfe\x42"
             self.assertEqual(echo_ch.request_to(peer_id, raw_bin).bytes, b"py-device:" + raw_bin)
 
             # 1b. One recipient, explicit broadcast, and a runtime destination.
-            notice = client.channel("notice")
-            self.assertEqual(notice.send_to(peer_id, "hi-one"), 1)
+            notice = hub.channel("notice")
+            self.assertEqual(client.channel("notice").send("hi-one"), 1)
             self.assertEqual(notice.broadcast(Payload.of("hi-all")), 1)
             destination = Target.ALL
             self.assertEqual(notice.send_to(destination, "hi-dynamic"), 1)
@@ -173,7 +171,7 @@ class PythonClientIntegrationTest(unittest.TestCase):
             # 2. Device -> PC unidirectional DATA via channel handle.
             got_log = threading.Event()
             log_msgs = []
-            log_sub = client.channel("log").on_message(
+            log_sub = hub.channel("log").on_message(
                 lambda m: (log_msgs.append(f"{m.src}:{m.text}"), got_log.set())
             )
             dev_ws.send_binary(
@@ -186,7 +184,7 @@ class PythonClientIntegrationTest(unittest.TestCase):
             # The device and the control client have separate sockets. Register both
             # handlers before a download on the same control socket. Receipt of that
             # download proves the Hub processed both registrations.
-            req_sub = client.channel("mock").on_request(lambda req: Payload.of(f"py-mock:{req.text}"))
+            req_sub = hub.channel("mock").on_request(lambda req: Payload.of(f"py-mock:{req.text}"))
             py_up_done = threading.Event()
             py_up_chunks = []
 
@@ -198,10 +196,10 @@ class PythonClientIntegrationTest(unittest.TestCase):
                     py_up_chunks.append(c.bytes)
                 py_up_done.set()
 
-            up_sub = client.channel("py_up").on_stream(_on_py_up)
+            up_sub = hub.channel("py_up").on_stream(_on_py_up)
 
             # 3. PC -> Device binary streaming (`with open_stream(...) as s:`).
-            with client.channel("py_stream").open_stream(peer_id, meta={"fmt": "raw"}) as s:
+            with client.channel("py_stream").open_stream(meta={"fmt": "raw"}) as s:
                 s.write("py-part1+")
                 s.write(b"py-part2")
             self.assertTrue(dev_stream_done.wait(timeout=3.0))
@@ -220,7 +218,7 @@ class PythonClientIntegrationTest(unittest.TestCase):
 
             # 5. Offline peer raises structured ConnektError.
             with self.assertRaises(ConnektError) as ctx:
-                client.channel("log").send_to("missing/app", "hi")
+                hub.channel("log").send_to("missing/app", "hi")
             self.assertEqual(ctx.exception.code, "PEER_OFFLINE")
 
             # 6. Device -> PC streaming with early reject on bad meta & iteration on good meta.
@@ -246,7 +244,7 @@ class PythonClientIntegrationTest(unittest.TestCase):
             dev_ws.close()
 
     def test_inbound_stream_cancel_and_reject_never_block_when_queue_full(self) -> None:
-        from connekt.client import InboundStream
+        from connekt_hub import InboundStream
 
         terminated = []
 
@@ -284,8 +282,6 @@ class PythonClientIntegrationTest(unittest.TestCase):
         import os
         import stat
         import tempfile
-
-        from connekt.sidecar import spawn_daemon
 
         # 1. Missing binary raises ConnektError(INTERNAL_ERROR) cleanly.
         with self.assertRaises(ConnektError) as ctx_missing:

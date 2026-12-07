@@ -1,7 +1,7 @@
 {
   "name": "@connekt/client",
-  "version": "0.2.0",
-  "description": "Zero-dependency TypeScript/JavaScript SDK for Connekt (PC Control API, Browser/H5 Peer, and Node.js Sidecar)",
+  "version": "0.3.0",
+  "description": "Connect a web application to a Connekt Hub",
   "type": "module",
   "license": "MIT",
   "sideEffects": false,
@@ -14,32 +14,21 @@
   "keywords": [
     "connekt",
     "client",
-    "peer",
-    "sidecar",
-    "adb",
-    "usbmux",
+    "browser",
     "websocket",
     "rpc",
     "stream"
   ],
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/client.js",
+  "types": "./dist/client.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./peer": {
-      "types": "./dist/peer.d.ts",
-      "import": "./dist/peer.js"
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
     },
     "./protocol": {
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
-    },
-    "./sidecar": {
-      "types": "./dist/sidecar.d.ts",
-      "import": "./dist/sidecar.js"
     }
   },
   "files": [
@@ -52,8 +41,5 @@
     "prepack": "node ../../tools/release/build-js.mjs",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:unit": "node --experimental-strip-types --test test/protocol.test.ts test/connection.test.ts test/streams.test.ts test/web-demo-security.test.ts"
-  },
-  "engines": {
-    "node": ">=22.6.0"
   }
 }

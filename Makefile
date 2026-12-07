@@ -12,7 +12,7 @@ help:
 	@echo "  make ios-sim          Build ConnektDemo for iOS Simulator via CLI"
 	@echo "  make docs             Run Connekt VitePress documentation site locally"
 	@echo "  make docs-build       Build static Connekt documentation site"
-	@echo "  make build-js         Compile @connekt/client dist/ and embedded browser bundle"
+	@echo "  make build-js         Compile @connekt/hub, @connekt/client and embedded browser bundle"
 	@echo "  make brand            Regenerate brand SVG/PNG/Android/Web icons"
 	@echo "  make e2e              Run live Android device E2E regression (tools/check/e2e-device.py)"
 	@echo "  make e2e-matrix       Test two Android phones and an iPhone (INSTALL=1 to update Android demos)"
@@ -33,17 +33,17 @@ check-release:
 	@echo "Release checks passed. Nothing was published."
 
 e2e-matrix: build-js
-	cargo build --manifest-path server/Cargo.toml -p connekt-hub
+	cargo build --manifest-path server/Cargo.toml -p connekt-runtime
 	node tools/check/device-matrix.mjs $(DEVICE_FLAGS)
 
 release-local:
 	./tools/release/release-local.sh
 
 server:
-	cargo run --manifest-path server/Cargo.toml -p connekt-hub
+	cargo run --manifest-path server/Cargo.toml -p connekt-runtime
 
 server-headless:
-	cargo run --manifest-path server/Cargo.toml -p connekt-hub --no-default-features
+	cargo run --manifest-path server/Cargo.toml -p connekt-runtime --no-default-features
 
 build-js:
 	node tools/release/build-js.mjs
@@ -67,4 +67,6 @@ docs:
 	npm --prefix docs run dev
 
 docs-build:
+	python3 -B tools/release/check_versions.py
 	npm --prefix docs run build
+	python3 -B tools/check/check-docs.py $(if $(filter 1,$(RELEASE)),--release)

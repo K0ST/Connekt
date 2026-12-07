@@ -6,8 +6,8 @@ import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ConnektClient, ConnektError } from "../src/index.ts";
-import { ConnektPeer, type PeerTransportAdapter, type PeerTransportCallbacks } from "../src/peer.ts";
+import { HubControl, ConnektError } from "../src/control.ts";
+import { ConnektClient, type PeerTransportAdapter, type PeerTransportCallbacks } from "../src/client.ts";
 import { decodeFrame, encodeFrame, FrameType, makeFrame } from "../src/protocol.ts";
 import { spawnDaemon } from "../src/sidecar.ts";
 
@@ -132,11 +132,11 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-test("C4-Node: ConnektClient.connect() rejects cleanly on clean WS close before peer_list", async () => {
+test("C4-Node: HubControl.connect() rejects cleanly on clean WS close before peer_list", async () => {
   const srv = await startMockControlServer((conn) => {
     setTimeout(() => conn.closeClean(1000), 15);
   });
-  const client = new ConnektClient({ baseUrl: srv.baseUrl, defaultTimeoutMs: 2_000 });
+  const client = new HubControl({ baseUrl: srv.baseUrl, defaultTimeoutMs: 2_000 });
   try {
     const t0 = performance.now();
     await assert.rejects(
@@ -153,7 +153,7 @@ test("C4-Node: ConnektClient.connect() rejects cleanly on clean WS close before 
   }
 });
 
-test("C4-Node: ConnektClient.connect() rejects with TIMEOUT and closes socket when peer_list never arrives", async () => {
+test("C4-Node: HubControl.connect() rejects with TIMEOUT and closes socket when peer_list never arrives", async () => {
   let socketClosed = false;
   const srv = await startMockControlServer((conn) => {
     conn.socket.on("close", () => {
@@ -161,7 +161,7 @@ test("C4-Node: ConnektClient.connect() rejects with TIMEOUT and closes socket wh
     });
     // Intentionally never send peer_list
   });
-  const client = new ConnektClient({ baseUrl: srv.baseUrl, defaultTimeoutMs: 120 });
+  const client = new HubControl({ baseUrl: srv.baseUrl, defaultTimeoutMs: 120 });
   try {
     const t0 = performance.now();
     await assert.rejects(
@@ -178,12 +178,12 @@ test("C4-Node: ConnektClient.connect() rejects with TIMEOUT and closes socket wh
   }
 });
 
-test("C4-Node: ConnektClient.connect() rejects on malformed JSON before peer_list and on client.close() mid-connect", async () => {
+test("C4-Node: HubControl.connect() rejects on malformed JSON before peer_list and on client.close() mid-connect", async () => {
   // 1. Malformed JSON before initial peer_list
   const badJsonSrv = await startMockControlServer((conn) => {
     conn.sendText("{not-json");
   });
-  const c1 = new ConnektClient({ baseUrl: badJsonSrv.baseUrl, defaultTimeoutMs: 1_000 });
+  const c1 = new HubControl({ baseUrl: badJsonSrv.baseUrl, defaultTimeoutMs: 1_000 });
   try {
     await assert.rejects(
       () => c1.connect(),
@@ -199,7 +199,7 @@ test("C4-Node: ConnektClient.connect() rejects on malformed JSON before peer_lis
 
   // 2. Explicit client.close() while awaiting initial peer_list
   const silentSrv = await startMockControlServer(() => {});
-  const c2 = new ConnektClient({ baseUrl: silentSrv.baseUrl, defaultTimeoutMs: 2_000 });
+  const c2 = new HubControl({ baseUrl: silentSrv.baseUrl, defaultTimeoutMs: 2_000 });
   try {
     const p = c2.connect();
     setTimeout(() => c2.close(), 25);
@@ -213,11 +213,11 @@ test("C4-Node: ConnektClient.connect() rejects on malformed JSON before peer_lis
   }
 });
 
-test("C4-Node: ConnektClient.connect() succeeds cleanly on empty initial peer_list", async () => {
+test("C4-Node: HubControl.connect() succeeds cleanly on empty initial peer_list", async () => {
   const srv = await startMockControlServer((conn) => {
     conn.sendText(JSON.stringify({ event: "peer_list", peers: [] }));
   });
-  const client = new ConnektClient({ baseUrl: srv.baseUrl, defaultTimeoutMs: 1_000 });
+  const client = new HubControl({ baseUrl: srv.baseUrl, defaultTimeoutMs: 1_000 });
   let emittedCount = 0;
   client.onPeersChanged((peers) => {
     emittedCount += 1;
@@ -244,7 +244,7 @@ test("Control rejects the wrong Hub before registering channels or dispatching e
     }
     conn.sendText(JSON.stringify({ event: "peer_list", app_id: "other", peers: [{ peer_id: "fake" }] }));
   });
-  const client = new ConnektClient({ baseUrl: srv.baseUrl, appId: "expected" });
+  const client = new HubControl({ baseUrl: srv.baseUrl, appId: "expected" });
   const jobs = client.channel("jobs");
   jobs.onMessage(() => { callbacks.push("message"); });
   jobs.onRequest(() => { callbacks.push("request"); return "reply"; });
@@ -265,7 +265,7 @@ test("Control refuses a malformed initial peer list", { timeout: 5000 }, async (
     const srv = await startMockControlServer((conn) => {
       conn.sendText(JSON.stringify({ event: "peer_list", peers }));
     });
-    const client = new ConnektClient({ baseUrl: srv.baseUrl });
+    const client = new HubControl({ baseUrl: srv.baseUrl });
     try {
       await assert.rejects(client.connect(1000), { code: "INTERNAL_ERROR" });
       assert.deepEqual(client.peers, []);
@@ -285,7 +285,7 @@ test("Control reports rejected registrations and keeps the connection usable", {
     }));
     conn.sendText(JSON.stringify({ event: "peer_online", peer: { peer_id: "p" } }));
   });
-  const client = new ConnektClient({ baseUrl: srv.baseUrl });
+  const client = new HubControl({ baseUrl: srv.baseUrl });
   try {
     const online = new Promise<void>((resolve) => client.onPeersChanged((peers) => {
       if (peers.some((p) => p.peer_id === "p")) resolve();
@@ -306,7 +306,7 @@ function shQuote(value: string): string {
 function makeReadyJson(baseUrl: string): string {
   return JSON.stringify({
     event: "ready",
-    version: "0.2.0",
+    version: "0.3.0",
     addr: "127.0.0.1:0",
     http_url: baseUrl,
     api_url: `${baseUrl}/api/v1`,
@@ -440,9 +440,9 @@ test("C4-Node: spawnDaemon succeeds on empty peer_list and rejects promptly if c
   }
 });
 
-test("7A: ConnektClient.connect(timeoutMs) overrides defaultTimeoutMs", async () => {
+test("7A: HubControl.connect(timeoutMs) overrides defaultTimeoutMs", async () => {
   const silentSrv = await startMockControlServer(() => {});
-  const client = new ConnektClient({ baseUrl: silentSrv.baseUrl, defaultTimeoutMs: 10_000 });
+  const client = new HubControl({ baseUrl: silentSrv.baseUrl, defaultTimeoutMs: 10_000 });
   try {
     const t0 = performance.now();
     await assert.rejects(
@@ -479,7 +479,7 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
         res.end(
           JSON.stringify({
             status: "ok",
-            version: "0.2.0",
+            version: "0.3.0",
             uptime_ms: 1,
             online_peers: 0,
             transports: { adb: { enabled: false, reverse_port: 19527 }, lan_ws: { enabled: false, listen: "" } },
@@ -508,7 +508,7 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
   );
 
   // 1. Authorized HTTP (health, refreshPeers, send, HTTP request fallback) + WS connect
-  const client = new ConnektClient({ baseUrl: srv.baseUrl, token: secret });
+  const client = new HubControl({ baseUrl: srv.baseUrl, token: secret });
   try {
     const h = await client.health();
     assert.equal(h.status, "ok");
@@ -533,7 +533,7 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
   }
 
   // 2. Unauthorized client gets structured ConnektError on non-JSON HTTP 401
-  const badClient = new ConnektClient({ baseUrl: srv.baseUrl, token: "wrong" });
+  const badClient = new HubControl({ baseUrl: srv.baseUrl, token: "wrong" });
   await assert.rejects(
     () => badClient.channel("c").sendTo("p1", "hi"),
     (err: unknown) => err instanceof ConnektError && err.code === "UNAUTHORIZED" && /401/.test(err.message),
@@ -541,7 +541,7 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
 
   // 3. Connect timeout error message must never leak the secret token
   const silentSrv = await startMockControlServer(() => {});
-  const leakCheck = new ConnektClient({ baseUrl: silentSrv.baseUrl, token: secret });
+  const leakCheck = new HubControl({ baseUrl: silentSrv.baseUrl, token: secret });
   try {
     await assert.rejects(
       () => leakCheck.connect(80),
@@ -562,7 +562,7 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
   const scriptPath = path.join(os.tmpdir(), `connekt-tok-daemon-${suffix}.sh`);
   const readyWithAutoTok = JSON.stringify({
     event: "ready",
-    version: "0.2.0",
+    version: "0.3.0",
     addr: "127.0.0.1:0",
     http_url: srv.baseUrl,
     api_url: `${srv.baseUrl}/api/v1`,
@@ -612,8 +612,8 @@ test("Async listener failures are logged without unhandled rejections or blocked
   const srv = await startMockControlServer((conn) => {
     conn.sendText(JSON.stringify({ event: "peer_list", peers: [] }));
   });
-  const client = new ConnektClient({ baseUrl: srv.baseUrl });
-  const peer = new ConnektPeer();
+  const client = new HubControl({ baseUrl: srv.baseUrl });
+  const peer = new ConnektClient();
   let siblings = 0;
   client.onPeersChanged(fail);
   client.onPeersChanged(() => { siblings++; });
@@ -663,7 +663,7 @@ test("C2-JS Control: throwing listeners never hang connect(), skip sibling liste
   }
   globalThis.WebSocket = C2MockSocket as unknown as typeof WebSocket;
   try {
-    const client = new ConnektClient();
+    const client = new HubControl();
     let secondPeersCalls = 0;
     let secondMsgCalls = 0;
     client.onPeersChanged(() => {
@@ -756,7 +756,7 @@ test("C2-JS Peer: throwing state, peers, message, and sync stream listeners are 
       sentFrames.push(new Uint8Array(bytes));
     },
   };
-  const peer = new ConnektPeer({
+  const peer = new ConnektClient({
     url: "ws://mock/ws",
     persistIdentity: false,
     autoReconnect: false,
@@ -796,7 +796,7 @@ test("C2-JS Peer: throwing state, peers, message, and sync stream listeners are 
           frameType: FrameType.HELLO_ACK,
           headerObj: {
             hub_id: "hub-c2",
-            hub_version: "0.2.0",
+            hub_version: "0.3.0",
             accepted_peer_id: peer.peerId,
             heartbeat_interval_ms: 60_000,
           },
@@ -866,7 +866,7 @@ test("Control reconnect drops old handler results and a later peer_list replaces
     close() { this.readyState = 3; }
   }
   globalThis.WebSocket = TestSocket as unknown as typeof WebSocket;
-  const client = new ConnektClient();
+  const client = new HubControl();
   const gate = Promise.withResolvers<void>();
   client.channel("job").onRequest(async (req) => {
     await gate.promise;
@@ -903,7 +903,7 @@ test("A rejected control upgrade distinguishes an invalid token from an offline 
   const addr = mock.address();
   assert.ok(addr && typeof addr !== "string");
   const token = "never-echo-this";
-  const client = new ConnektClient({ baseUrl: `http://127.0.0.1:${addr.port}`, token });
+  const client = new HubControl({ baseUrl: `http://127.0.0.1:${addr.port}`, token });
   try {
     await assert.rejects(client.connect(2_000), (err: unknown) =>
       err instanceof ConnektError && err.code === "UNAUTHORIZED" &&
@@ -965,7 +965,7 @@ test("HTTP operations time out even if the Hub sent headers but stalled in the b
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const addr = server.address();
   assert.ok(addr && typeof addr !== "string");
-  const client = new ConnektClient({ baseUrl: `http://127.0.0.1:${addr.port}`, defaultTimeoutMs: 100 });
+  const client = new HubControl({ baseUrl: `http://127.0.0.1:${addr.port}`, defaultTimeoutMs: 100 });
   try {
     await Promise.all([
       assert.rejects(client.health(), { code: "TIMEOUT" }),

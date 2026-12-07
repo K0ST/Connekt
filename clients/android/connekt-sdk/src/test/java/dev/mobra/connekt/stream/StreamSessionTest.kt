@@ -282,18 +282,18 @@ class StreamSessionTest {
                         ch = "images",
                         meta = mapOf("mime" to "video/mp4"),
                     ).toJsonString(),
-                    streamId = 11,
+                    streamId = 12,
                 ),
             )
             val rej = conn.takeToHub()
             assertEquals(FrameType.STREAM_CLOSE, rej.type)
-            assertEquals(11, rej.streamId)
+            assertEquals(12, rej.streamId)
             assertTrue(rej.isError)
             val rejHdr = RouteHeader.fromJsonString(rej.headerAsString())
             assertEquals(ErrorCode.STREAM_REJECTED, rejHdr.errCode)
             assertEquals("png only", rejHdr.errMsg)
             // Push an in-flight chunk after reject; must be ignored cleanly without throwing.
-            conn.pushFromHub(Frame.streamChunk(11, "late-bytes".toByteArray()))
+            conn.pushFromHub(Frame.streamChunk(12, "late-bytes".toByteArray()))
 
             // 2b. Good meta -> readTo collects all chunks cleanly.
             val pngBytes = deterministicBytes(100_000, 33)
@@ -306,12 +306,12 @@ class StreamSessionTest {
                         ch = "images",
                         meta = mapOf("mime" to "image/png"),
                     ).toJsonString(),
-                    streamId = 12,
+                    streamId = 14,
                 ),
             )
-            conn.pushFromHub(Frame.streamChunk(12, pngBytes.copyOfRange(0, 40_000)))
-            conn.pushFromHub(Frame.streamChunk(12, pngBytes.copyOfRange(40_000, 100_000)))
-            conn.pushFromHub(Frame(type = FrameType.STREAM_CLOSE, streamId = 12))
+            conn.pushFromHub(Frame.streamChunk(14, pngBytes.copyOfRange(0, 40_000)))
+            conn.pushFromHub(Frame.streamChunk(14, pngBytes.copyOfRange(40_000, 100_000)))
+            conn.pushFromHub(Frame(type = FrameType.STREAM_CLOSE, streamId = 14))
 
             val (gotMeta, gotBytes) = withTimeout(2_000L) { gotPng.await() }
             assertEquals(mapOf("mime" to "image/png"), gotMeta)
@@ -325,18 +325,64 @@ class StreamSessionTest {
                 Frame.withJsonHeader(
                     type = FrameType.STREAM_OPEN,
                     jsonHeader = RouteHeader(src = "pc", dst = "dev1/com.demo.self", ch = "ignore_me").toJsonString(),
-                    streamId = 13,
+                    streamId = 16,
                 ),
             )
             val autoCancel = conn.takeToHub()
             assertEquals(FrameType.STREAM_CLOSE, autoCancel.type)
-            assertEquals(13, autoCancel.streamId)
+            assertEquals(16, autoCancel.streamId)
             assertTrue(autoCancel.isError)
             assertEquals(
                 ErrorCode.STREAM_CANCELLED,
                 RouteHeader.fromJsonString(autoCancel.headerAsString()).errCode,
             )
 
+            awaitActiveStreamsZero(session)
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun invalidHubStreamIdsCannotOpenReadersOrCancelTheClientWriter() = runBlocking {
+        val (session, conn) = startConnectedSession()
+        try {
+            val writer = session.openStream(Target.PC, "upload")
+            assertEquals(1, writer.streamId and 1)
+            assertEquals(FrameType.STREAM_OPEN, conn.takeToHub().type)
+            val received = CompletableDeferred<String>()
+            session.onStream("download") { stream ->
+                val out = ByteArrayOutputStream()
+                stream.readTo(out)
+                received.complete(out.toString("UTF-8"))
+            }
+            fun open(id: Int, channel: String) {
+                val route = RouteHeader(src = Target.PC, dst = "dev1/com.demo.self", ch = channel)
+                conn.pushFromHub(Frame.withJsonHeader(FrameType.STREAM_OPEN, route.toJsonString(), streamId = id))
+            }
+
+            open(2, "download")
+            for (id in listOf(0, writer.streamId)) {
+                open(id, "download")
+                conn.pushFromHub(Frame.streamChunk(id, "invalid".toByteArray()))
+                // Even an unhandled channel must not cause a reverse error for this ID.
+                open(id, "missing")
+            }
+            conn.pushFromHub(Frame.streamChunk(2, "valid".toByteArray()))
+            conn.pushFromHub(Frame(type = FrameType.STREAM_CLOSE, streamId = 2))
+            assertEquals("valid", withTimeout(2_000L) { received.await() })
+            assertEquals(1, session.activeStreamCount)
+
+            writer.write("upload")
+            writer.close()
+            val chunk = conn.takeToHub()
+            assertEquals(FrameType.STREAM_CHUNK, chunk.type)
+            assertEquals(writer.streamId, chunk.streamId)
+            assertArrayEquals("upload".toByteArray(), chunk.payload)
+            val close = conn.takeToHub()
+            assertEquals(FrameType.STREAM_CLOSE, close.type)
+            assertEquals(writer.streamId, close.streamId)
+            assertFalse(close.isError)
             awaitActiveStreamsZero(session)
         } finally {
             session.stop()
@@ -370,7 +416,7 @@ class StreamSessionTest {
                 Frame.withJsonHeader(
                     FrameType.STREAM_OPEN,
                     RouteHeader(src = "pc", dst = "dev1/com.demo.self", ch = "in1").toJsonString(),
-                    streamId = 101,
+                    streamId = 100,
                 ),
             )
             conn.pushFromHub(
@@ -390,10 +436,10 @@ class StreamSessionTest {
             }
 
             for (offset in 0 until 80_000 step 20_000) {
-                conn.pushFromHub(Frame.streamChunk(101, expectedIn1.copyOfRange(offset, offset + 20_000)))
+                conn.pushFromHub(Frame.streamChunk(100, expectedIn1.copyOfRange(offset, offset + 20_000)))
                 conn.pushFromHub(Frame.streamChunk(102, expectedIn2.copyOfRange(offset, offset + 20_000)))
             }
-            conn.pushFromHub(Frame(type = FrameType.STREAM_CLOSE, streamId = 101))
+            conn.pushFromHub(Frame(type = FrameType.STREAM_CLOSE, streamId = 100))
             conn.pushFromHub(Frame(type = FrameType.STREAM_CLOSE, streamId = 102))
 
             outJob1.await()
@@ -478,10 +524,10 @@ class StreamSessionTest {
                 Frame.withJsonHeader(
                     FrameType.STREAM_OPEN,
                     RouteHeader(src = "pc", dst = "dev1/com.demo.self", ch = "abort_in").toJsonString(),
-                    streamId = 201,
+                    streamId = 200,
                 ),
             )
-            conn.pushFromHub(Frame.streamChunk(201, "partial".toByteArray()))
+            conn.pushFromHub(Frame.streamChunk(200, "partial".toByteArray()))
             conn.pushFromHub(
                 Frame.withJsonHeader(
                     type = FrameType.STREAM_CLOSE,
@@ -492,7 +538,7 @@ class StreamSessionTest {
                         errCode = ErrorCode.HANDLER_ERROR,
                         errMsg = "disk full",
                     ).toJsonString(),
-                    streamId = 201,
+                    streamId = 200,
                     flags = ProtocolConstants.FLAG_IS_ERROR,
                 ),
             )

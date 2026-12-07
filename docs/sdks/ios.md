@@ -1,61 +1,63 @@
-# iOS & macOS SDK (SwiftPM)
+# iOS & macOS Client SDK (SwiftPM)
 
-Connect an iPhone running iOS 15+ over USB or Wi-Fi. On macOS 13+, use the Hub's network address.
+Your Swift app is a Client, even on a Mac. It connects to a Hub created by a desktop app. Use USB or Wi-Fi on iOS 15+ and a WebSocket address on macOS 13+.
 
 ## Install
 
-In Xcode, choose **File → Add Package Dependencies…**, enter `https://github.com/K0ST/Connekt.git` and add the `Connekt` product to your debug target. For Swift Package Manager, add these entries to `Package.swift`.
+In Xcode, choose **File → Add Package Dependencies…**, enter `https://github.com/K0ST/Connekt.git` and add the `ConnektClient` product to your debug target. For Swift Package Manager, add these entries to `Package.swift`.
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/K0ST/Connekt.git", from: "0.2.0")
+    .package(url: "https://github.com/K0ST/Connekt.git", from: "0.3.0")
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
-        .product(name: "Connekt", package: "Connekt")
+        .product(name: "ConnektClient", package: "Connekt")
     ])
 ]
 ```
 
-Use [ConnektNoOp](/guide/no-op) to disable Connekt in release builds.
+Use [ConnektClientNoOp](/guide/no-op) to disable Connekt in release builds.
 
 ## Connect
 
-Start [your desktop tool](/guide/getting-started) or [the demo Hub](/guide/demos#build-run). Choose one setup below and call `Connekt.start` once when your app launches.
+Run the [Node.js Hub](/sdks/typescript#create-a-hub) or [Python Hub](/sdks/python#start-and-stop-a-hub) example on your computer. Both answer requests on `echo`. Choose one setup below and call `ConnektClient.start` once when your app launches.
 
 ### iPhone over USB
 
 Unlock your iPhone, plug it in and trust the computer if prompted. USB needs no Local Network permission.
 
 ```swift
-import Connekt
+import ConnektClient
 
-Connekt.start()
+ConnektClient.start()
 ```
 
 ### macOS
 
-For a Hub running on the same Mac, use the local address below. For another computer, replace `127.0.0.1` with its local IP address and [allow local network access](#local-network-and-info-plist).
+Call `connectToHub` with the `hub.url` printed by the Hub on this Mac. The port can change each time the Hub starts. For another computer, use the address it shares over Wi-Fi and [allow local network access](#local-network-and-info-plist).
 
 ```swift
-import Connekt
+import ConnektClient
 
-Connekt.start { config in
-    config.enableUsb = false
-    config.enableLan = true
-    config.enableLanDiscovery = false
-    config.lanServerUrl = "ws://127.0.0.1:9527/ws"
+func connectToHub(_ url: String) {
+    ConnektClient.start { config in
+        config.enableUsb = false
+        config.enableLan = true
+        config.enableLanDiscovery = false
+        config.lanServerUrl = url
+    }
 }
 ```
 
 ## Get your first reply
 
-For this example, use the [demo Hub](/guide/demos#build-run). Open [the Web Debugger](http://127.0.0.1:9527/) on the computer and click **Enable demo replies**. Keep the tab open. When your app appears, run this from a button action.
+When `ConnektClient.isConnected` is `true`, run this from a button action.
 
 ```swift
 Task {
     do {
-        let reply = try await Connekt.channel("echo").request("ping")
+        let reply = try await ConnektClient.channel("echo").request("ping")
         print(reply.text)
     } catch {
         print("Request failed:", error)
@@ -63,7 +65,7 @@ Task {
 }
 ```
 
-Look for `pc-echo:ping` in the Xcode console. If you get `NO_HANDLER`, check **Enable demo replies**.
+Look for `ping` in the Xcode console. For `NO_HANDLER`, check that the Hub registered a handler on `echo`.
 
 ## Requests (RPC)
 
@@ -71,7 +73,7 @@ Use `request` for the computer and `requestTo` for a specific app or browser tab
 
 ```swift
 func pingPeer(_ peerId: String) async throws -> String {
-    let reply = try await Connekt.channel("echo")
+    let reply = try await ConnektClient.channel("echo")
         .requestTo(peerId, "ping", timeoutMs: 3_000)
     return reply.text
 }
@@ -80,19 +82,19 @@ func pingPeer(_ peerId: String) async throws -> String {
 To **answer** requests in your app, register a handler once after startup. Keep the subscription and call `cancel()` when you stop listening.
 
 ```swift
-let replies = Connekt.channel("echo").onRequest { $0.payload }
+let replies = ConnektClient.channel("echo").onRequest { $0.payload }
 ```
 
 ## Messages
 
-Use `Connekt.stateStream` to observe the connection and `Connekt.peersStream` to follow changes to the device list. To choose a recipient now, filter the current list.
+Use `ConnektClient.stateStream` to observe the connection and `ConnektClient.peersStream` to follow changes to the device list. To choose a recipient now, filter the current list.
 
 ```swift
-let readyPeers = Connekt.peers.filter {
-    $0.peerId != Connekt.peerId && !$0.transports.isEmpty
+let readyPeers = ConnektClient.peers.filter {
+    $0.peerId != ConnektClient.peerId && !$0.transports.isEmpty
 }
 
-let chat = Connekt.channel("chat")
+let chat = ConnektClient.channel("chat")
 let messages = chat.onMessage { print($0.src, $0.text) }
 
 func sendExamples(to peerId: String) async throws {
@@ -106,13 +108,13 @@ For a quick update, `chat.post("ready")` returns immediately. A return value of 
 
 ## File streams
 
-On the computer, open **Apps → File Drop** in the Web Debugger. Call `try await upload(fileURL)` to send a local file there.
+Register the [file receiver on the Hub](/sdks/typescript#receive-files). Call `try await upload(fileURL)` to send a local file on the same `files` channel. For the [File Drop demo](/guide/demos#build-run), use `file_drop` instead.
 
 ```swift
 import Foundation
 
 func upload(_ fileURL: URL) async throws {
-    let out = try await Connekt.channel("file_drop").openStream(
+    let out = try await ConnektClient.channel("files").openStream(
         meta: ["filename": fileURL.lastPathComponent]
     )
     do {
@@ -129,7 +131,7 @@ To receive a file, register a handler before sending from the computer. Choose a
 
 ```swift
 func receiveFile(at destination: URL) -> Subscription {
-    Connekt.channel("file_drop").onStream { stream in
+    ConnektClient.channel("files").onStream { stream in
         do {
             let bytes = try await stream.readTo(fileURL: destination)
             print("Saved", bytes, "bytes")
@@ -142,10 +144,10 @@ func receiveFile(at destination: URL) -> Subscription {
 
 ## Local Network and Info.plist
 
-To keep an iPhone connected when you unplug, use this startup code in place of the USB-only call. Put both devices on the same Wi-Fi network.
+Connect both devices to the same trusted network and enable Wi-Fi on the Hub. In Node.js use `ConnektHub.create({ wifi: true })`. On iPhone, replace the USB-only startup call with the following.
 
 ```swift
-Connekt.start { config in
+ConnektClient.start { config in
     config.enableLan = true
 }
 ```
@@ -161,8 +163,8 @@ Add these entries to your app's `Info.plist` for local Wi-Fi discovery. For a fi
 <dict><key>NSAllowsLocalNetworking</key><true/></dict>
 ```
 
-Allow Local Network access when prompted. Wait until the Hub shows both USB and Wi-Fi before unplugging. See [connection recovery](/guide/architecture).
+Allow Local Network access when prompted. Before unplugging, check that the connected state in `ConnektClient.state` lists both USB and Wi-Fi in `allTransports`. See [connection recovery](/guide/architecture).
 
 ## Stop
 
-When your app is done using Connekt, stop it with `Connekt.stop()`.
+When your app is done using Connekt, stop it with `ConnektClient.stop()`.

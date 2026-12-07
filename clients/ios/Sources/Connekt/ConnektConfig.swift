@@ -9,7 +9,7 @@ public enum LanAutoSwitch: Sendable, Equatable {
     case hotStandby
     /// Connect LAN only after USB disconnects.
     case onUsbDisconnect
-    /// Never auto-switch; connect LAN only via `Connekt.transports.connectLan(_:)`.
+    /// Never auto-switch; connect LAN only via `ConnektClient.transports.connectLan(_:)`.
     case manualOnly
 }
 

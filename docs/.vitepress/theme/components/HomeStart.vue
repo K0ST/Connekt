@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { withBase } from 'vitepress'
-import { LANG_ITEMS } from './homeData'
+import { sdkGroups } from '../../sdks'
 </script>
 
 <template>
@@ -28,11 +28,10 @@ import { LANG_ITEMS } from './homeData'
         </a>
       </div>
       <nav aria-label="SDK installation guides">
-        <a v-for="lang in LANG_ITEMS" :key="lang.id" class="ck-sdk-link"
-          :href="withBase(lang.docsHref + '#install')" :aria-label="'Install the ' + (lang.platform || lang.label) + ' SDK'">
-          <svg aria-hidden="true"><use :href="lang.platformIcon || lang.icon" /></svg>
-          {{ lang.platform || lang.label }}
-        </a>
+        <div v-for="group in sdkGroups" :key="group.text">
+          <strong>{{ group.text }}</strong>
+          <a v-for="sdk in group.items" :key="sdk.link" :href="withBase(sdk.link + '#install')">{{ sdk.text }}</a>
+        </div>
       </nav>
     </div>
   </section>
@@ -69,20 +68,10 @@ import { LANG_ITEMS } from './homeData'
 .ck-start h2 { padding-inline: 20px; font-size: clamp(38px, 4.1vw, 56px); }
 .ck-start h2 span { color: var(--signal-color); }
 .ck-start .ck-actions { position: relative; justify-content: center; margin-top: 28px; }
-.ck-start nav { display: flex; justify-content: center; flex-wrap: wrap; margin-top: 35px; gap: 0 clamp(16px, 2.8vw, 40px); }
-.ck-sdk-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 44px;
-  font-weight: 520;
-  font-size: 14px;
-  letter-spacing: -.016em;
-  color: var(--muted);
-}
-.ck-sdk-link svg { width: 19px; height: 19px; fill: currentColor; }
-.ck-sdk-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
-.ck-sdk-link:hover svg { color: var(--signal-color); }
+.ck-start nav { display: flex; justify-content: center; flex-wrap: wrap; gap: 16px 48px; margin: 36px 16px 0; }
+.ck-start nav div { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0 18px; font-size: 14px; }
+.ck-start nav a { color: var(--muted); line-height: 40px; }
+.ck-start nav a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
 @media (max-width: 920px) {
   .ck-traces { width: 29%; }
   .ck-traces.left { right: 71%; }
@@ -90,15 +79,12 @@ import { LANG_ITEMS } from './homeData'
 }
 @media (max-width: 760px) {
   .ck-start-content { padding-block: 48px 36px; }
-  .ck-start nav { width: calc(100% - 32px); max-width: 385px; margin: 24px auto 0; column-gap: 24px; }
+  .ck-start nav { margin-top: 28px; }
+  .ck-start nav div { width: 100%; font-size: 13px; column-gap: 14px; }
+  .ck-start nav strong { width: 100%; }
   .ck-traces { width: calc(50% - 82px); height: 150px; }
   .ck-traces.left { right: calc(50% + 82px); }
   .ck-traces.right { left: calc(50% + 82px); }
   .ck-start h2 { max-width: 12em; margin-inline: auto; }
-}
-@media (max-width: 440px) {
-  .ck-start nav { column-gap: 19px; }
-  .ck-sdk-link { font-size: 13px; gap: 6px; }
-  .ck-sdk-link svg { width: 16px; height: 16px; }
 }
 </style>

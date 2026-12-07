@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing Git tag to build from (e.g. v0.2.0); checks out that exact tag commit (must include VERSION and THIRD_PARTY_NOTICES.md)"
+        description: "Existing Git tag to build from (e.g. v0.3.0); checks out that exact tag commit (must include VERSION and THIRD_PARTY_NOTICES.md)"
         required: true
         type: string
       publish_registries:
-        description: "Publish to configured external registries (Maven Central / npm / PyPI / crates.io)"
+        description: "Publish npm first, then GitHub Release and other enabled registries"
         type: boolean
         default: false
       allow_overwrite:
@@ -22,9 +22,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Verify Version, Purity & Tests
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -48,13 +53,13 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="${GITHUB_REF_NAME}"
-            RELEASE_SHA="${GITHUB_SHA}"
+            RELEASE_SHA="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
             SHOULD_PUBLISH="true"
             ALLOW_OVERWRITE="false"
           else
             TAG="$(printf '%s' "$INPUT_TAG" | tr -d '[:space:]')"
             if [ -z "$TAG" ]; then
-              echo "ERROR: 'tag' input must be a non-empty existing Git tag (e.g. v0.2.0)." >&2
+              echo "ERROR: 'tag' input must be a non-empty existing Git tag (e.g. v0.3.0)." >&2
               exit 1
             fi
             SHOULD_PUBLISH="$INPUT_PUBLISH"
@@ -76,7 +81,20 @@ jobs:
             "README.md"
             "tools/check/check-all.sh"
             "tools/release/build-js.mjs"
+            "tools/release/npm_packages.py"
+            "tools/release/test_npm_packages.py"
+            "tools/release/check_versions.py"
+            "tools/check/check-docs.py"
+            "tools/release/verify-android.sh"
+            "tools/release/release_preflight.py"
+            "tools/release/test_release.py"
+            "tools/release/verify-npm.py"
+            "tools/release/verify-npm.mjs"
             "tools/release/build-python.py"
+            "clients/python/_build.py"
+            "clients/js/package.json"
+            "clients/js/hub/package.json"
+            "server/connekt-hub/assets/connekt-client.js"
             "clients/android/gradlew"
             "examples/android-demo/gradlew"
           )
@@ -103,54 +121,6 @@ jobs:
           echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
           echo "allow_overwrite=$ALLOW_OVERWRITE" >> "$GITHUB_OUTPUT"
 
-      - name: Validate package & SDK version consistency
-        env:
-          EXPECTED_VERSION: ${{ steps.ver.outputs.version }}
-        run: |
-          python3 - "$EXPECTED_VERSION" <<'PY'
-          import json, pathlib, re, sys
-
-          root = pathlib.Path(".")
-          expected = sys.argv[1].strip()
-
-          regex_checks = [
-              ("server/Cargo.toml", r'^version\s*=\s*"([^"]+)"'),
-              ("clients/android/gradle.properties", r'^CONNEKT_VERSION\s*=\s*([^\s]+)'),
-              ("clients/python/pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
-              ("clients/python/connekt/__init__.py", r'^__version__\s*=\s*"([^"]+)"'),
-              ("clients/ios/Sources/Connekt/Internal/Frame.swift", r'static let sdkVersion:\s*String\s*=\s*"([^"]+)"'),
-              ("clients/android/connekt-sdk/src/main/java/dev/mobra/connekt/protocol/Messages.kt", r'val sdkVersion:\s*String\s*=\s*"([^"]+)"'),
-              ("clients/js/src/peer.ts", r'^const SDK_VERSION\s*=\s*"([^"]+)"'),
-          ]
-
-          errors = []
-          for rel, pat in regex_checks:
-              path = root / rel
-              if not path.is_file():
-                  errors.append(f"Missing version source: {rel}")
-                  continue
-              text = path.read_text(encoding="utf-8")
-              m = re.search(pat, text, re.MULTILINE)
-              if not m:
-                  errors.append(f"Could not find version in {rel}")
-              elif m.group(1) != expected:
-                  errors.append(f"Version mismatch in {rel}: {m.group(1)} != {expected}")
-
-          pkg_path = root / "clients/js/package.json"
-          if not pkg_path.is_file():
-              errors.append("Missing version source: clients/js/package.json")
-          else:
-              pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
-              if pkg.get("version") != expected:
-                  errors.append(f"Version mismatch in clients/js/package.json: {pkg.get('version')} != {expected}")
-
-          if errors:
-              print("ERROR: Package/SDK version mismatch detected:\n  - " + "\n  - ".join(errors), file=sys.stderr)
-              sys.exit(1)
-
-          print(f"OK: All 8 package manifests and SDK handshake version constants match v{expected}.")
-          PY
-
       - name: Setup Rust, Node 22, Python 3.11 & JDK 17
         uses: dtolnay/rust-toolchain@stable
 
@@ -171,6 +141,23 @@ jobs:
         run: |
           chmod +x tools/check/check-all.sh clients/android/gradlew examples/android-demo/gradlew
           ./tools/check/check-all.sh
+
+      - name: Compile the packaged Rust SDK
+        run: cargo package --locked --manifest-path server/Cargo.toml -p connekt-hub
+
+      - name: Build the release website and check links and examples
+        run: |
+          npm --prefix docs ci
+          make docs-build RELEASE=1
+
+      # Only a successful publishing run may supply a site to the Pages workflow.
+      - uses: actions/upload-artifact@v4
+        id: release_site
+        if: ${{ steps.ver.outputs.should_publish == 'true' }}
+        with:
+          name: site-v${{ steps.ver.outputs.version }}
+          path: docs/.vitepress/dist/
+          if-no-files-found: error
 
   build-hub-binaries:
     name: Build connekt-hub (${{ matrix.target }})
@@ -210,7 +197,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Build embedded JS peer bundle
+      - name: Build embedded Web Client bundle
         run: node tools/release/build-js.mjs
 
       - name: Build full & headless connekt-hub binaries
@@ -222,13 +209,13 @@ jobs:
           mkdir -p release-artifacts
 
           # Full binary (with Web UI)
-          cargo build --manifest-path server/Cargo.toml -p connekt-hub --release --target "$TARGET"
+          cargo build --manifest-path server/Cargo.toml -p connekt-runtime --release --target "$TARGET"
           mkdir -p "stage-full"
           cp "server/target/${TARGET}/release/connekt-hub${EXT}" "stage-full/connekt-hub${EXT}"
           cp LICENSE THIRD_PARTY_NOTICES.md README.md "stage-full/"
 
-          # Headless binary (pure Sidecar, no Web UI)
-          cargo build --manifest-path server/Cargo.toml -p connekt-hub --release --no-default-features --target "$TARGET"
+          # Headless binary (SDK runtime without demo pages)
+          cargo build --manifest-path server/Cargo.toml -p connekt-runtime --release --no-default-features --target "$TARGET"
           mkdir -p "stage-headless"
           cp "server/target/${TARGET}/release/connekt-hub${EXT}" "stage-headless/connekt-hub-headless${EXT}"
           cp LICENSE THIRD_PARTY_NOTICES.md "stage-headless/"
@@ -245,9 +232,10 @@ jobs:
         with:
           name: hub-${{ matrix.target }}
           path: release-artifacts/*
+          if-no-files-found: error
 
   build-android-demo:
-    name: Build Android Demo APKs
+    name: Verify Android SDKs and build Demo APKs
     needs: verify
     runs-on: ubuntu-latest
     steps:
@@ -261,6 +249,11 @@ jobs:
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify both Android SDKs in temporary Maven repositories
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+        run: bash tools/release/verify-android.sh "$RUNNER_TEMP/m2" "$RUNNER_TEMP/maven" "$VER"
 
       - name: Assemble Android Demo APKs
         run: |
@@ -280,6 +273,7 @@ jobs:
         with:
           name: android-demo-apks
           path: release-artifacts/*
+          if-no-files-found: error
 
   verify-swift:
     name: Verify Apple Swift Package (macOS)
@@ -293,28 +287,174 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Build connekt-hub and run Swift Package tests
         run: |
-          cargo build --manifest-path server/Cargo.toml -p connekt-hub
+          node tools/release/build-js.mjs
+          cargo build --manifest-path server/Cargo.toml -p connekt-runtime
           swift test --package-path .
           swift test --package-path clients/ios
 
+      - name: Build the iOS Demo and test the shipped Web Demo in Chrome
+        run: |
+          make ios-sim
+          node tools/check/e2e-browser.mjs server/target/debug/connekt-hub
+
+  verify-packages:
+    name: Verify npm, Python and GitHub packages before publishing
+    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
+    runs-on: ubuntu-latest
+    outputs:
+      publish_sdk: ${{ steps.plan.outputs.publish_sdk }}
+      publish_noop: ${{ steps.plan.outputs.publish_noop }}
+      publish_crate: ${{ steps.plan.outputs.publish_crate }}
+      publish_pypi: ${{ steps.plan.outputs.publish_pypi }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.release_sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hub-*
+          merge-multiple: true
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-demo-apks
+          path: release-assets
+
+      - name: Check all eight Hub archives and both Demo APKs
+        working-directory: release-assets
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            ext=tar.gz
+            if [[ "$target" == *windows* ]]; then ext=zip; fi
+            for name in connekt-hub connekt-hub-headless; do
+              test -s "$name-v$VER-$target.$ext"
+            done
+          done
+          test -s "connekt-demo-android-appA-v$VER.apk"
+          test -s "connekt-demo-android-appB-v$VER.apk"
+          files=(*)
+          test "${#files[@]}" -eq 10
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+
+      - name: Pack the four Headless Hubs and verify clean npm installs
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+        run: |
+          python3 tools/release/npm_packages.py pack dist-npm --archives release-assets
+          tar -xzf "release-assets/connekt-hub-v${VER}-x86_64-unknown-linux-gnu.tar.gz" ./connekt-hub
+          python3 tools/release/verify-npm.py dist-npm --all-platforms --full-hub ./connekt-hub
+
+      - name: Build one Python wheel per Headless Hub
+        run: |
+          python3 tools/release/build-python.py dist-python --archives release-assets
+          python3 -m venv "$RUNNER_TEMP/hub-consumer"
+          "$RUNNER_TEMP/hub-consumer/bin/python" -m pip install --no-index --no-deps --find-links dist-python connekt-hub
+          PATH="" "$RUNNER_TEMP/hub-consumer/bin/python" - <<'PY'
+          import connekt_hub
+          with connekt_hub.ConnektHub.create(usb=False) as hub:
+              health = hub.health()
+              assert health["status"] == "ok"
+              assert health["version"] == connekt_hub.__version__
+              assert health["web_ui"] is False
+          PY
+
+      - name: Check enabled registries and GitHub Release without uploading
+        id: plan
+        if: needs.verify.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_OVERWRITE: ${{ needs.verify.outputs.allow_overwrite }}
+          ENABLE_NPM_PUBLISH: ${{ vars.ENABLE_NPM_PUBLISH }}
+          ENABLE_MAVEN_CENTRAL: ${{ vars.ENABLE_MAVEN_CENTRAL }}
+          ENABLE_CRATES_PUBLISH: ${{ vars.ENABLE_CRATES_PUBLISH }}
+          ENABLE_PYPI_PUBLISH: ${{ vars.ENABLE_PYPI_PUBLISH }}
+          NPM_READY: ${{ secrets.NPM_TOKEN != '' }}
+          CARGO_READY: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+          MAVEN_READY: >-
+            ${{ secrets.MAVEN_CENTRAL_USERNAME != '' && secrets.MAVEN_CENTRAL_PASSWORD != '' &&
+                secrets.SIGNING_IN_MEMORY_KEY != '' && secrets.SIGNING_IN_MEMORY_KEY_PASSWORD != '' }}
+        run: |
+          python3 tools/release/release_preflight.py dist-python
+          python3 tools/release/npm_packages.py preflight dist-npm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: dist-npm/*.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheels
+          path: dist-python/*.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-assets
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-npm:
+    name: Publish and confirm all six npm packages
+    needs: [verify, verify-packages]
+    if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_NPM_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.release_sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: dist-npm
+      - name: Confirm the remote tag still points to the verified commit
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_SHA: ${{ needs.verify.outputs.release_sha }}
+        run: |
+          git fetch --no-tags origin "refs/tags/$TAG"
+          test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$RELEASE_SHA"
+      - name: Recheck all versions, then publish platforms, Hub and Client in order
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: python3 tools/release/npm_packages.py publish dist-npm
+
   github-release:
     name: Create GitHub Release
-    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
-    if: github.event_name == 'push' || needs.verify.outputs.should_publish == 'true'
+    # Pages uses the latest GitHub release to decide when main can update the site.
+    # Registries with no missing packages or with publishing disabled are skipped.
+    needs: [verify, publish-npm, publish-pypi, publish-maven-central, publish-crates]
+    if: needs.publish-npm.result == 'success' && !cancelled() && !failure()
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: github-assets
           path: all-artifacts
-          merge-multiple: true
-
-      - name: Generate SHA256SUMS.txt
+      - name: Verify downloaded release assets
         working-directory: all-artifacts
-        run: sha256sum * > SHA256SUMS.txt
+        run: sha256sum -c SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
@@ -330,7 +470,7 @@ jobs:
             fi
             gh release upload "$TAG" all-artifacts/* --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" all-artifacts/* \
+            gh release create "$TAG" --verify-tag all-artifacts/* \
               --repo "${{ github.repository }}" \
               --target "$RELEASE_SHA" \
               --title "Connekt $TAG" \
@@ -339,67 +479,27 @@ jobs:
 
   publish-maven-central:
     name: Publish Android SDK to Maven Central
-    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
-    if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_MAVEN_CENTRAL == 'true'
+    needs: [verify, verify-packages, publish-npm]
+    if: >-
+      needs.publish-npm.result == 'success' &&
+      (needs.verify-packages.outputs.publish_sdk == 'true' || needs.verify-packages.outputs.publish_noop == 'true')
     runs-on: ubuntu-latest
     steps:
-      - name: Check which artifacts are already published on Maven Central
-        id: check
-        env:
-          VER: ${{ needs.verify.outputs.version }}
-          MAVEN_BASE_URL: https://repo1.maven.org/maven2/dev/mobra/connekt
-        run: |
-          set -euo pipefail
-
-          check_maven_artifact() {
-            local artifact="$1"
-            local url="${MAVEN_BASE_URL}/${artifact}/${VER}/${artifact}-${VER}.pom"
-            local status
-            status="$(curl -sSL --connect-timeout 15 --max-time 30 -o /dev/null -w "%{http_code}" "$url")"
-            if [ "$status" = "200" ]; then
-              echo "dev.mobra.connekt:${artifact}:${VER} already exists on Maven Central; skipping." >&2
-              echo "true"
-            elif [ "$status" = "404" ]; then
-              echo "dev.mobra.connekt:${artifact}:${VER} not found on Maven Central; queued for publish." >&2
-              echo "false"
-            else
-              echo "ERROR: Unexpected HTTP status ${status} checking ${url}" >&2
-              return 1
-            fi
-          }
-
-          SDK_EXISTS="$(check_maven_artifact connekt-sdk)"
-          NOOP_EXISTS="$(check_maven_artifact connekt-sdk-no-op)"
-
-          if [ "$SDK_EXISTS" = "true" ] && [ "$NOOP_EXISTS" = "true" ]; then
-            NEEDS_PUBLISH="false"
-          else
-            NEEDS_PUBLISH="true"
-          fi
-
-          echo "sdk_exists=${SDK_EXISTS}" >> "$GITHUB_OUTPUT"
-          echo "noop_exists=${NOOP_EXISTS}" >> "$GITHUB_OUTPUT"
-          echo "needs_publish=${NEEDS_PUBLISH}" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@v4
-        if: steps.check.outputs.needs_publish == 'true'
         with:
           ref: ${{ needs.verify.outputs.release_sha }}
 
       - uses: actions/setup-java@v4
-        if: steps.check.outputs.needs_publish == 'true'
         with:
           distribution: temurin
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v4
-        if: steps.check.outputs.needs_publish == 'true'
 
       - name: Publish missing Android SDK artifacts to Central Portal
-        if: steps.check.outputs.needs_publish == 'true'
         env:
-          SDK_EXISTS: ${{ steps.check.outputs.sdk_exists }}
-          NOOP_EXISTS: ${{ steps.check.outputs.noop_exists }}
+          PUBLISH_SDK: ${{ needs.verify-packages.outputs.publish_sdk }}
+          PUBLISH_NOOP: ${{ needs.verify-packages.outputs.publish_noop }}
           VER: ${{ needs.verify.outputs.version }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
@@ -408,15 +508,11 @@ jobs:
         run: |
           set -euo pipefail
           TASKS=()
-          if [ "$SDK_EXISTS" != "true" ]; then
+          if [ "$PUBLISH_SDK" = "true" ]; then
             TASKS+=(":connekt-sdk:publishAndReleaseToMavenCentral")
           fi
-          if [ "$NOOP_EXISTS" != "true" ]; then
+          if [ "$PUBLISH_NOOP" = "true" ]; then
             TASKS+=(":connekt-sdk-no-op:publishAndReleaseToMavenCentral")
-          fi
-          if [ "${#TASKS[@]}" -eq 0 ]; then
-            echo "Both connekt-sdk and connekt-sdk-no-op already exist on Maven Central; nothing to publish."
-            exit 0
           fi
           chmod +x clients/android/gradlew
           ./clients/android/gradlew -p clients/android \
@@ -424,101 +520,35 @@ jobs:
             "-PCONNEKT_VERSION=${VER}" \
             --no-daemon
 
-  publish-npm:
-    name: Publish @connekt/client to npm
-    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
-    if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_NPM_PUBLISH == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.verify.outputs.release_sha }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Build & publish @connekt/client
-        working-directory: clients/js
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VER="${{ needs.verify.outputs.version }}"
-          if npm view "@connekt/client@${VER}" version >/dev/null 2>&1; then
-            echo "@connekt/client@${VER} already published; skipping."
-          else
-            npm run build
-            npm publish --access public
-          fi
-
   publish-pypi:
-    name: Publish connekt to PyPI (OIDC)
-    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
-    if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_PYPI_PUBLISH == 'true'
+    name: Publish verified wheels to PyPI
+    needs: [verify-packages, publish-npm]
+    if: needs.publish-npm.result == 'success' && needs.verify-packages.outputs.publish_pypi == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Check if version already published on PyPI
-        id: check
-        run: |
-          VER="${{ needs.verify.outputs.version }}"
-          if curl -sf "https://pypi.org/pypi/connekt/${VER}/json" >/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "connekt==${VER} already exists on PyPI; skipping."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.check.outputs.exists != 'true'
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ needs.verify.outputs.release_sha }}
-
-      - uses: actions/setup-python@v5
-        if: steps.check.outputs.exists != 'true'
-        with:
-          python-version: "3.11"
-
-      - name: Build Python wheel & sdist
-        if: steps.check.outputs.exists != 'true'
-        run: python3 tools/release/build-python.py dist-python
-
-      - name: Publish to PyPI via Trusted Publishing
-        if: steps.check.outputs.exists != 'true'
-        uses: pypa/gh-action-pypi-publish@release/v1
+          name: python-wheels
+          path: dist-python
+      - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist-python
+          skip-existing: true
 
   publish-crates:
-    name: Publish connekt-core to crates.io
-    needs: [verify, verify-swift, build-hub-binaries, build-android-demo]
-    if: needs.verify.outputs.should_publish == 'true' && vars.ENABLE_CRATES_PUBLISH == 'true'
+    name: Publish connekt-hub to crates.io
+    needs: [verify, verify-packages, publish-npm]
+    if: needs.publish-npm.result == 'success' && needs.verify-packages.outputs.publish_crate == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Check if version already published on crates.io
-        id: check
-        run: |
-          VER="${{ needs.verify.outputs.version }}"
-          if curl -sf -A "connekt-ci" "https://crates.io/api/v1/crates/connekt-core/${VER}" >/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "connekt-core ${VER} already exists on crates.io; skipping."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v4
-        if: steps.check.outputs.exists != 'true'
         with:
           ref: ${{ needs.verify.outputs.release_sha }}
-
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.check.outputs.exists != 'true'
-
-      - name: Publish connekt-core
-        if: steps.check.outputs.exists != 'true'
+      - name: Publish connekt-hub
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --manifest-path server/Cargo.toml -p connekt-core
+        run: cargo publish --locked --manifest-path server/Cargo.toml -p connekt-hub

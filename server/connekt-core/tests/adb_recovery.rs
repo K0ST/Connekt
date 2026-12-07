@@ -1,5 +1,5 @@
 //! Exercise the USB transport against a local ADB protocol stub. No adb binary or device is used.
-use connekt_core::{
+use connekt_hub::{
     protocol::write_frame, AdbClient, AdbConfig, AdbTransport, Frame, FrameType, InboundConnection,
     Transport,
 };
@@ -23,7 +23,7 @@ struct Bridge {
     tracker: TcpStream,
     inbound: mpsc::Receiver<InboundConnection>,
     shutdown: CancellationToken,
-    task: JoinHandle<connekt_core::Result<()>>,
+    task: JoinHandle<connekt_hub::Result<()>>,
 }
 
 #[derive(Debug, PartialEq)]

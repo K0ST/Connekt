@@ -12,8 +12,10 @@ import time
 import unittest
 from unittest import mock
 
-from connekt import ConnektClient, ConnektError, spawn_daemon
-from connekt._ws import SimpleWebSocket, WebSocketUpgradeError
+from connekt_hub._control import ControlConnection
+from connekt_hub import ConnektError
+from connekt_hub._process import spawn_daemon
+from connekt_hub._ws import SimpleWebSocket, WebSocketUpgradeError
 
 from _mock_ws_server import MockControlWsServer, MockWsConnection
 
@@ -28,7 +30,7 @@ def _pid_alive(pid: int) -> bool:
 
 class ConnectionLifecycleTest(unittest.TestCase):
     def test_refresh_does_not_replace_live_peer_changes_or_expose_the_cache(self) -> None:
-        client = ConnektClient()
+        client = ControlConnection()
 
         def delayed_response(*args):
             client._handle_event({"event": "peer_online", "peer": {"peer_id": "recent"}})
@@ -43,7 +45,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
     def test_close_interrupts_a_stalled_http_upgrade(self) -> None:
         with socket.create_server(("127.0.0.1", 0)) as server:
             server.settimeout(2)
-            client = ConnektClient(f"http://127.0.0.1:{server.getsockname()[1]}")
+            client = ControlConnection(f"http://127.0.0.1:{server.getsockname()[1]}")
             errors = []
 
             def connect():
@@ -64,8 +66,8 @@ class ConnectionLifecycleTest(unittest.TestCase):
                 self.assertEqual(client._pending_connect_cancels, {})
 
     def test_rejected_channel_registration_is_visible(self) -> None:
-        client = ConnektClient()
-        with self.assertLogs("connekt", level="WARNING") as logs:
+        client = ControlConnection()
+        with self.assertLogs("connekt_hub", level="WARNING") as logs:
             client._handle_event({
                 "event": "error", "err_code": "INVALID_REQUEST",
                 "err_msg": "Stream channel already registered: files",
@@ -85,7 +87,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(handle) as srv, mock.patch.object(SimpleWebSocket, "send_text", send):
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             client.channel("logs").on_message(lambda m: None)
             with client:
                 self.assertEqual(sent[-1]["request_channels"], [])
@@ -103,7 +105,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
                 })
 
     def test_connect_errors_and_invalid_request_target(self) -> None:
-        client = ConnektClient(token="do-not-echo-this-token")
+        client = ControlConnection(token="do-not-echo-this-token")
         for failure, expected in [
             (WebSocketUpgradeError("HTTP/1.1 401 Unauthorized"), "UNAUTHORIZED"),
             (WebSocketUpgradeError("HTTP/1.1 403 Forbidden"), "FORBIDDEN"),
@@ -146,7 +148,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(handle) as srv, mock.patch.object(SimpleWebSocket, "send_text", send):
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             old = client.channel("old").on_stream(lambda stream: None)
 
             def connect():
@@ -195,7 +197,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(handle) as srv, mock.patch.object(SimpleWebSocket, "recv", paused):
-            client = ConnektClient(srv.base_url, app_id="expected")
+            client = ControlConnection(srv.base_url, app_id="expected")
             channel = client.channel("jobs")
             channel.on_message(handled.append)
             channel.on_request(handled.append)
@@ -234,7 +236,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
                 conn.read_client_loop()
 
             with self.subTest(snapshot=snapshot), MockControlWsServer(handle) as srv:
-                client = ConnektClient(srv.base_url)
+                client = ControlConnection(srv.base_url)
                 try:
                     with self.assertRaises(ConnektError) as err:
                         client.connect(timeout=2)
@@ -252,7 +254,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(handle) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             client.on_peers_changed(lambda peers: recovered.set() if peers[0].peer_id == "current" else None)
             try:
                 client.connect(timeout=2)
@@ -267,7 +269,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.close_clean(1000)
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             try:
                 with self.assertRaises(ConnektError) as ctx:
                     client.connect(timeout=2.0)
@@ -284,7 +286,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             try:
                 with self.assertRaises(ConnektError) as ctx:
                     client.connect(timeout=2.0)
@@ -302,7 +304,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             try:
                 t0 = time.monotonic()
                 with self.assertRaises(ConnektError) as ctx:
@@ -324,7 +326,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             client.on_peers_changed(lambda peers: (emitted.append(peers), emitted_ev.set()))
             try:
                 client.connect(timeout=2.0)
@@ -359,7 +361,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             try:
                 client.connect(timeout=2.0)
                 self.assertEqual(len(client.peers), 1)
@@ -389,7 +391,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
     def _point_daemon_at(script: Path, srv: MockControlWsServer, **extra) -> None:
         script.with_suffix(".pid").unlink(missing_ok=True)
         script.with_suffix(".ready").write_text(json.dumps({
-            "event": "ready", "version": "0.2.0", "addr": f"127.0.0.1:{srv.port}",
+            "event": "ready", "version": "0.3.0", "addr": f"127.0.0.1:{srv.port}",
             "http_url": srv.base_url, "api_url": f"{srv.base_url}/api/v1",
             "control_ws_url": f"ws://127.0.0.1:{srv.port}/api/v1/control",
             "device_ws_url": f"ws://127.0.0.1:{srv.port}/ws",
@@ -478,8 +480,8 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_ws_handler, http_handler=_http_handler) as srv:
-            # 1. Direct ConnektClient HTTP + WS token propagation
-            client = ConnektClient(base_url=srv.base_url, token=secret)
+            # 1. Direct ControlConnection HTTP + WS token propagation
+            client = ControlConnection(base_url=srv.base_url, token=secret)
             try:
                 self.assertEqual(client.health()["status"], "ok")
                 self.assertEqual(client.refresh_peers(), [])
@@ -503,7 +505,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
                 client.close()
 
             # 2. Unauthorized client raises ConnektError on both plain-text and JSON 401/403
-            bad_client = ConnektClient(base_url=srv.base_url, token="wrong")
+            bad_client = ControlConnection(base_url=srv.base_url, token="wrong")
             with self.assertRaises(ConnektError) as ctx_401:
                 bad_client.health()
             self.assertEqual(ctx_401.exception.code, "UNAUTHORIZED")
@@ -554,7 +556,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
                 )
 
             with MockControlWsServer(lambda c: c.read_client_loop(), http_handler=_json_err_http) as err_srv:
-                err_client = ConnektClient(base_url=err_srv.base_url, token=secret)
+                err_client = ControlConnection(base_url=err_srv.base_url, token=secret)
                 self.assertEqual(len(err_client.refresh_peers()), 1)
                 self.assertEqual(err_client.peers[0].peer_id, "keep-me/app")
 
@@ -572,7 +574,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
                 self.assertEqual(len(err_client.peers), 1, "failed refresh_peers must not wipe cached peers")
 
                 # 2c. connect() failure (timeout) must never leak secret token in error message
-                leak_client = ConnektClient(base_url=err_srv.base_url, token=secret)
+                leak_client = ControlConnection(base_url=err_srv.base_url, token=secret)
                 try:
                     with self.assertRaises(ConnektError) as ctx_to:
                         leak_client.connect(timeout=0.08)
@@ -615,11 +617,12 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.send_json({"event": "peer_list", "peers": []})
             conn.read_client_loop()
 
-        prev_level = logging.getLogger("connekt").level
-        logging.getLogger("connekt").setLevel(logging.CRITICAL)
+        logger = logging.getLogger("connekt_hub")
+        prev_level = logger.level
+        logger.setLevel(logging.CRITICAL)
         try:
             with MockControlWsServer(_handler) as srv:
-                client = ConnektClient(base_url=srv.base_url)
+                client = ControlConnection(base_url=srv.base_url)
 
                 def _bad_peers(_peers):
                     raise RuntimeError("boom-peers")
@@ -679,7 +682,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
                 finally:
                     client.close()
         finally:
-            logging.getLogger("connekt").setLevel(prev_level)
+            logger.setLevel(prev_level)
 
     def test_c3_close_during_inflight_handshake_aborts_and_leaves_no_zombie_thread(self) -> None:
         handshake_entered = threading.Event()
@@ -699,7 +702,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_handler) as srv:
-            client = ConnektClient(base_url=srv.base_url)
+            client = ControlConnection(base_url=srv.base_url)
             connect_result = []
 
             def _do_connect() -> None:
@@ -735,7 +738,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_silent) as silent_srv:
-            client = ConnektClient(base_url=silent_srv.base_url)
+            client = ControlConnection(base_url=silent_srv.base_url)
             res = []
 
             def _waiter() -> None:
@@ -802,7 +805,7 @@ class ConnectionLifecycleTest(unittest.TestCase):
             conn.read_client_loop()
 
         with MockControlWsServer(_ok_handler) as ok_srv:
-            client = ConnektClient(base_url=ok_srv.base_url)
+            client = ControlConnection(base_url=ok_srv.base_url)
             first_res = []
 
             def _slow_first() -> None:

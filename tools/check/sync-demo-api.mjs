@@ -15,9 +15,13 @@ const labels = { swift: "Swift", kotlin: "Kotlin", ts: "TS", python: "Python", r
 function sync(path, render) {
   const file = fileURLToPath(new URL(path, root));
   const text = fs.readFileSync(file, "utf8");
-  let methods = 0, snippets = 0;
-  const next = render(text, () => sections[methods++], () => sections[snippets++]);
-  if (methods !== sections.length || snippets !== sections.length) {
+  let headings = 0, methods = 0, snippets = 0;
+  const withHeadings = text.replace(/^        title( = |: )".*",\n        subtitle\1".*",\n(?=        entries)/gm, (_, separator) => {
+    const section = sections[headings++];
+    return `        title${separator}${quoted(section.title)},\n        subtitle${separator}${quoted(section.sub)},\n`;
+  });
+  const next = render(withHeadings, () => sections[methods++], () => sections[snippets++]);
+  if (headings !== sections.length || methods !== sections.length || snippets !== sections.length) {
     throw new Error(`Cannot locate all API sections in ${path}`);
   }
   if (text === next) return;

@@ -14,7 +14,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
-import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.LanAutoSwitch
@@ -365,7 +365,7 @@ class DemoApp : Application() {
             .put("vy", String.format(Locale.US, "%.4f", vy).toDouble())
             .put("ts", ts)
             .toString()
-        Connekt.channel("game_in").post(body)
+        ConnektClient.channel("game_in").post(body)
     }
 
     fun sendArenaCharge(value: Float) {
@@ -375,7 +375,7 @@ class DemoApp : Application() {
             .put("v", String.format(Locale.US, "%.2f", value.coerceIn(0f, 1f)).toDouble())
             .put("ts", ts)
             .toString()
-        Connekt.channel("game_in").post(body)
+        ConnektClient.channel("game_in").post(body)
     }
 
     fun sendArenaFire(power: Float) {
@@ -385,12 +385,12 @@ class DemoApp : Application() {
             .put("p", String.format(Locale.US, "%.2f", power.coerceIn(0f, 1f)).toDouble())
             .put("ts", ts)
             .toString()
-        Connekt.channel("game_in").post(body)
+        ConnektClient.channel("game_in").post(body)
     }
 
     fun sendArenaCtl(action: String) {
         val body = JSONObject().put("k", "ctl").put("a", action).toString()
-        Connekt.channel("game_in").post(body)
+        ConnektClient.channel("game_in").post(body)
     }
 
     private val _pongState = MutableStateFlow(PongSnapshot())
@@ -405,18 +405,18 @@ class DemoApp : Application() {
             .put("p", String.format(Locale.US, "%.4f", pos.coerceIn(0.05f, 0.95f)).toDouble())
             .put("ts", ts)
             .toString()
-        Connekt.channel("pong_in").post(body)
+        ConnektClient.channel("pong_in").post(body)
     }
 
     fun sendPongSmash() {
         val ts = android.os.SystemClock.elapsedRealtime() % 1_000_000L
         val body = JSONObject().put("k", "smash").put("ts", ts).toString()
-        Connekt.channel("pong_in").post(body)
+        ConnektClient.channel("pong_in").post(body)
     }
 
     fun sendPongCtl(action: String) {
         val body = JSONObject().put("k", "ctl").put("a", action).toString()
-        Connekt.channel("pong_in").post(body)
+        ConnektClient.channel("pong_in").post(body)
     }
 
     @Volatile
@@ -432,7 +432,7 @@ class DemoApp : Application() {
     fun broadcastTheme(dark: Boolean) {
         currentDarkTheme = dark
         val body = JSONObject().put("theme", if (dark) "dark" else "light").toString()
-        Connekt.channel("theme_sync").postTo(Target.ALL, body)
+        ConnektClient.channel("theme_sync").postTo(Target.ALL, body)
     }
 
     fun clearHubFeed() {
@@ -464,16 +464,16 @@ class DemoApp : Application() {
         }
         _hubSubChannel.value = cleaned
         hubSubscription = if (cleaned == "*") {
-            Connekt.onAnyMessage { msg -> recordHubSubMessage(msg.src, msg.channel, msg.text) }
+            ConnektClient.onAnyMessage { msg -> recordHubSubMessage(msg.src, msg.channel, msg.text) }
         } else {
-            Connekt.channel(cleaned).onMessage { msg -> recordHubSubMessage(msg.src, msg.channel, msg.text) }
+            ConnektClient.channel(cleaned).onMessage { msg -> recordHubSubMessage(msg.src, msg.channel, msg.text) }
         }
     }
 
     suspend fun hubSend(target: String, channel: String, text: String): Boolean {
         val ch = channel.trim().ifBlank { "chat" }
         return try {
-            Connekt.channel(ch).sendTo(target, text)
+            ConnektClient.channel(ch).sendTo(target, text)
             val label = resolvePeerLabel(target)
             recordLog(LogDirection.OUT_DATA, ch, target, text.take(160), text.toByteArray().size.toLong())
             val item = HubFeedItem(
@@ -506,7 +506,7 @@ class DemoApp : Application() {
         val label = resolvePeerLabel(target)
         val startNs = System.nanoTime()
         return try {
-            val resp = Connekt.channel(ch).requestTo(target, text, timeoutMs = 6_000L)
+            val resp = ConnektClient.channel(ch).requestTo(target, text, timeoutMs = 6_000L)
             val ms = (System.nanoTime() - startNs) / 1_000_000.0
             recordLog(LogDirection.OUT_REQ, ch, target, "Reply (${String.format(Locale.US, "%.1f", ms)}ms): ${resp.text.take(140)}", resp.size.toLong())
             val item = HubFeedItem(
@@ -607,7 +607,7 @@ class DemoApp : Application() {
             var windowBytes = 0L
             var seq = 0L
             try {
-                Connekt.channel("video_stream").openStream(to = targets, meta = meta).writeToEnd { out ->
+                ConnektClient.channel("video_stream").openStream(to = targets, meta = meta).writeToEnd { out ->
                     for (frame in queue) {
                         val packet = LiveFrameCodec.encode(frame.jpegBytes, frame.posMs, frame.durMs)
                         out.write(packet)
@@ -666,9 +666,9 @@ class DemoApp : Application() {
     fun displayNameFor(peerId: String, fallback: String = ""): String {
         if (peerId == Target.PC) return "PC Hub"
         if (peerId == Target.ALL) return "All"
-        if (peerId == Connekt.peerId) return _myName.value
+        if (peerId == ConnektClient.peerId) return _myName.value
         _peerAliases.value[peerId]?.takeIf { it.isNotBlank() }?.let { return it }
-        Connekt.peers.value.firstOrNull { it.peerId == peerId }?.appName?.takeIf { it.isNotBlank() }?.let { return it }
+        ConnektClient.peers.value.firstOrNull { it.peerId == peerId }?.appName?.takeIf { it.isNotBlank() }?.let { return it }
         return fallback.ifBlank { peerId }
     }
 
@@ -695,7 +695,7 @@ class DemoApp : Application() {
             if (benchMode != null) put("bench_mode", benchMode)
             if (apiLang != null) put("api_lang", apiLang)
         }
-        Connekt.channel("scene_sync").postTo(Target.ALL, obj.toString())
+        ConnektClient.channel("scene_sync").postTo(Target.ALL, obj.toString())
     }
 
     fun broadcastScene(scene: MiniAppScene) {
@@ -708,7 +708,7 @@ class DemoApp : Application() {
             put("state", state)
             put("from", _myName.value)
         }
-        Connekt.channel("bench_sync").postTo(target, obj.toString())
+        ConnektClient.channel("bench_sync").postTo(target, obj.toString())
     }
 
     private fun recordInboundBenchPacket(srcPeerId: String, byteLen: Int, mode: String, crcOk: Boolean) {
@@ -765,7 +765,7 @@ class DemoApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        Connekt.init(this) {
+        ConnektClient.init(this) {
             appId = BuildConfig.HUB_APP_ID.ifEmpty { null }
             enableAdb = BuildConfig.HUB_ADB
             enableLan = BuildConfig.HUB_LAN
@@ -777,7 +777,7 @@ class DemoApp : Application() {
         }
 
         // Auto-deduplicate random English names across all connected peers.
-        Connekt.channel("peer_alias").onMessage { msg ->
+        ConnektClient.channel("peer_alias").onMessage { msg ->
             val obj = runCatching { JSONObject(msg.text) }.getOrNull() ?: return@onMessage
             val pid = obj.optString("peer_id", msg.src).ifBlank { msg.src }
             val name = obj.optString("name", "").trim()
@@ -786,26 +786,26 @@ class DemoApp : Application() {
             }
         }
         appScope.launch {
-            Connekt.peers.collect { list ->
+            ConnektClient.peers.collect { list ->
                 val mine = _myName.value
-                val others = list.filter { it.peerId != Connekt.peerId }
+                val others = list.filter { it.peerId != ConnektClient.peerId }
                 val used = others.map { p ->
                     (_peerAliases.value[p.peerId] ?: p.appName).trim()
                 }.filter { it.isNotEmpty() }.toSet()
                 val conflict = others.any { p ->
                     val otherName = (_peerAliases.value[p.peerId] ?: p.appName).trim()
-                    otherName.equals(mine, ignoreCase = true) && Connekt.peerId > p.peerId
+                    otherName.equals(mine, ignoreCase = true) && ConnektClient.peerId > p.peerId
                 }
                 if (conflict) {
                     val fresh = PeerNames.pickRandom(used + mine)
                     _myName.value = fresh
-                    _peerAliases.update { it + (Connekt.peerId to fresh) }
-                    val body = JSONObject().put("peer_id", Connekt.peerId).put("name", fresh).toString()
-                    Connekt.channel("peer_alias").postTo(Target.ALL, body)
-                } else if (_peerAliases.value[Connekt.peerId] == mine) {
+                    _peerAliases.update { it + (ConnektClient.peerId to fresh) }
+                    val body = JSONObject().put("peer_id", ConnektClient.peerId).put("name", fresh).toString()
+                    ConnektClient.channel("peer_alias").postTo(Target.ALL, body)
+                } else if (_peerAliases.value[ConnektClient.peerId] == mine) {
                     // Re-broadcast renamed alias when peers join so newcomers stay in sync.
-                    val body = JSONObject().put("peer_id", Connekt.peerId).put("name", mine).toString()
-                    Connekt.channel("peer_alias").postTo(Target.ALL, body)
+                    val body = JSONObject().put("peer_id", ConnektClient.peerId).put("name", mine).toString()
+                    ConnektClient.channel("peer_alias").postTo(Target.ALL, body)
                 }
             }
         }
@@ -813,17 +813,17 @@ class DemoApp : Application() {
         recordLog(
             direction = LogDirection.SYSTEM,
             channel = "init",
-            peer = Connekt.peerId,
-            summary = "SDK initialized as ${_myName.value} (${Connekt.peerId})",
+            peer = ConnektClient.peerId,
+            summary = "SDK initialized as ${_myName.value} (${ConnektClient.peerId})",
         )
 
         // Ember Arena 30Hz state stream from PC authoritative physics engine.
-        Connekt.channel("game_state").onMessage { msg ->
+        ConnektClient.channel("game_state").onMessage { msg ->
             val nowEl = android.os.SystemClock.elapsedRealtime()
             val snap = ArenaSnapshot.parse(
                 json = msg.text,
                 seq = arenaSeq.getAndIncrement(),
-                myPeerId = Connekt.peerId,
+                myPeerId = ConnektClient.peerId,
                 nowElapsedMs = nowEl,
                 prevRtt = _arenaState.value.rttMs,
             )
@@ -833,12 +833,12 @@ class DemoApp : Application() {
         }
 
         // Neon Pong 50Hz state stream from PC authoritative physics engine.
-        Connekt.channel("pong_state").onMessage { msg ->
+        ConnektClient.channel("pong_state").onMessage { msg ->
             val nowEl = android.os.SystemClock.elapsedRealtime()
             val snap = PongSnapshot.parse(
                 json = msg.text,
                 seq = pongSeq.getAndIncrement(),
-                myPeerId = Connekt.peerId,
+                myPeerId = ConnektClient.peerId,
                 nowElapsedMs = nowEl,
                 prevRtt = _pongState.value.rttMs,
             )
@@ -848,7 +848,7 @@ class DemoApp : Application() {
         }
 
         // Observe all incoming unidirectional DATA messages.
-        Connekt.onAnyMessage { msg ->
+        ConnektClient.onAnyMessage { msg ->
             if (msg.channel == "game_state" || msg.channel == "game_in" || msg.channel == "pong_state" || msg.channel == "pong_in") return@onAnyMessage
             val byteLen = msg.bytes.size
             val preview = if (byteLen <= 4096) {
@@ -866,7 +866,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 1: echo back payload with this app's flavor prefix.
-        Connekt.channel("echo").onRequest { req ->
+        ConnektClient.channel("echo").onRequest { req ->
             recordLog(
                 direction = LogDirection.IN_REQ,
                 channel = "echo",
@@ -878,19 +878,19 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 2: return live Android device & app metadata.
-        Connekt.channel("device_info").onRequest { req ->
+        ConnektClient.channel("device_info").onRequest { req ->
             recordLog(
                 direction = LogDirection.IN_REQ,
                 channel = "device_info",
                 peer = req.src,
                 summary = "Requested device metadata",
             )
-            val state = Connekt.state.value
+            val state = ConnektClient.state.value
             val activeTransport = (state as? ConnectionState.Connected)?.activeTransport?.wireName ?: "none"
             val transports = (state as? ConnectionState.Connected)?.allTransports?.map { it.wireName }.orEmpty()
             val json = JSONObject().apply {
                 put("label", BuildConfig.DEMO_LABEL)
-                put("peer_id", Connekt.peerId)
+                put("peer_id", ConnektClient.peerId)
                 put("package_name", packageName)
                 put("model", Build.MODEL)
                 put("manufacturer", Build.MANUFACTURER)
@@ -902,7 +902,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 3: peer-to-peer relay test calling `echo` on another peer through PC Hub.
-        Connekt.channel("relay_test").onRequest { req ->
+        ConnektClient.channel("relay_test").onRequest { req ->
             val obj = JSONObject(req.text)
             val target = obj.getString("target")
             val text = obj.optString("text", "ping-from-${BuildConfig.DEMO_LABEL}")
@@ -912,7 +912,7 @@ class DemoApp : Application() {
                 peer = req.src,
                 summary = "Relaying echo to $target: '$text'",
             )
-            val peerResp = Connekt.channel("echo").requestTo(target, text, timeoutMs = 4_000L)
+            val peerResp = ConnektClient.channel("echo").requestTo(target, text, timeoutMs = 4_000L)
             recordLog(
                 direction = LogDirection.OUT_REQ,
                 channel = "echo",
@@ -924,8 +924,8 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 4: trigger pushing a unidirectional DATA log back to PC.
-        Connekt.channel("trigger_log").onRequest { req ->
-            Connekt.channel("log").send("${BuildConfig.DEMO_LABEL}:${req.text}")
+        ConnektClient.channel("trigger_log").onRequest { req ->
+            ConnektClient.channel("log").send("${BuildConfig.DEMO_LABEL}:${req.text}")
             recordLog(
                 direction = LogDirection.OUT_DATA,
                 channel = "log",
@@ -936,7 +936,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 5: benchmark sink verifying byte length and IEEE 802.3 CRC32 (up to 8 MB+).
-        Connekt.channel("bench_sink").onRequest { req ->
+        ConnektClient.channel("bench_sink").onRequest { req ->
             val bytes = req.bytes
             val crc = crc32Hex(bytes)
             recordInboundBenchPacket(req.src, bytes.size, "upload", true)
@@ -955,7 +955,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 6: binary benchmark echo returning bytes verbatim.
-        Connekt.channel("bench_echo").onRequest { req ->
+        ConnektClient.channel("bench_echo").onRequest { req ->
             val bytes = req.bytes
             recordInboundBenchPacket(req.src, bytes.size, "roundtrip", true)
             recordLog(
@@ -969,7 +969,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 7: remote control for SSE-style live event stream (`start` / `stop`).
-        Connekt.channel("stream_ctl").onRequest { req ->
+        ConnektClient.channel("stream_ctl").onRequest { req ->
             val raw = req.text.trim()
             var action = raw.lowercase(Locale.US)
             var requestedRate = _streamRateHz.value
@@ -1002,7 +1002,7 @@ class DemoApp : Application() {
 
         // Demo Stream Handler: applies live `streamPolicy` on `meta["mime"]` (accepts or early-rejects),
         // computes streaming CRC32, and saves named files (<= 32 MiB) into cacheDir/connekt_received/.
-        Connekt.channel("stream_demo").onStream { stream ->
+        ConnektClient.channel("stream_demo").onStream { stream ->
             suspend fun recordResult(record: StreamRecord, error: String? = null) {
                 _recentStreams.update { (listOf(record) + it).take(20) }
                 try {
@@ -1143,7 +1143,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 8: return latest received stream summary (for E2E CRC32 & byte-count verification).
-        Connekt.channel("stream_last").onRequest {
+        ConnektClient.channel("stream_last").onRequest {
             val last = _recentStreams.value.firstOrNull()
             val obj = JSONObject().apply {
                 if (last == null) {
@@ -1167,7 +1167,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 9: push a binary stream back to the caller (or custom `target` for P2P/broadcast tests).
-        Connekt.channel("stream_push").onRequest { req ->
+        ConnektClient.channel("stream_push").onRequest { req ->
             val obj = runCatching { JSONObject(req.text.ifBlank { "{}" }) }.getOrDefault(JSONObject())
             val kind = obj.optString("kind", "synthetic")
             val channel = obj.optString("channel", "stream_demo").ifBlank { "stream_demo" }
@@ -1184,7 +1184,7 @@ class DemoApp : Application() {
                 val targets = if (dst.contains(",")) dst.split(",").map { it.trim() }.filter { it.isNotEmpty() } else listOf(dst)
                 var sent = 0L
                 withContext(Dispatchers.IO) {
-                    Connekt.channel(channel).openStream(to = targets, meta = meta).writeToEnd { out ->
+                    ConnektClient.channel(channel).openStream(to = targets, meta = meta).writeToEnd { out ->
                         for (idx in 0 until frames) {
                             val jpeg = renderLiveTestJpegFrame(idx, frames)
                             val packet = LiveFrameCodec.encode(jpeg, idx * 1000, frames * 1000)
@@ -1245,7 +1245,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 10: return File Drop history on this peer (for live E2E verification).
-        Connekt.channel("file_drop_list").onRequest {
+        ConnektClient.channel("file_drop_list").onRequest {
             val arr = JSONArray()
             _fileDropItems.value.forEach { it ->
                 arr.put(
@@ -1263,7 +1263,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 11: return live Video Stream status (for live E2E verification).
-        Connekt.channel("video_stream_status").onRequest {
+        ConnektClient.channel("video_stream_status").onRequest {
             val s = _videoStreamState.value
             val obj = JSONObject().apply {
                 put("session_id", s.sessionId)
@@ -1282,7 +1282,7 @@ class DemoApp : Application() {
         }
 
         // Video Stream receiver (`video_stream` channel): real-time live frame decoder (zero MediaPlayer).
-        Connekt.channel("video_stream").onStream { stream ->
+        ConnektClient.channel("video_stream").onStream { stream ->
             val rawName = stream.meta["filename"].orEmpty().trim()
             val safeName = sanitizeFileName(rawName, "live_video")
             val fromLabel = resolvePeerLabel(stream.src)
@@ -1361,8 +1361,8 @@ class DemoApp : Application() {
         }
 
         // Cross-device full navigation & feature sync (`scene_sync` channel, silent).
-        Connekt.channel("scene_sync").onMessage { msg ->
-            if (msg.src == Connekt.peerId) return@onMessage
+        ConnektClient.channel("scene_sync").onMessage { msg ->
+            if (msg.src == ConnektClient.peerId) return@onMessage
             val obj = runCatching { JSONObject(msg.text) }.getOrNull() ?: return@onMessage
             val tabWire = obj.optString("tab", "").ifBlank { null }
             val sceneId = obj.optString("scene", "")
@@ -1387,8 +1387,8 @@ class DemoApp : Application() {
         }
 
         // Bench live start/stop sync (`bench_sync` channel): receiver displays live metrics and restores on stop.
-        Connekt.channel("bench_sync").onMessage { msg ->
-            if (msg.src == Connekt.peerId) return@onMessage
+        ConnektClient.channel("bench_sync").onMessage { msg ->
+            if (msg.src == ConnektClient.peerId) return@onMessage
             val obj = runCatching { JSONObject(msg.text) }.getOrNull() ?: return@onMessage
             val kind = obj.optString("kind", "")
             val st = obj.optString("state", "")
@@ -1406,8 +1406,8 @@ class DemoApp : Application() {
         }
 
         // Cross-device theme sync (`theme_sync` channel): toggling dark/light updates every connected device silently.
-        Connekt.channel("theme_sync").onMessage { msg ->
-            if (msg.src == Connekt.peerId) return@onMessage
+        ConnektClient.channel("theme_sync").onMessage { msg ->
+            if (msg.src == ConnektClient.peerId) return@onMessage
             val theme = runCatching { JSONObject(msg.text).optString("theme", "") }.getOrDefault("")
             if (theme != "dark" && theme != "light") return@onMessage
             val dark = theme == "dark"
@@ -1420,7 +1420,7 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 12b: remote control for continuous throughput benchmark (for live E2E verification).
-        Connekt.channel("bench_ctl").onRequest { req ->
+        ConnektClient.channel("bench_ctl").onRequest { req ->
             val obj = runCatching { JSONObject(req.text.ifBlank { "{}" }) }.getOrDefault(JSONObject())
             val act = obj.optString("action", "stop")
             val dst = obj.optString("target", Target.PC).ifBlank { Target.PC }
@@ -1434,10 +1434,10 @@ class DemoApp : Application() {
         }
 
         // Demo RPC 12: return live UI, theme, name, transport & bench state (for live E2E verification).
-        Connekt.channel("theme_state").onRequest {
+        ConnektClient.channel("theme_state").onRequest {
             val rx = _liveEventsRx.value
             val inBench = _inboundBench.value
-            val conn = Connekt.state.value as? ConnectionState.Connected
+            val conn = ConnektClient.state.value as? ConnectionState.Connected
             val obj = JSONObject().apply {
                 put("dark", currentDarkTheme)
                 put("my_name", _myName.value)
@@ -1447,7 +1447,7 @@ class DemoApp : Application() {
                 put("api_lang", curApiLangWire)
                 put("active_transport", conn?.activeTransport?.wireName ?: "")
                 put("all_transports", JSONArray(conn?.allTransports?.map { it.wireName }.orEmpty()))
-                put("cached_lan_urls", JSONArray(Connekt.transports.cachedLanUrls()))
+                put("cached_lan_urls", JSONArray(ConnektClient.transports.cachedLanUrls()))
                 put("rx_active", rx.active)
                 put("rx_total", rx.total)
                 put("rx_hz", rx.rateHz)
@@ -1463,8 +1463,8 @@ class DemoApp : Application() {
         }
 
         // Live Events receiver (`live_events` channel): displays real-time incoming events and auto-restores on idle.
-        Connekt.channel("live_events").onMessage { msg ->
-            if (msg.src == Connekt.peerId) return@onMessage
+        ConnektClient.channel("live_events").onMessage { msg ->
+            if (msg.src == ConnektClient.peerId) return@onMessage
             val fromLabel = resolvePeerLabel(msg.src)
             val obj = runCatching { JSONObject(msg.text) }.getOrNull()
             val seq = obj?.optLong("seq", 0L) ?: 0L
@@ -1510,7 +1510,7 @@ class DemoApp : Application() {
         }
 
         // File Drop receiver (`file_drop` channel): streams directly to Download/Connekt/ with O(1) memory.
-        Connekt.channel("file_drop").onStream { stream ->
+        ConnektClient.channel("file_drop").onStream { stream ->
             val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
             val rawName = stream.meta["filename"].orEmpty().trim()
             val safeName = sanitizeFileName(rawName, "file_${stream.streamId}.bin")
@@ -1577,7 +1577,7 @@ class DemoApp : Application() {
     @Synchronized
     fun setToggleHandlerEnabled(enabled: Boolean) {
         if (enabled && toggleSubscription == null) {
-            toggleSubscription = Connekt.channel("toggle_test").onRequest { req ->
+            toggleSubscription = ConnektClient.channel("toggle_test").onRequest { req ->
                 recordLog(
                     direction = LogDirection.IN_REQ,
                     channel = "toggle_test",
@@ -1656,7 +1656,7 @@ class DemoApp : Application() {
                     put("load", load)
                 }.toString()
 
-                val posted = Connekt.channel("live_events").postTo(target, payloadJson)
+                val posted = ConnektClient.channel("live_events").postTo(target, payloadJson)
                 if (posted) {
                     _streamSentCount.update { it + 1 }
                     if (seq % 3L == 1L) {
@@ -1728,7 +1728,7 @@ class DemoApp : Application() {
                 while (isActive) {
                     val transport = currentTransportLabel()
                     val t0 = System.nanoTime()
-                    val resp = Connekt.channel(mode.channel).requestTo(
+                    val resp = ConnektClient.channel(mode.channel).requestTo(
                         to = target,
                         data = payload,
                         timeoutMs = 15_000L,
@@ -1830,7 +1830,7 @@ class DemoApp : Application() {
                 val transport = currentTransportLabel()
 
                 val startNs = System.nanoTime()
-                val resp = Connekt.channel(mode.channel).requestTo(
+                val resp = ConnektClient.channel(mode.channel).requestTo(
                     to = target,
                     data = payload,
                     timeoutMs = 30_000L,
@@ -2089,7 +2089,7 @@ class DemoApp : Application() {
                 }
                 val startNs = System.nanoTime()
                 var sent = 0L
-                val out = Connekt.channel("file_drop").openStream(to = targets, meta = meta)
+                val out = ConnektClient.channel("file_drop").openStream(to = targets, meta = meta)
                 try {
                     val input = contentResolver.openInputStream(uri)
                         ?: throw IllegalStateException("Cannot read selected file")
@@ -2172,7 +2172,7 @@ class DemoApp : Application() {
     }
 
     private fun currentTransportLabel(): String {
-        val state = Connekt.state.value
+        val state = ConnektClient.state.value
         return (state as? ConnectionState.Connected)?.activeTransport?.wireName ?: "offline"
     }
 
@@ -2209,7 +2209,7 @@ class DemoApp : Application() {
             typeface = Typeface.MONOSPACE
         }
         canvas.drawText("STREAMED OVER ${currentTransportLabel().uppercase(Locale.US)}", 36f, 144f, badgePaint)
-        canvas.drawText("peer: ${Connekt.peerId.take(32)}", 36f, 170f, subPaint)
+        canvas.drawText("peer: ${ConnektClient.peerId.take(32)}", 36f, 170f, subPaint)
         canvas.drawText("time: ${nowTimestamp()}", 36f, 194f, subPaint)
 
         val out = ByteArrayOutputStream()

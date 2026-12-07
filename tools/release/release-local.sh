@@ -4,11 +4,11 @@
 # Builds, packages, publishes LOCALLY (never pushes to remote registries), and verifies
 # every SDK artifact from an isolated clean consumer outside this repository:
 #   1. Version consistency & SDK purity gate (zero Demo contamination)
-#   2. Rust: connekt-core .crate + connekt-hub (full & headless) release binaries
+#   2. Rust: connekt-hub .crate + connekt-hub (full & headless) release binaries
 #   3. Android: MavenLocal (~/.m2) + local Maven staging (.aar, -sources.jar, .pom)
 #   4. iOS: Standalone SwiftPM package + external Swift consumer test + PrivacyInfo check
-#   5. npm: @connekt/client .tgz tarball + clean external npm install + E2E smoke test
-#   6. Python: connekt .whl + .tar.gz + clean external venv install + E2E smoke test
+#   5. npm: Hub, Client and host runtime tarballs, clean installs and live checks
+#   6. Python: connekt-hub platform wheel + clean external venv install + E2E smoke test
 
 set -euo pipefail
 unset PYTHONOPTIMIZE  # The verification scripts use Python assertions.
@@ -59,90 +59,38 @@ echo "=================================================================="
 # ------------------------------------------------------------------
 echo ""
 echo "==> [1/6] Checking version consistency and core SDK purity..."
-python3 - "$ROOT_DIR" "$VERSION" <<'PY'
-import json, pathlib, re, sys
-
-root = pathlib.Path(sys.argv[1])
-expected = sys.argv[2]
-
-checks = [
-    ("server/Cargo.toml", r'^version\s*=\s*"([^"]+)"'),
-    ("clients/android/gradle.properties", r'^CONNEKT_VERSION\s*=\s*([^\s]+)'),
-    ("clients/python/pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
-    ("clients/python/connekt/__init__.py", r'^__version__\s*=\s*"([^"]+)"'),
-    ("clients/ios/Sources/Connekt/Internal/Frame.swift", r'static let sdkVersion:\s*String\s*=\s*"([^"]+)"'),
-    ("clients/android/connekt-sdk/src/main/java/dev/mobra/connekt/protocol/Messages.kt", r'val sdkVersion:\s*String\s*=\s*"([^"]+)"'),
-    ("clients/js/src/peer.ts", r'^const SDK_VERSION\s*=\s*"([^"]+)"'),
-]
-
-for rel, pat in checks:
-    text = (root / rel).read_text(encoding="utf-8")
-    m = re.search(pat, text, re.MULTILINE)
-    assert m, f"Could not find version in {rel}"
-    actual = m.group(1)
-    assert actual == expected, f"Version mismatch in {rel}: {actual} != {expected}"
-
-pkg = json.loads((root / "clients/js/package.json").read_text(encoding="utf-8"))
-assert pkg["version"] == expected, f"Version mismatch in clients/js/package.json: {pkg['version']} != {expected}"
-
-# Purity gate: core SDK production source trees must have ZERO Demo contamination.
-sdk_dirs = [
-    "server/connekt-core/src",
-    "clients/android/connekt-sdk/src/main",
-    "clients/android/connekt-sdk-no-op/src/main",
-    "clients/ios/Sources",
-    "clients/js/src",
-    "clients/python/connekt",
-]
-forbidden = re.compile(
-    r"\b(ember_arena|neon_pong|file_drop|video_stream|scene_sync|theme_sync|ADBF|demo\.appa|demo\.appb)\b"
-)
-violations = []
-for rel in sdk_dirs:
-    base = root / rel
-    for f in base.rglob("*"):
-        if f.is_file() and f.suffix in {".rs", ".kt", ".swift", ".ts", ".py", ".xml", ".pro"}:
-            for lineno, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
-                if forbidden.search(line):
-                    violations.append(f"{f.relative_to(root)}:{lineno}: {line.strip()[:80]}")
-
-if violations:
-    print("SDK PURITY VIOLATION:\n" + "\n".join(violations), file=sys.stderr)
-    sys.exit(1)
-
-print(f"OK: All {len(checks) + 1} package and SDK versions match v{expected}; 0 Demo references in 6 core SDK trees.")
-PY
+python3 -B "$ROOT_DIR/tools/release/check_versions.py"
 
 # ------------------------------------------------------------------
-# [2/6] Rust: connekt-core .crate + connekt-hub full & headless release binaries
+# [2/6] Rust: connekt-hub .crate + connekt-hub full & headless release binaries
 # ------------------------------------------------------------------
 echo ""
-echo "==> [2/6] Packaging Rust connekt-core crate and building full + headless connekt-hub binaries..."
+echo "==> [2/6] Packaging Rust connekt-hub crate and building full + headless connekt-hub binaries..."
 
 node "$ROOT_DIR/tools/release/build-js.mjs"
 
-cargo package --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-core --allow-dirty --no-verify
-CRATE_FILE="$ROOT_DIR/server/target/package/connekt-core-${VERSION}.crate"
+cargo package --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-hub --allow-dirty
+CRATE_FILE="$ROOT_DIR/server/target/package/connekt-hub-${VERSION}.crate"
 test -f "$CRATE_FILE"
 cp "$CRATE_FILE" "$STAGE_DIR/rust/"
 
-if tar -tzf "$STAGE_DIR/rust/connekt-core-${VERSION}.crate" | grep -q "examples/"; then
-  echo "ERROR: connekt-core.crate unexpectedly contains examples/" >&2
+if tar -tzf "$STAGE_DIR/rust/connekt-hub-${VERSION}.crate" | grep -q "examples/"; then
+  echo "ERROR: connekt-hub.crate unexpectedly contains examples/" >&2
   exit 1
 fi
 
 # Build full release binary (with web-ui)
-cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-hub --release
+cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-runtime --release
 FULL_BIN="$STAGE_DIR/rust/connekt-hub-${HOST_OS}-${HOST_ARCH}"
 cp "$ROOT_DIR/server/target/release/connekt-hub" "$FULL_BIN"
 
-# Build headless pure Sidecar release binary (--no-default-features)
-cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-hub --release --no-default-features
+# Build the Headless Hub bundled with the SDKs.
+cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-runtime --release --no-default-features
 HEADLESS_BIN="$STAGE_DIR/rust/connekt-hub-headless-${HOST_OS}-${HOST_ARCH}"
 cp "$ROOT_DIR/server/target/release/connekt-hub" "$HEADLESS_BIN"
 
 # Rebuild full release binary last so server/target/release/connekt-hub stays full-featured
-cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-hub --release >/dev/null
+cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-runtime --release >/dev/null
 
 python3 - "$HEADLESS_BIN" "$VERSION" <<'PY'
 import json, subprocess, sys, urllib.error, urllib.request
@@ -177,10 +125,10 @@ try:
         assert health["web_ui"] is False
         assert health["version"] == expected_ver
 
-    with urllib.request.urlopen(f"{base}/sdk/connekt-peer.js", timeout=3) as resp:
+    with urllib.request.urlopen(f"{base}/sdk/connekt-client.js", timeout=3) as resp:
         assert resp.status == 200
         js = resp.read().decode("utf-8")
-        assert "ConnektPeer" in js
+        assert "ConnektClient" in js
 
     for blocked in ("/", "/m", "/demo/renderers.js", "/sdk/connekt-renderers.js"):
         try:
@@ -195,7 +143,7 @@ finally:
     except subprocess.TimeoutExpired:
         proc.kill()
 
-print("OK: Headless connekt-hub release binary verified (health=ok, web_ui=false, /sdk/connekt-peer.js=200, demo routes=404).")
+print("OK: Headless connekt-hub release binary verified (health=ok, web_ui=false, /sdk/connekt-client.js=200, demo routes=404).")
 PY
 
 # ------------------------------------------------------------------
@@ -204,60 +152,7 @@ PY
 echo ""
 echo "==> [3/6] Publishing Android SDKs to MavenLocal & local staging repo and verifying AAR/POM..."
 
-"$ROOT_DIR/clients/android/gradlew" -p "$ROOT_DIR/clients/android" \
-  "-Dmaven.repo.local=$MAVEN_REPO" \
-  :connekt-sdk:publishToMavenLocal \
-  :connekt-sdk-no-op:publishToMavenLocal \
-  :connekt-sdk:publishMavenPublicationToLocalStagingRepository \
-  :connekt-sdk-no-op:publishMavenPublicationToLocalStagingRepository \
-  "-PCONNEKT_VERSION=$VERSION" \
-  "-PconnektStagingDir=$STAGE_DIR/maven" \
-  --no-daemon
-
-python3 - "$MAVEN_REPO" "$STAGE_DIR/maven" "$VERSION" <<'PY'
-import pathlib, sys, xml.etree.ElementTree as ET, zipfile
-
-m2 = pathlib.Path(sys.argv[1])
-staged = pathlib.Path(sys.argv[2])
-ver = sys.argv[3]
-
-for repo_name, repo in (("mavenLocal", m2), ("localStaging", staged)):
-    for artifact in ("connekt-sdk", "connekt-sdk-no-op"):
-        base = repo / "dev" / "mobra" / "connekt" / artifact / ver
-        aar = base / f"{artifact}-{ver}.aar"
-        src_jar = base / f"{artifact}-{ver}-sources.jar"
-        doc_jar = base / f"{artifact}-{ver}-javadoc.jar"
-        pom = base / f"{artifact}-{ver}.pom"
-        for f in (aar, src_jar, doc_jar, pom):
-            assert f.is_file() and f.stat().st_size > 0, f"Missing {f} in {repo_name}"
-
-        tree = ET.parse(pom)
-        root = tree.getroot()
-        ns = {"m": "http://maven.apache.org/POM/4.0.0"}
-        assert root.findtext("m:groupId", namespaces=ns) == "dev.mobra.connekt"
-        assert root.findtext("m:artifactId", namespaces=ns) == artifact
-        assert root.findtext("m:version", namespaces=ns) == ver
-        assert root.findtext("m:licenses/m:license/m:name", namespaces=ns) == "MIT License"
-        assert root.findtext("m:scm/m:url", namespaces=ns) == "https://github.com/K0ST/Connekt"
-        deps = [d.findtext("m:artifactId", namespaces=ns) for d in root.findall("m:dependencies/m:dependency", namespaces=ns)]
-        assert "demo-app" not in deps
-        if artifact == "connekt-sdk-no-op":
-            assert "kotlinx-coroutines-android" not in deps, f"no-op should not pull coroutines-android: {deps}"
-
-        with zipfile.ZipFile(aar) as zf:
-            names = set(zf.namelist())
-            assert "classes.jar" in names
-            assert "AndroidManifest.xml" in names
-            assert "proguard.txt" in names
-            manifest = zf.read("AndroidManifest.xml").decode("utf-8", errors="replace")
-            if artifact == "connekt-sdk":
-                assert "ConnektInitProvider" in manifest
-            else:
-                assert "ConnektInitProvider" not in manifest
-                assert "uses-permission" not in manifest
-
-print(f"OK: Verified dev.mobra.connekt:connekt-sdk & connekt-sdk-no-op v{ver} in {m2} and local staging (AAR + sources + javadoc + POM).")
-PY
+bash "$ROOT_DIR/tools/release/verify-android.sh" "$MAVEN_REPO" "$STAGE_DIR/maven" "$VERSION"
 
 # ------------------------------------------------------------------
 # [4/6] iOS: Stage clean SwiftPM package & verify via external Swift consumer
@@ -288,11 +183,11 @@ let package = Package(
     targets: [
         .target(
             name: "ConsumerApp",
-            dependencies: [.product(name: "Connekt", package: "Connekt-${VERSION}")]
+            dependencies: [.product(name: "ConnektClient", package: "Connekt-${VERSION}")]
         ),
         .target(
             name: "NoOpConsumerApp",
-            dependencies: [.product(name: "ConnektNoOp", package: "Connekt-${VERSION}")]
+            dependencies: [.product(name: "ConnektClientNoOp", package: "Connekt-${VERSION}")]
         ),
         .testTarget(
             name: "ConsumerTests",
@@ -303,7 +198,7 @@ let package = Package(
 EOF
 
   cat > "$SWIFT_CONSUMER/Sources/ConsumerApp/App.swift" <<'EOF'
-import Connekt
+import ConnektClient
 
 public func verifyConnektApi() -> Bool {
     let payload = Payload.of("hello")
@@ -313,12 +208,12 @@ public func verifyConnektApi() -> Bool {
 EOF
 
   cat > "$SWIFT_CONSUMER/Sources/NoOpConsumerApp/NoOpApp.swift" <<'EOF'
-import ConnektNoOp
+import ConnektClientNoOp
 
 public func verifyNoOpApi() -> Bool {
     let payload = Payload.of("noop")
-    let ch = Connekt.channel("demo")
-    return payload.text == "noop" && !ch.post("ignored") && !Connekt.isConnected
+    let ch = ConnektClient.channel("demo")
+    return payload.text == "noop" && !ch.post("ignored") && !ConnektClient.isConnected
 }
 EOF
 
@@ -342,125 +237,30 @@ EOF
     echo "ERROR: PrivacyInfo.xcprivacy missing from built SwiftPM Connekt bundle" >&2
     exit 1
   fi
-  echo "OK: External SwiftPM consumer built & tested Connekt + ConnektNoOp with PrivacyInfo.xcprivacy."
+  echo "OK: External SwiftPM consumer built & tested ConnektClient + ConnektClientNoOp with PrivacyInfo.xcprivacy."
 else
   echo "WARN: swift toolchain not available; skipped external SwiftPM consumer verification."
 fi
 
 # ------------------------------------------------------------------
-# [5/6] npm: Pack @connekt/client .tgz + verify tarball + clean external install & E2E
+# [5/6] npm: Pack for this host and install only the SDK from a temporary registry
 # ------------------------------------------------------------------
 echo ""
-echo "==> [5/6] Packing @connekt/client tarball and verifying clean external npm consumer..."
-
-NPM_TGZ_NAME="$(cd "$ROOT_DIR/clients/js" && npm pack --silent --pack-destination "$STAGE_DIR/npm" | tail -n 1)"
-NPM_TGZ="$STAGE_DIR/npm/$NPM_TGZ_NAME"
-test -f "$NPM_TGZ"
-
-python3 - "$NPM_TGZ" <<'PY'
-import sys, tarfile
-
-tgz = sys.argv[1]
-with tarfile.open(tgz, "r:gz") as tf:
-    names = sorted(tf.getnames())
-
-for forbidden in ("package/src/", "package/test/", "package/types/"):
-    bad = [n for n in names if n.startswith(forbidden)]
-    assert not bad, f"npm tarball must not contain {forbidden}: {bad}"
-
-required = [
-    "package/package.json",
-    "package/README.md",
-    "package/LICENSE",
-    "package/dist/index.js",
-    "package/dist/index.d.ts",
-    "package/dist/peer.js",
-    "package/dist/peer.d.ts",
-    "package/dist/protocol.js",
-    "package/dist/protocol.d.ts",
-    "package/dist/sidecar.js",
-    "package/dist/sidecar.d.ts",
-]
-for req in required:
-    assert req in names, f"npm tarball missing {req}; found: {names}"
-
-print(f"OK: npm tarball {tgz.split('/')[-1]} contains {len(names)} clean files (0 src/test files).")
-PY
-
-NPM_CONSUMER="$TMP_VERIFY_DIR/npm-consumer"
-mkdir -p "$NPM_CONSUMER"
-cat > "$NPM_CONSUMER/package.json" <<'EOF'
-{
-  "name": "connekt-npm-consumer-verify",
-  "private": true,
-  "type": "module"
-}
-EOF
-
-(cd "$NPM_CONSUMER" && npm install --silent --offline --no-audit --no-fund "$NPM_TGZ")
-
-cat > "$NPM_CONSUMER/verify.mjs" <<'EOF'
-import assert from "node:assert/strict";
-import { ConnektClient, Payload as ClientPayload, Target } from "@connekt/client";
-import { ConnektPeer, Payload as PeerPayload } from "@connekt/client/peer";
-import { FrameType, encodeFrame, decodeFrame, makeFrame } from "@connekt/client/protocol";
-import { spawnDaemon } from "@connekt/client/sidecar";
-
-const headlessBin = process.env.CONNEKT_HEADLESS_BIN;
-assert.ok(headlessBin, "CONNEKT_HEADLESS_BIN must be set");
-
-assert.strictEqual(ClientPayload, PeerPayload);
-assert.strictEqual(Target.PC, "pc");
-assert.strictEqual(Target.ALL, "*");
-
-const f = makeFrame({ frameType: FrameType.DATA, headerObj: { ch: "ping" }, payload: new Uint8Array([7, 8]) });
-assert.deepEqual(Array.from(decodeFrame(encodeFrame(f)).payload), [7, 8]);
-
-const managed = await spawnDaemon({
-  binaryPath: headlessBin,
-  noAdb: true,
-  noUsbmux: true,
-  noUdpDiscovery: true,
-  noBonjour: true,
-});
-const peer = new ConnektPeer({ appName: "VerifyPeer", persistIdentity: false, autoReconnect: false });
-try {
-  const health = await managed.client.health();
-  assert.strictEqual(health.status, "ok");
-  assert.strictEqual(health.web_ui, false);
-
-  managed.client.channel("echo").onRequest((req) => `verified:${req.text}`);
-  await peer.connect(managed.ready.device_ws_url);
-  const resp = await peer.channel("echo").request("hello-npm-pkg");
-  assert.strictEqual(resp.text, "verified:hello-npm-pkg");
-
-  const c2 = await ConnektClient.connect({ baseUrl: managed.ready.http_url });
-  try {
-    assert.strictEqual(c2.peers.length, 1);
-  } finally {
-    c2.close();
-  }
-} finally {
-  peer.disconnect();
-  await managed.stop();
-}
-console.log("OK: Installed @connekt/client passed all 4 subpath imports and real headless E2E RPC.");
-EOF
-
-CONNEKT_HEADLESS_BIN="$HEADLESS_BIN" node "$NPM_CONSUMER/verify.mjs"
+echo "==> [5/6] Packing @connekt/hub, @connekt/client and the local Headless Hub..."
+python3 tools/release/npm_packages.py pack "$STAGE_DIR/npm" --headless "$HEADLESS_BIN"
+python3 tools/release/verify-npm.py "$STAGE_DIR/npm" --full-hub "$FULL_BIN"
 
 # ------------------------------------------------------------------
-# [6/6] Python: Build .whl + .tar.gz + clean venv install & E2E smoke test
+# [6/6] Python: Build platform wheel + clean venv install & E2E smoke test
 # ------------------------------------------------------------------
 echo ""
-echo "==> [6/6] Building Python wheel & sdist and verifying clean venv consumer..."
+echo "==> [6/6] Building Python platform wheel and verifying clean venv consumer..."
 
-python3 "$ROOT_DIR/tools/release/build-python.py" "$STAGE_DIR/python"
+python3 "$ROOT_DIR/tools/release/build-python.py" "$STAGE_DIR/python" --headless "$HEADLESS_BIN"
 
-PY_WHL="$STAGE_DIR/python/connekt-${VERSION}-py3-none-any.whl"
-PY_SDIST="$STAGE_DIR/python/connekt-${VERSION}.tar.gz"
-test -f "$PY_WHL"
-test -f "$PY_SDIST"
+WHEELS=("$STAGE_DIR/python/connekt_hub-${VERSION}-py3-none-"*.whl)
+[[ ${#WHEELS[@]} -eq 1 && -f "${WHEELS[0]}" ]]
+PY_WHL="${WHEELS[0]}"
 
 python3 - "$PY_WHL" <<'PY'
 import sys, zipfile
@@ -469,7 +269,7 @@ with zipfile.ZipFile(sys.argv[1]) as zf:
     names = zf.namelist()
 
 assert not any(n.startswith("tests/") for n in names), f"Wheel must not contain tests/: {names}"
-for req in ("connekt/__init__.py", "connekt/client.py", "connekt/sidecar.py"):
+for req in ("connekt_hub/__init__.py", "connekt_hub/hub.py", "connekt_hub/_process.py", "connekt_hub/bin/connekt-hub-headless"):
     assert req in names, f"Wheel missing {req}: {names}"
 assert any(n.endswith(".dist-info/METADATA") for n in names)
 assert any(n.endswith(".dist-info/LICENSE") for n in names)
@@ -480,29 +280,23 @@ PY_VENV="$TMP_VERIFY_DIR/py-venv"
 python3 -m venv "$PY_VENV"
 "$PY_VENV/bin/pip" install --quiet --no-index --no-deps "$PY_WHL"
 
-CONNEKT_HEADLESS_BIN="$HEADLESS_BIN" CONNEKT_EXPECTED_VERSION="$VERSION" "$PY_VENV/bin/python" - <<'PY'
+PATH="" CONNEKT_EXPECTED_VERSION="$VERSION" "$PY_VENV/bin/python" - <<'PY'
 import os
-import connekt
-from connekt import Payload, Target, spawn_daemon
+import connekt_hub
+from connekt_hub import Payload, Target, ConnektHub
 
 expected_ver = os.environ["CONNEKT_EXPECTED_VERSION"]
-assert connekt.__version__ == expected_ver, f"unexpected __version__: {connekt.__version__}"
+assert connekt_hub.__version__ == expected_ver, f"unexpected __version__: {connekt_hub.__version__}"
 assert Target.PC == "pc" and Target.ALL == "*"
 assert Payload.of("ok").text == "ok"
 
-with spawn_daemon(
-    binary_path=os.environ["CONNEKT_HEADLESS_BIN"],
-    no_adb=True,
-    no_usbmux=True,
-    no_udp_discovery=True,
-    no_bonjour=True,
-) as daemon:
-    health = daemon.client.health()
+with ConnektHub.create(usb=False) as hub:
+    health = hub.health()
     assert health["status"] == "ok"
     assert health["web_ui"] is False
     assert health["version"] == expected_ver
 
-print("OK: Installed Python wheel passed clean venv import and real headless Sidecar smoke test.")
+print("OK: Installed Python wheel passed clean venv import and real Hub smoke test.")
 PY
 
 # ------------------------------------------------------------------

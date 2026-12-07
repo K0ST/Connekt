@@ -38,7 +38,7 @@ import dev.mobra.connekt.demo.DemoApp
 import dev.mobra.connekt.demo.HubFeedItem
 import dev.mobra.connekt.demo.LogDirection
 import dev.mobra.connekt.demo.TrafficPulse
-import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.Target
 import dev.mobra.connekt.protocol.ConnectionState
 import dev.mobra.connekt.protocol.PeerInfo
@@ -62,7 +62,7 @@ fun OverviewTab(
 ) {
     val c = ConnektTheme.colors
     val scope = rememberCoroutineScope()
-    val otherPeers = peers.filter { it.peerId != Connekt.peerId }
+    val otherPeers = peers.filter { it.peerId != ConnektClient.peerId }
     val targetAvailable = deliveryTarget(selectedTarget, otherPeers) != null
     val targetLabel = when (selectedTarget) {
         Target.PC -> "PC Hub"
@@ -395,7 +395,7 @@ fun OverviewTab(
                         Text(
                             text = when (state) {
                                 is ConnectionState.Connected -> "Connected (${transportLabel(state.activeTransport.wireName)})"
-                                is ConnectionState.Connecting -> "Connecting to PC daemon..."
+                                is ConnectionState.Connecting -> "Connecting to PC Hub..."
                                 is ConnectionState.Disconnected -> "Offline"
                             },
                             style = ConnektType.label,
@@ -457,7 +457,7 @@ fun OverviewTab(
                                 onClick = {
                                     val url = lanUrl.trim()
                                     if (url.isNotEmpty()) {
-                                        Connekt.transports.connectLan(url)
+                                        ConnektClient.transports.connectLan(url)
                                         app.recordLog(LogDirection.SYSTEM, "transport", "lan", "connectLan($url)")
                                         onNotify("Connecting LAN...")
                                     }
@@ -469,7 +469,7 @@ fun OverviewTab(
                                     danger = true,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
-                                        Connekt.transports.disconnectLan()
+                                        ConnektClient.transports.disconnectLan()
                                         onNotify("LAN disconnected")
                                     },
                                 )

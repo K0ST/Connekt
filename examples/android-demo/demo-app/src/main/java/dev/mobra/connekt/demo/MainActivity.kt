@@ -65,7 +65,7 @@ import dev.mobra.connekt.demo.ui.OverviewTab
 import dev.mobra.connekt.demo.ui.PlaygroundTab
 import dev.mobra.connekt.demo.ui.QrConnectDialog
 import dev.mobra.connekt.demo.ui.Tag
-import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.Target
 import dev.mobra.connekt.protocol.ConnectionState
 import dev.mobra.connekt.protocol.TransportKind
@@ -101,11 +101,11 @@ class MainActivity : ComponentActivity() {
     // Allow passing `--es lan_url ws://...` or `--ez clear_lan_cache true` via `adb shell am start` for testing.
     private fun handleLanIntent(intent: Intent?, app: DemoApp) {
         if (intent?.getBooleanExtra("clear_lan_cache", false) == true) {
-            Connekt.transports.clearLanCache()
+            ConnektClient.transports.clearLanCache()
             app.recordLog(LogDirection.SYSTEM, "transport", "lan", "Cleared cached LAN URLs")
         }
         intent?.getStringExtra("lan_url")?.takeIf { it.isNotBlank() }?.let { url ->
-            Connekt.transports.connectLan(url)
+            ConnektClient.transports.connectLan(url)
             app.recordLog(LogDirection.SYSTEM, "transport", "lan", "connectLan($url)")
         }
     }
@@ -129,8 +129,8 @@ private fun ConnektRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
     }
 
     val myName by app.myName.collectAsState()
-    val state by Connekt.state.collectAsState()
-    val peers by Connekt.peers.collectAsState()
+    val state by ConnektClient.state.collectAsState()
+    val peers by ConnektClient.peers.collectAsState()
     val logs by app.logs.collectAsState()
     val pulses by app.trafficPulses.collectAsState()
     val hubFeed by app.hubFeed.collectAsState()
@@ -264,11 +264,11 @@ private fun ConnektRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         val c = ConnektTheme.colors
         if (showQrDialog) {
             QrConnectDialog(
-                initialUrl = Connekt.transports.cachedLanUrls().firstOrNull().orEmpty(),
+                initialUrl = ConnektClient.transports.cachedLanUrls().firstOrNull().orEmpty(),
                 onDismiss = { showQrDialog = false },
                 onConnectUrl = { url ->
                     showQrDialog = false
-                    Connekt.transports.connectLan(url)
+                    ConnektClient.transports.connectLan(url)
                     app.recordLog(LogDirection.SYSTEM, "transport", "lan", "QR connectLan($url)")
                     Toast.makeText(ctx, "Connecting over Wi-Fi...", Toast.LENGTH_SHORT).show()
                 },

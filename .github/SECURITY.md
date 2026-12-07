@@ -1,7 +1,7 @@
 # Security
 
 Use Connekt for development and testing on trusted devices and networks.
-The Hub accepts local control requests by default, and devices on the LAN can connect to its device endpoint.
+The Hub accepts local control requests by default. Node.js and Python keep browser connections on this computer unless Wi-Fi is enabled. The standalone Demo accepts Client connections from the LAN by default.
 App IDs separate groups but anyone who knows an ID can use it. Keep the Hub off the public internet.
 See the [control settings](../docs/control-api.md) for network access options.
 

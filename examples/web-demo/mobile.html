@@ -861,7 +861,7 @@
             <div class="app-ic"><svg class="i"><use href="#i-inbox"/></svg></div>
             <div>
               <div class="app-name">File Drop</div>
-              <div class="app-desc">0-RTT binary stream photos and files to any peer.</div>
+              <div class="app-desc">Send photos and files to a connected app or browser.</div>
             </div>
           </button>
           <button class="app-card" data-open-scene="video_stream">
@@ -1077,7 +1077,7 @@
 
   <script src="/demo/file-drop.js"></script>
   <script type="module">
-    import { Connekt, Payload, Target } from '/sdk/connekt-peer.js';
+    import { Connekt, Payload, Target } from '/sdk/connekt-client.js';
     import {
       ARENA_COLORS,
       ARENA_R,
@@ -1878,7 +1878,7 @@
       if (pong.raf) { cancelAnimationFrame(pong.raf); pong.raf = 0; }
     }
 
-    // ---------- Register ALL Connekt Peer Handlers BEFORE connect() ----------
+    // ---------- Register ALL Connekt Client Handlers BEFORE connect() ----------
     Connekt.onStateChanged((st) => renderStatus(st));
     Connekt.onPeersChanged((list) => {
       app.peers = list;

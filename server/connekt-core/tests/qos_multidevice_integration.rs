@@ -1,6 +1,6 @@
 use bytes::Bytes;
-use connekt_core::protocol::{read_frame, write_frame, DEFAULT_MAX_PAYLOAD_LEN};
-use connekt_core::{
+use connekt_hub::protocol::{read_frame, write_frame, DEFAULT_MAX_PAYLOAD_LEN};
+use connekt_hub::{
     ConnektHub, ConnectionMeta, Frame, FrameReader, FrameType, FrameWriter, HelloHeader, HubConfig,
     InboundConnection, RouteHeader, StreamMeta, TransportKind, DEFAULT_STREAM_CHUNK_SIZE,
     PEER_BROADCAST, PEER_PC,
@@ -16,7 +16,7 @@ struct DuplexReader<R>(R);
 
 #[async_trait::async_trait]
 impl<R: AsyncRead + Unpin + Send + 'static> FrameReader for DuplexReader<R> {
-    async fn read_frame(&mut self) -> connekt_core::Result<Option<Frame>> {
+    async fn read_frame(&mut self) -> connekt_hub::Result<Option<Frame>> {
         read_frame(&mut self.0, DEFAULT_MAX_PAYLOAD_LEN).await
     }
 }
@@ -30,7 +30,7 @@ struct ThrottledWriter<W> {
 
 #[async_trait::async_trait]
 impl<W: AsyncWrite + Unpin + Send + 'static> FrameWriter for ThrottledWriter<W> {
-    async fn write_frame(&mut self, frame: &Frame) -> connekt_core::Result<()> {
+    async fn write_frame(&mut self, frame: &Frame) -> connekt_hub::Result<()> {
         // Never delay handshake frames so tests connect immediately.
         if frame.frame_type != FrameType::HelloAck {
             if self.blocked {
@@ -45,7 +45,7 @@ impl<W: AsyncWrite + Unpin + Send + 'static> FrameWriter for ThrottledWriter<W> 
         write_frame(&mut self.inner, frame).await
     }
 
-    async fn close(&mut self) -> connekt_core::Result<()> {
+    async fn close(&mut self) -> connekt_hub::Result<()> {
         Ok(())
     }
 }

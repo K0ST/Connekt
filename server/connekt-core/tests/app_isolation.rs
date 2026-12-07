@@ -1,9 +1,9 @@
 use bytes::Bytes;
-use connekt_core::protocol::{
+use connekt_hub::protocol::{
     read_frame, write_frame, CAP_RELIABLE_FAILOVER, DEFAULT_MAX_PAYLOAD_LEN,
 };
-use connekt_core::transport::{app_usb_base_port, into_stream_frame_connection};
-use connekt_core::{ConnectionMeta, ConnektHub, Frame, FrameType, TransportKind};
+use connekt_hub::transport::{app_usb_base_port, into_stream_frame_connection};
+use connekt_hub::{ConnectionMeta, ConnektHub, Frame, FrameType, TransportKind};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::io::{duplex, DuplexStream};

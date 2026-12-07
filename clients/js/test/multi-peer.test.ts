@@ -3,8 +3,8 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { promisify } from "node:util";
-import { ConnektClient, Target } from "../src/index.ts";
-import { BrowserWsAdapter, ConnektError, ConnektPeer } from "../src/peer.ts";
+import { HubControl, Target } from "../src/control.ts";
+import { BrowserWsAdapter, ConnektError, ConnektClient } from "../src/client.ts";
 import { spawnDaemon } from "../src/sidecar.ts";
 
 // Identical package names are intentional. Only the peer ID identifies a recipient.
@@ -14,10 +14,10 @@ async function setup(t: TestContext) {
     noAdb: true, noUsbmux: true, noUdpDiscovery: true, noBonjour: true,
   });
   const links = [new BrowserWsAdapter(), new BrowserWsAdapter(), new BrowserWsAdapter()];
-  const peers = links.map((transportAdapter) => new ConnektPeer({
+  const peers = links.map((transportAdapter) => new ConnektClient({
     packageName: "test.mesh", persistIdentity: false, maxReconnectDelayMs: 100, transportAdapter,
   }));
-  const observer = new ConnektClient({ baseUrl: hub.ready.http_url });
+  const observer = new HubControl({ baseUrl: hub.ready.http_url });
   t.after(async () => {
     observer.close();
     peers.forEach((peer) => peer.disconnect());

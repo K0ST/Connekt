@@ -1,37 +1,34 @@
-"""Zero-dependency Python client SDK for connekt-hub."""
+"""Connekt Hub for Python applications."""
 
-from .client import (
+from ._control import (
     ConnektChannel,
-    ConnektClient,
     ConnektError,
     InboundStream,
     IncomingMessage,
     IncomingRequest,
     OutboundStream,
     Payload,
-    PeerInfo,
     Subscription,
     Target,
     TargetInput,
 )
-from .sidecar import ManagedDaemon, spawn_daemon
+from .hub import ClientChannel, ConnectedClient, ConnektHub
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "__version__",
+    "ClientChannel",
+    "ConnectedClient",
     "ConnektChannel",
-    "ConnektClient",
+    "ConnektHub",
     "ConnektError",
     "InboundStream",
     "IncomingMessage",
     "IncomingRequest",
-    "ManagedDaemon",
     "OutboundStream",
     "Payload",
-    "PeerInfo",
     "Subscription",
     "Target",
     "TargetInput",
-    "spawn_daemon",
 ]

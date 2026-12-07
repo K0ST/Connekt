@@ -9,34 +9,34 @@ let package = Package(
     ],
     products: [
         .library(
-            name: "Connekt",
-            targets: ["Connekt"]
+            name: "ConnektClient",
+            targets: ["ConnektClient"]
         ),
         .library(
-            name: "ConnektNoOp",
-            targets: ["ConnektNoOp"]
+            name: "ConnektClientNoOp",
+            targets: ["ConnektClientNoOp"]
         ),
     ],
     targets: [
         .target(
-            name: "Connekt",
+            name: "ConnektClient",
             path: "clients/ios/Sources/Connekt",
             resources: [
                 .copy("Resources/PrivacyInfo.xcprivacy"),
             ]
         ),
         .target(
-            name: "ConnektNoOp",
+            name: "ConnektClientNoOp",
             path: "clients/ios/Sources/ConnektNoOp"
         ),
         .testTarget(
             name: "ConnektTests",
-            dependencies: ["Connekt"],
+            dependencies: ["ConnektClient"],
             path: "clients/ios/Tests/ConnektTests"
         ),
         .testTarget(
             name: "ConnektNoOpTests",
-            dependencies: ["ConnektNoOp"],
+            dependencies: ["ConnektClientNoOp"],
             path: "clients/ios/Tests/ConnektNoOpTests"
         ),
     ]

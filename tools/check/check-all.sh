@@ -10,9 +10,13 @@ cd "$ROOT_DIR"
 
 echo "==> [1/7] Building the browser SDK and checking source files and Web Demo syntax..."
 node tools/release/build-js.mjs
+python3 -B tools/release/check_versions.py
+python3 -B tools/release/test_npm_packages.py
+python3 -B tools/release/test_release.py
 node tools/check/sync-demo-api.mjs
 if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
-  git diff --exit-code -- server/connekt-hub/assets/connekt-peer.js
+  git ls-files --error-unmatch -- server/connekt-hub/assets/connekt-client.js
+  git diff --exit-code -- server/connekt-hub/assets/connekt-client.js
 fi
 python3 - <<'PY'
 import pathlib, re, subprocess, sys, tempfile
@@ -39,7 +43,7 @@ with tempfile.NamedTemporaryFile(suffix=".mjs", mode="w", delete=True) as tf:
         print("Mobile H5 JS syntax error:\n" + res.stderr, file=sys.stderr)
         sys.exit(1)
 
-for jsf in ("server/connekt-hub/assets/connekt-peer.js", "examples/web-demo/demo-renderers.js"):
+for jsf in ("server/connekt-hub/assets/connekt-client.js", "examples/web-demo/demo-renderers.js"):
     res = subprocess.run(["node", "--check", jsf], capture_output=True, text=True)
     if res.returncode != 0:
         print(f"{jsf} syntax error:\n" + res.stderr, file=sys.stderr)
@@ -60,12 +64,12 @@ PY
 
 echo "==> [2/7] Running Rust server workspace tests (full + headless connekt-hub)..."
 cargo test --manifest-path server/Cargo.toml --workspace
-cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features
+cargo test --manifest-path server/Cargo.toml -p connekt-runtime --no-default-features
 
 echo "==> [3/7] Building connekt-hub binary for client tests..."
-cargo build --manifest-path server/Cargo.toml -p connekt-hub
+cargo build --manifest-path server/Cargo.toml -p connekt-runtime
 
-echo "==> [4/7] Running JS/TS SDK (Control, Peer, Protocol, Streams & Security) tests..."
+echo "==> [4/7] Running JS/TS SDK (Hub, Client, Protocol, Streams & Security) tests..."
 (cd clients/js && npm test)
 node --check tools/check/e2e-browser.mjs
 node --check tools/check/device-matrix.mjs
@@ -91,10 +95,11 @@ echo "==> [6/7] Running Android SDK unit tests, Lint (API 21 check), No-Op parit
   :demo-app:assembleAppADebug \
   :demo-app:assembleAppBDebug \
   :demo-app:assembleAppARelease \
+  :demo-app:assembleAppBRelease \
   --no-daemon
 
 if [ "$(uname -s)" = "Darwin" ] && command -v swift >/dev/null 2>&1; then
-  echo "==> [7/7] Running iOS Swift Package (Connekt & ConnektNoOp) tests..."
+  echo "==> [7/7] Running iOS Swift Package (ConnektClient & ConnektClientNoOp) tests..."
   swift test --package-path "$ROOT_DIR"
   swift test --package-path clients/ios
 else

@@ -4,9 +4,9 @@ use axum::http::Request;
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use bytes::Bytes;
-use connekt_core::protocol::{Frame, FrameType, HelloAckHeader, HelloHeader, TransportKind};
-use connekt_core::ConnektHub;
-use connekt_hub::{build_router, serve, ControlServerConfig, DaemonState};
+use connekt_hub::protocol::{Frame, FrameType, HelloAckHeader, HelloHeader, TransportKind};
+use connekt_hub::ConnektHub;
+use connekt_runtime::{build_router, serve, ControlServerConfig, DaemonState};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -126,7 +126,7 @@ fn assert_ws_http_status(err: WsError, expected: u16) {
 ///   (`::ffff:127.0.0.1`) can access Control HTTP & WS routes with zero token.
 /// - Non-loopback IPv4 (`192.168.1.42`) and IPv4-mapped IPv6 (`::ffff:192.168.1.42`) receive
 ///   `403 Forbidden` on all Control routes (`/`, `/api/v1/*`, `/api/v1/control`).
-/// - Device-facing routes (`/ws`, `/sdk/connekt-peer.js`, `/m`, `/demo/renderers.js`) remain
+/// - Device-facing routes (`/ws`, `/sdk/connekt-client.js`, `/m`, `/demo/renderers.js`) remain
 ///   open on LAN without any Control token.
 #[tokio::test]
 async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_keeping_device_routes_open(
@@ -206,7 +206,7 @@ async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_ke
 
         // Device-facing routes remain OPEN on LAN!
         let sdk_resp = http
-            .get(srv.http_url("/sdk/connekt-peer.js"))
+            .get(srv.http_url("/sdk/connekt-client.js"))
             .header("Origin", "http://192.168.1.10:9527")
             .send()
             .await
@@ -248,7 +248,7 @@ async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_ke
                 transport: TransportKind::Lan,
                 sdk_version: "0.1.0".into(),
                 session_id: "lan-sess-1".into(),
-                caps: vec![connekt_core::protocol::CAP_RELIABLE_FAILOVER.into()],
+                caps: vec![connekt_hub::protocol::CAP_RELIABLE_FAILOVER.into()],
                 last_rx_seq: 0,
             },
             Bytes::new(),
@@ -267,7 +267,7 @@ async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_ke
             panic!("expected binary HELLO_ACK");
         };
         let mut slice: &[u8] = &ack_bytes;
-        let ack_frame = connekt_core::protocol::read_frame(&mut slice, 1024 * 1024)
+        let ack_frame = connekt_hub::protocol::read_frame(&mut slice, 1024 * 1024)
             .await
             .unwrap()
             .unwrap();
@@ -495,7 +495,7 @@ async fn explicit_auth_token_enforces_auth_on_loopback_and_still_blocks_lan_with
 /// - Allowed `OPTIONS` preflights succeed BEFORE token auth and return strict ACAO/Methods/Headers/Vary.
 /// - Rejects evil/spoofed/`null`/malformed origins with `403 Forbidden` on GET, simple POST CSRF,
 ///   OPTIONS preflight, and Control WS `/api/v1/control` pre-upgrade (never emitting ACAO).
-/// - Device-facing `/ws` and `/sdk/connekt-peer.js` remain open to LAN browser origins.
+/// - Device-facing `/ws` and `/sdk/connekt-client.js` remain open to LAN browser origins.
 #[tokio::test]
 async fn strict_cors_and_origin_enforcement_on_http_and_control_ws() {
     let http = reqwest::Client::new();
@@ -639,7 +639,7 @@ async fn strict_cors_and_origin_enforcement_on_http_and_control_ws() {
         assert_ws_http_status(ws_err, 403);
     }
 
-    // 3. Device `/ws` and `/sdk/connekt-peer.js` STILL accept arbitrary LAN browser origins.
+    // 3. Device `/ws` and `/sdk/connekt-client.js` STILL accept arbitrary LAN browser origins.
     let dev_ws = connect_ws_with_headers(
         &srv.ws_url("/ws"),
         &[("Origin", "http://192.168.50.187:9527")],

@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ConnektError, Payload } from "../src/common.ts";
 import {
-  ConnektPeer,
+  ConnektClient,
   type PeerTransportAdapter,
   type PeerTransportCallbacks,
-} from "../src/peer.ts";
+} from "../src/client.ts";
 import {
   decodeFrame,
   encodeFrame,
@@ -253,7 +253,7 @@ test("Protocol: malformed frames and header errors throw structured ConnektError
 
 test("Peer protocol handling: logs diagnostic warnings on malformed frames and remains operational for v1/v2 replies", async () => {
   const adapter = new MockPeerAdapter();
-  const peer = new ConnektPeer({
+  const peer = new ConnektClient({
     url: "ws://mock/ws",
     persistIdentity: false,
     autoReconnect: false,
@@ -281,7 +281,7 @@ test("Peer protocol handling: logs diagnostic warnings on malformed frames and r
           frameType: FrameType.HELLO_ACK,
           headerObj: {
             hub_id: "hub-mock",
-            hub_version: "0.2.0",
+            hub_version: "0.3.0",
             accepted_peer_id: peer.peerId,
             heartbeat_interval_ms: 60_000,
           },
@@ -293,7 +293,7 @@ test("Peer protocol handling: logs diagnostic warnings on malformed frames and r
     // 1. Inject truncated garbage frame -> must warn (not silently swallow!) and not crash.
     adapter.inject(new Uint8Array([0x00, 0x01, 0x02]));
     assert.ok(
-      warnings.some((w) => w.includes("[connekt/peer]") && w.includes("malformed inbound frame")),
+      warnings.some((w) => w.includes("[connekt/client]") && w.includes("malformed inbound frame")),
       `expected diagnostic warning, got: ${JSON.stringify(warnings)}`,
     );
 
@@ -357,11 +357,11 @@ test("Peer protocol handling: logs diagnostic warnings on malformed frames and r
   }
 });
 
-test("8A: ConnektPeerOptions.onProtocolError receives malformed frame errors and isolates throwing callbacks", async () => {
+test("8A: ConnektClientOptions.onProtocolError receives malformed frame errors and isolates throwing callbacks", async () => {
   const adapter = new MockPeerAdapter();
   const captured: ConnektError[] = [];
   let shouldThrow = false;
-  const peer = new ConnektPeer({
+  const peer = new ConnektClient({
     url: "ws://mock/ws",
     persistIdentity: false,
     autoReconnect: false,
@@ -385,7 +385,7 @@ test("8A: ConnektPeerOptions.onProtocolError receives malformed frame errors and
           frameType: FrameType.HELLO_ACK,
           headerObj: {
             hub_id: "hub-mock",
-            hub_version: "0.2.0",
+            hub_version: "0.3.0",
             accepted_peer_id: peer.peerId,
             heartbeat_interval_ms: 60_000,
           },
@@ -444,7 +444,7 @@ test("Peer only delivers messages, requests and streams after a matching handsha
     ["alpha", "self", undefined],
   ] as const) {
     const adapter = new MockPeerAdapter();
-    const peer = new ConnektPeer({
+    const peer = new ConnektClient({
       appId: "alpha", autoReconnect: false, persistIdentity: false, transportAdapter: adapter,
     });
     t.after(() => peer.disconnect());

@@ -1,67 +1,70 @@
-# Python SDK
+# Python Hub SDK
 
-Use `connekt` to control connected apps and browser tabs from Python 3.9+. The SDK uses only the standard library.
+Your Python app creates a Hub. Each mobile app or browser tab connects to it as a Client.
 
 ## Install
 
 ```bash
-pip install connekt
+python -m pip install connekt-hub
 ```
 
-## Send a request and a file
+Python 3.9+ is supported on macOS (Apple silicon and Intel), Windows x64 and Linux x64 with a compatible glibc. pip selects a package that already includes the Hub. Importing the SDK starts nothing, and starting the Hub requires no download.
 
-For this example, [run the demo Hub](/guide/demos#build-run) and open [the browser demo](http://127.0.0.1:9527/m) in one tab on your computer. Keep it open. It can answer `echo` requests and receive files on `file_drop`.
+## Start and stop a Hub
 
-Save this as `demo.py` and run `python demo.py`.
+Save this as `hub.py` and run `python hub.py`. Send `ping` from a [Web](/sdks/web#connect), [Android](/sdks/android#get-your-first-reply) or [Swift](/sdks/ios#connect) Client. The Hub replies with `ping` and prints messages sent on `chat`.
 
 ```python
-from connekt import ConnektClient
+from connekt_hub import ConnektHub
 
-with ConnektClient("http://127.0.0.1:9527") as client:
-    tabs = [
-        p for p in client.refresh_peers()
-        if p.platform == "web" and p.transports
-    ]
-    if len(tabs) != 1:
-        raise SystemExit("Open exactly one Hub /m tab.")
-    peer_id = tabs[0].peer_id
+with ConnektHub.create() as hub:
+    hub.channel("echo").on_request(lambda request: request.payload)
+    hub.channel("chat").on_message(lambda message: print(message.text))
+    print(hub.url)
+    input("Press Enter to stop the Hub\n")
+```
 
-    reply = client.channel("echo").request_to(peer_id, "ping")
+`create()` returns when the Hub is ready. The Hub stops when the block ends, even if an exception occurs. If your app manages its own lifetime, call `hub.close()` when it exits.
+
+By default the Hub accepts USB connections and Clients on this computer. Use `usb=False` to leave USB devices alone. To let other devices connect over a trusted local network, use `wifi=True` and share an address from `hub.lan_urls`. Set `app_id` to the same value on both sides to separate apps that run at the same time.
+
+## Talk to a Client
+
+To send a request in the other direction, stop the first script and run this one. Connect the [Web Client with handlers](/sdks/web#receive-requests-and-files) using the new `hub.url`. The Python terminal should print `ping`.
+
+```python
+from connekt_hub import ConnektHub
+
+with ConnektHub.create() as hub:
+    print(hub.url, flush=True)
+    client = hub.wait_for_client(package_name="example.web", timeout_ms=60000)
+    reply = client.channel("echo").request("ping")
     print(reply.text)
-
-    meta = {"filename": "note.txt", "mime": "text/plain"}
-    with client.channel("file_drop").open_stream(peer_id, meta) as out:
-        out.write(b"Hello from Python")
 ```
 
-The terminal prints `ping`. In the browser, open **Apps → File Drop** to find `note.txt`.
+`wait_for_client()` returns immediately if one Client matches, or waits up to 30 seconds by default. If several match, select one with `id`, `device_id` or `package_name`. Inspect `hub.clients` to see who is online.
 
-To send a message without waiting for a reply, use `client.channel("chat").send_to(peer_id, "hello")` inside the client’s `with` block.
+## Send a message or a file
 
-## Timeout units
-
-| Setting | Unit |
-| --- | --- |
-| `ConnektClient(default_timeout_ms=5000)` | Milliseconds for each request by default |
-| `channel.request_to(peer_id, "ping", timeout_ms=3000)` | Milliseconds for this request |
-| `client.connect(timeout=5.0)` | Seconds to connect |
-| `spawn_daemon(startup_timeout=10.0)` | Seconds to start the Hub |
-
-## Start a Hub from Python
-
-Use `spawn_daemon` when your script needs its own Hub. Devices connected to an existing Hub stay there.
-
-[Download the Hub](https://github.com/K0ST/Connekt/releases/latest) separately and set `binary_path` to the executable. This example checks the Hub locally with USB and network discovery turned off.
+Use these calls inside the same `with` block after selecting a Client. The receiving app must handle the corresponding channels.
 
 ```python
-from connekt import spawn_daemon
+client.channel("chat").send("hello")
+hub.channel("chat").broadcast("hello everyone")
 
-with spawn_daemon(
-    binary_path="./connekt-hub",
-    no_adb=True, no_usbmux=True,
-    no_udp_discovery=True, no_bonjour=True,
-) as hub:
-    print(hub.client.health()["status"])  # ok
+meta = {"filename": "note.txt", "mime": "text/plain"}
+with client.channel("files").open_stream(meta) as out:
+    out.write(b"Hello from Python")
 ```
 
-The Hub stops when the `with` block ends. If you send a file, wait for the receiver to confirm it arrived before leaving the block.
+Keep the Hub open until the receiver confirms the file arrived. Register handlers with `hub.channel("chat").on_message(...)`, `hub.on_client_connected(...)` or `hub.on_client_disconnected(...)`. Call `cancel()` on the returned subscription to stop listening.
+
+## Timeouts
+
+| Setting | Default |
+| --- | --- |
+| `ConnektHub.create(startup_timeout=10.0)` | 10 seconds to start the Hub |
+| `ConnektHub.create(default_timeout_ms=5000)` | 5,000 milliseconds per request |
+| `hub.wait_for_client(timeout_ms=30000)` | 30,000 milliseconds to find a Client |
+
+Pass `timeout_ms` to `request()` to override the default for one call.

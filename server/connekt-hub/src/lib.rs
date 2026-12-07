@@ -11,7 +11,7 @@ use axum::response::Html;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
-use connekt_core::{
+use connekt_hub::{
     ConnektHub, ErrorCode, InboundStream, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
 };
 use security::{generate_auth_token, ControlSecurityPolicy};
@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, RwLock};
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
-const PEER_SDK_JS: &str = include_str!("../assets/connekt-peer.js");
+const CLIENT_SDK_JS: &str = include_str!("../assets/connekt-client.js");
 #[cfg(feature = "web-ui")]
 const INDEX_HTML: &str = include_str!("../../../examples/web-demo/index.html");
 #[cfg(feature = "web-ui")]
@@ -249,14 +249,14 @@ async fn check_app_scope(
     next.run(req).await
 }
 
-/// Builds the complete Axum [`Router`] with REST API, WebSocket Control API, browser Peer SDK,
+/// Builds the complete Axum [`Router`] with REST API, WebSocket Control API, browser Client SDK,
 /// and (when the `web-ui` Cargo feature is enabled) the embedded Web Debugger and Demo Companion.
 ///
 /// Security boundary:
 /// - **Control routes** (`/`, `/api/v1/health`, `/api/v1/peers`, `/api/v1/send`, `/api/v1/request`,
 ///   `/api/v1/control`) are protected by loopback-by-default IP enforcement (`--lan-control` opt-in),
 ///   strict `Origin`/CORS allowlisting (loopback + `--allow-origin`), and Bearer token auth.
-/// - **Device-facing routes** (`/ws`, `/sdk/connekt-peer.js`, `/m`, `/demo/renderers.js`) remain
+/// - **Device-facing routes** (`/ws`, `/sdk/connekt-client.js`, `/m`, `/demo/renderers.js`) remain
 ///   accessible on the LAN without a Control token so mobile/browser peers connect seamlessly.
 pub fn build_router(state: Arc<DaemonState>) -> Router {
     let cors_policy = state.security.clone();
@@ -306,7 +306,7 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .allow_headers(Any);
 
     let device_router = Router::new()
-        .route("/sdk/connekt-peer.js", get(serve_peer_sdk_js))
+        .route("/sdk/connekt-client.js", get(serve_client_sdk_js))
         .route("/ws", get(ws_device::device_ws_handler));
 
     #[cfg(feature = "web-ui")]
@@ -344,13 +344,13 @@ async fn serve_mobile_h5() -> Html<&'static str> {
     Html(MOBILE_HTML)
 }
 
-async fn serve_peer_sdk_js() -> impl IntoResponse {
+async fn serve_client_sdk_js() -> impl IntoResponse {
     (
         [(
             header::CONTENT_TYPE,
             "application/javascript; charset=utf-8",
         )],
-        PEER_SDK_JS,
+        CLIENT_SDK_JS,
     )
 }
 

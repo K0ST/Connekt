@@ -1,10 +1,12 @@
 # PC Control API (v1)
 
-Use HTTP to list connected apps, send a message or get a reply. Use the Control WebSocket to receive events, answer requests or transfer files. Both are available in `connekt-hub` and `connekt-hub-headless`.
+Use this API to build a desktop tool that controls a Hub. Use HTTP to list connected apps, send messages or get replies. The Control WebSocket at `/api/v1/control` receives events, answers requests and transfers files. Both interfaces are available in the full and headless Hub builds.
+
+To join the Hub as a connected app, use the [Web Client SDK](/sdks/web). It connects to `/ws` using the address from `hub.url`.
 
 ## 1. Quick reference
 
-By default, run these calls on the Hub computer.
+These examples use the demo address. The [Node.js](/sdks/typescript) and [Python](/sdks/python) SDKs choose free ports and handle these calls for you.
 
 | Task | Method and URL |
 | :--- | :--- |
@@ -14,7 +16,7 @@ By default, run these calls on the Hub computer.
 | Get a reply | `POST http://127.0.0.1:9527/api/v1/request` |
 | Receive events and transfer files | `ws://127.0.0.1:9527/api/v1/control` |
 
-To try a request, start the full Hub and open [the browser companion](http://127.0.0.1:9527/m). Leave the tab open and list the connected apps.
+To try a request, [run the full demo](/guide/demos#build-run) and open the [Browser Companion](http://127.0.0.1:9527/m). Leave this Web Client connected and list the apps from your terminal.
 
 ```bash
 curl -s http://127.0.0.1:9527/api/v1/peers
@@ -45,23 +47,27 @@ Check the HTTP status and the JSON field `ok`. HTTP `200` alone does not guarant
 
 ## Separate products
 
-Give each product its own Hub and `app_id`. Run these commands in separate terminals. Each Hub picks a free port and prints its URLs. Use the matching URL and app ID in each client.
+Give each product its own Hub and `app_id`. Use the matching address and app ID in each Client. Each call picks a free port.
 
-```bash
-connekt-hub --app-id app-a --ready-json
-connekt-hub --app-id app-b --ready-json
+```js
+import { ConnektHub } from "@connekt/hub";
+
+const a = await ConnektHub.create({ appId: "app-a" });
+const b = await ConnektHub.create({ appId: "app-b" });
+console.log(a.url, b.url);
+// Close both Hubs when the app exits.
 ```
 
-| Client | Single group | Multiple Hubs / switch group |
+| SDK | Single group | Multiple Hubs / switch group |
 | :--- | :--- | :--- |
-| **Android** | `Connekt.init(ctx) { appId = "app-a" }` | Use a separate `ConnektClient.create(ctx, ConnektConfig(appId = "app-b"))` and call `start()` on it. |
-| **iOS** | `Connekt.start { $0.appId = "app-a" }` | Use separate `ConnektClient(config:)`, or re-register listeners after `Connekt.start` switches `appId`. |
-| **Browser** | `Connekt.connect({ appId: "app-a", url })` | Create a `new ConnektPeer({ appId })` for each group. |
-| **Node / Python** | `ConnektClient.connect({ appId, baseUrl })` / `ConnektClient(url, app_id=...)` | One client per Hub URL / `app_id`. |
+| **Android** | `ConnektClient.init(ctx) { appId = "app-a" }` | Use a separate `ConnektClient.create(ctx, ConnektConfig(appId = "app-b"))` and call `start()` on it. |
+| **iOS** | `ConnektClient.start { $0.appId = "app-a" }` | Use separate `ConnektClient(config:)`, or re-register listeners after `ConnektClient.start` switches `appId`. |
+| **Browser** | `await ConnektClient.connect({ appId: "app-a", url })` | Call `await ConnektClient.connect({ appId, url })` once for each Hub, using its own address and app ID. |
+| **Node / Python** | `await ConnektHub.create({ appId })` / `ConnektHub.create(app_id=...)` | Create one Hub per product. |
 | **Rust** | `ConnektHub::builder().with_app_id("app-a")` | One `ConnektHub` per `app_id`. |
 | **Raw HTTP / WS** | Append `?app_id=app-a` | `/api/v1/health` works without `?app_id=` to inspect the Hub's scope. |
 
-Use a Bearer token to restrict access. Anyone can read the app ID.
+Anyone can read the app ID. A [Bearer token](#_4-access-control-cors-shutdown) restricts access to the Control API. Web Clients on `/ws` do not use that token.
 
 ## 2. HTTP REST API
 
@@ -73,7 +79,7 @@ Send text as `"utf8"` (default) or set `payload_encoding` to `"base64"` for bina
 {
   "app_id": "",
   "status": "ok",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "web_ui": true,
   "uptime_ms": 48210,
   "transports": {
@@ -112,7 +118,7 @@ Choose a `peer_id` with at least one entry in `transports`. An empty list means 
       "model": "Pixel 9",
       "manufacturer": "Google",
       "os_version": "15",
-      "sdk_version": "0.2.0",
+      "sdk_version": "0.3.0",
       "transports": ["adb", "lan"],
       "active_transport": "adb",
       "connected_at_ms": 1764759600000
@@ -189,7 +195,7 @@ No handler (`200 OK`, `ok: false`)
 
 Send actions and read events as JSON. Use binary messages for file data.
 
-### Hub → Client events
+### Events from the Hub to your tool {#hub-→-client-events}
 
 **Connected apps.** Replace your list when `peer_list` arrives. Each entry has the same fields as [GET /api/v1/peers](#get-api-v1-peers). Apply `peer_online`, `peer_updated` and `peer_offline` events as they arrive.
 
@@ -267,7 +273,7 @@ Send actions and read events as JSON. Use binary messages for file data.
 }
 ```
 
-**Registration error.** Another client already answers requests on this channel.
+**Registration error.** Another control connection already handles requests on this channel.
 
 ```json
 {
@@ -278,11 +284,11 @@ Send actions and read events as JSON. Use binary messages for file data.
 }
 ```
 
-### Client → Hub actions
+### Actions from your tool to the Hub {#client-→-hub-actions}
 
 #### 1) `subscribe` & `request_channels`
 
-List the channels you want to monitor in `channels`. Always specify `request_channels` for the requests you want to answer. Set it to `[]` to listen without answering.
+List the channels you want to monitor in `channels`. Include the full list of channels you want to answer in `request_channels` on each subscription. Omitting it or sending `[]` means you only listen. A message filter by itself never claims a request.
 
 ```json
 {
@@ -293,7 +299,7 @@ List the channels you want to monitor in `channels`. Always specify `request_cha
 }
 ```
 
-Only one client can register to answer requests on a channel at a time. Check `conflicting_requests` if registration fails. Send `request_channels: []` to release all your request channels.
+Only one control connection can answer requests on a channel at a time. Check `conflicting_requests` if registration fails. Send `request_channels: []` to release all your request channels.
 
 #### 2) `send`
 
@@ -339,14 +345,13 @@ Match the `request_result` event to your `call_id` and check `ok`. To answer an 
 
 #### 4) Streams (`register_stream`, `stream_open`, Binary chunks, `stream_close`)
 
-To receive files, send `{"action":"register_stream","ch":"file_drop"}`. Only one client can register each channel. Use `unregister_stream` when finished.
+To receive files, send `{"action":"register_stream","ch":"file_drop"}`. Only one control connection can receive streams on each channel. Use `unregister_stream` when finished.
 
-To upload a file, choose a positive odd `stream_id` and set `strict_stream_ids` to `true`.
+To upload a file, choose a nonzero **odd** 32-bit unsigned `stream_id`, such as `1`, `3` or `5`. The Hub opens incoming streams with **even** IDs in `0x40000000..=0x7ffffffe`. Use the ID the Hub supplied when replying to an incoming stream. See [stream IDs and direction](/protocol#stream-ids-and-direction).
 
 ```json
 {
   "action": "stream_open",
-  "strict_stream_ids": true,
   "stream_id": 1,
   "dst": ["d1/appA", "d2/appB"],
   "ch": "file_drop",
@@ -384,6 +389,6 @@ To confirm a file was saved, ask the receiver to send a message after saving it.
 | `--auth-token <token>` | `CONNEKT_AUTH_TOKEN` | Requires the token even on the Hub computer. |
 | `--allow-origin <url>` | `CONNEKT_ALLOW_ORIGIN` | Allows a browser app from this origin. Repeat the flag for more origins. |
 
-Only `--lan-control` enables remote control. Pass `Authorization: Bearer <token>` with HTTP calls. For a browser WebSocket, use `?token=<token>`.
+Only `--lan-control` enables remote control. Pass `Authorization: Bearer <token>` with HTTP calls. A browser-based control panel uses `/api/v1/control?token=<token>`. Web Clients connecting to `/ws` do not need the control token.
 
 If a browser gets HTTP `403`, open the page over HTTP instead of `file://` and check the allowed origins. Press Ctrl+C in the terminal to stop the Hub.

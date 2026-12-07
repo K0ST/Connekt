@@ -1,16 +1,8 @@
 import type { ChildProcess } from "node:child_process";
-import {
-  ConnektClient,
-  ConnektError,
-  InboundStream,
-  OutboundStream,
-  Payload,
-  Target,
-} from "./index.js";
-
-export { ConnektClient, ConnektError, InboundStream, OutboundStream, Payload, Target };
+import type { HubControl } from "./control.js";
 
 export interface SpawnDaemonOptions {
+  /** Use this executable instead of looking for the npm Hub and then connekt-hub on PATH. */
   binaryPath?: string;
   listen?: string;
   appId?: string;
@@ -21,6 +13,7 @@ export interface SpawnDaemonOptions {
   noBonjour?: boolean;
   adbReversePort?: number;
   startupTimeoutMs?: number;
+  defaultTimeoutMs?: number;
   token?: string;
 }
 
@@ -47,9 +40,9 @@ export interface DaemonReadyInfo {
 
 export declare class ManagedDaemon {
   readonly ready: DaemonReadyInfo;
-  readonly client: ConnektClient;
+  readonly client: HubControl;
   readonly child: ChildProcess;
-  constructor(ready: DaemonReadyInfo, client: ConnektClient, child: ChildProcess);
+  constructor(ready: DaemonReadyInfo, client: HubControl, child: ChildProcess);
   stop(): Promise<void>;
 }
 

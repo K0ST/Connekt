@@ -3,7 +3,7 @@ import XCTest
 #if canImport(CryptoKit)
 import CryptoKit
 #endif
-@testable import Connekt
+@testable import ConnektClient
 
 /// Category 3: Stream data integrity (`OutboundStream.tryWrite` atomicity - C2) and bounded
 /// inbound backpressure / explicit error propagation (`InboundStream` - M2-iOS).

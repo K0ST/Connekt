@@ -33,18 +33,18 @@ class ConnektChannel internal constructor(val name: String) {
     suspend fun broadcast(data: Payload) = Unit
 
     suspend fun request(data: ByteArray = ByteArray(0), timeoutMs: Long = 5_000L): Payload =
-        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
     suspend fun request(data: String, timeoutMs: Long = 5_000L): Payload =
-        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
     suspend fun request(data: Payload, timeoutMs: Long = 5_000L): Payload =
-        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
 
     suspend fun requestTo(to: String, data: ByteArray = ByteArray(0), timeoutMs: Long = 5_000L): Payload =
-        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
     suspend fun requestTo(to: String, data: String, timeoutMs: Long = 5_000L): Payload =
-        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
     suspend fun requestTo(to: String, data: Payload, timeoutMs: Long = 5_000L): Payload =
-        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+        throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
 
     @JvmOverloads
     fun requestAsync(
@@ -53,7 +53,7 @@ class ConnektChannel internal constructor(val name: String) {
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op"))
     }
 
     @JvmOverloads
@@ -63,7 +63,7 @@ class ConnektChannel internal constructor(val name: String) {
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op"))
     }
 
     @JvmOverloads
@@ -73,7 +73,7 @@ class ConnektChannel internal constructor(val name: String) {
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op"))
     }
 
     @JvmOverloads
@@ -84,7 +84,7 @@ class ConnektChannel internal constructor(val name: String) {
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op"))
     }
 
     @JvmOverloads
@@ -95,7 +95,7 @@ class ConnektChannel internal constructor(val name: String) {
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op"))
     }
 
     @JvmOverloads
@@ -106,7 +106,7 @@ class ConnektChannel internal constructor(val name: String) {
         onSuccess: (Payload) -> Unit,
         onError: (Throwable) -> Unit,
     ) {
-        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op"))
+        onError(ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op"))
     }
 
     fun onMessage(listener: (IncomingMessage) -> Unit): Subscription = Subscription {}
@@ -115,12 +115,12 @@ class ConnektChannel internal constructor(val name: String) {
     suspend fun openStream(
         to: String = Target.PC,
         meta: Map<String, String> = emptyMap(),
-    ): OutboundStream = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    ): OutboundStream = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
 
     suspend fun openStream(
         to: Collection<String>,
         meta: Map<String, String> = emptyMap(),
-    ): OutboundStream = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-sdk-no-op")
+    ): OutboundStream = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
 
     fun onStream(handler: suspend (InboundStream) -> Unit): Subscription = Subscription {}
 }

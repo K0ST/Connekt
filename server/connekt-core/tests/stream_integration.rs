@@ -1,7 +1,7 @@
 mod common;
 
-use connekt_core::protocol::{read_frame, write_frame, DEFAULT_MAX_PAYLOAD_LEN};
-use connekt_core::{
+use connekt_hub::protocol::{read_frame, write_frame, DEFAULT_MAX_PAYLOAD_LEN};
+use connekt_hub::{
     ConnektError, ConnektHub, ConnectionMeta, ErrorCode, Frame, FrameReader, FrameType, FrameWriter,
     HelloHeader, HubConfig, InboundConnection, RouteHeader, StreamMeta, TransportKind,
     DEFAULT_STREAM_CHUNK_SIZE, PEER_PC,
@@ -19,18 +19,18 @@ struct DuplexWriter<W>(W);
 
 #[async_trait::async_trait]
 impl<R: AsyncRead + Unpin + Send + 'static> FrameReader for DuplexReader<R> {
-    async fn read_frame(&mut self) -> connekt_core::Result<Option<Frame>> {
+    async fn read_frame(&mut self) -> connekt_hub::Result<Option<Frame>> {
         read_frame(&mut self.0, DEFAULT_MAX_PAYLOAD_LEN).await
     }
 }
 
 #[async_trait::async_trait]
 impl<W: AsyncWrite + Unpin + Send + 'static> FrameWriter for DuplexWriter<W> {
-    async fn write_frame(&mut self, frame: &Frame) -> connekt_core::Result<()> {
+    async fn write_frame(&mut self, frame: &Frame) -> connekt_hub::Result<()> {
         write_frame(&mut self.0, frame).await
     }
 
-    async fn close(&mut self) -> connekt_core::Result<()> {
+    async fn close(&mut self) -> connekt_hub::Result<()> {
         Ok(())
     }
 }
@@ -42,10 +42,6 @@ struct MockPeer {
 
 impl MockPeer {
     async fn connect(hub: &ConnektHub, peer_id: &str) -> Self {
-        Self::connect_with_caps(hub, peer_id, Vec::new()).await
-    }
-
-    async fn connect_with_caps(hub: &ConnektHub, peer_id: &str, caps: Vec<String>) -> Self {
         let (hub_side, mut client_side) = tokio::io::duplex(256 * 1024);
         let (r, w) = tokio::io::split(hub_side);
         let conn = InboundConnection {
@@ -72,9 +68,9 @@ impl MockPeer {
             manufacturer: "Google".into(),
             os_version: "15".into(),
             transport: TransportKind::Adb,
-            sdk_version: "0.1.0".into(),
+            sdk_version: env!("CARGO_PKG_VERSION").into(),
             session_id: String::new(),
-            caps,
+            caps: Vec::new(),
             last_rx_seq: 0,
         };
         let hello_frame =
@@ -739,7 +735,7 @@ async fn early_meta_reject_unicast_and_multicast_partial_reject() {
     )
     .unwrap()
     .with_stream_id(open_a.stream_id)
-    .with_flags(connekt_core::protocol::FLAG_IS_ERROR);
+    .with_flags(connekt_hub::protocol::FLAG_IS_ERROR);
     peer_a.write_frame(&reject_a).await;
     tokio::time::sleep(Duration::from_millis(40)).await;
 
@@ -790,7 +786,7 @@ async fn early_meta_reject_unicast_and_multicast_partial_reject() {
         )
         .unwrap()
         .with_stream_id(sid)
-        .with_flags(connekt_core::protocol::FLAG_IS_ERROR);
+        .with_flags(connekt_hub::protocol::FLAG_IS_ERROR);
         peer.write_frame(&rej).await;
     }
 
@@ -1176,11 +1172,7 @@ async fn strict_stream_id_parity_rejects_zero_and_even_client_opens_and_isolates
     })
     .await;
 
-    let mut peer = MockPeer::connect_with_caps(
-        &hub,
-        "parity/peer",
-        vec![connekt_core::protocol::CAP_STRICT_STREAM_IDS.into()],
-    ).await;
+    let mut peer = MockPeer::connect(&hub, "parity/peer").await;
 
     // 1. PC opens downstream stream on "download" -> Hub assigns EVEN stream_id.
     let pc_down = hub
@@ -1260,7 +1252,7 @@ async fn strict_stream_id_parity_rejects_zero_and_even_client_opens_and_isolates
     )
     .unwrap()
     .with_stream_id(1)
-    .with_flags(connekt_core::protocol::FLAG_IS_ERROR);
+    .with_flags(connekt_hub::protocol::FLAG_IS_ERROR);
     peer.write_frame(&abort_up).await;
 
     let up_res = tokio::time::timeout(Duration::from_secs(2), up_err_rx.recv())
@@ -1353,7 +1345,7 @@ async fn multicast_partial_downstream_cancel_routes_strictly_by_parity() {
     )
     .unwrap()
     .with_stream_id(down_sid_a)
-    .with_flags(connekt_core::protocol::FLAG_IS_ERROR);
+    .with_flags(connekt_hub::protocol::FLAG_IS_ERROR);
     peer_a.write_frame(&cancel_down).await;
     tokio::time::sleep(Duration::from_millis(40)).await;
 
@@ -1803,7 +1795,7 @@ async fn dropping_a_pending_close_or_abort_still_delivers_the_terminal_frame() {
 }
 
 #[tokio::test]
-async fn reliable_sessions_never_accept_legacy_even_ids() {
+async fn reliable_sessions_reject_even_client_ids() {
     let hub = ConnektHub::builder().start().await.unwrap();
     let mut peer = common::connect_pipe(
         &hub,
@@ -1893,7 +1885,7 @@ async fn multicast_open_terminates_when_one_peer_rejects_and_the_other_times_out
         async {
             let open = next_business(&mut fast).await.unwrap();
             let reject = Frame::new(FrameType::StreamClose)
-                .with_flags(connekt_core::protocol::FLAG_IS_ERROR)
+                .with_flags(connekt_hub::protocol::FLAG_IS_ERROR)
                 .with_stream_id(open.stream_id);
             write_frame(&mut fast.stream, &reject).await.unwrap();
         },

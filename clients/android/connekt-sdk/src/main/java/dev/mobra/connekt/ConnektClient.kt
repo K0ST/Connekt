@@ -20,10 +20,8 @@ internal val ConnektConfig.shouldStartLanImmediately: Boolean
     get() = lanServerUrl != null || (enableLan && lanAutoSwitch != LanAutoSwitch.OFF)
 
 /**
- * Independent `connekt-sdk` client instance.
- *
- * Most applications should use the zero-boilerplate [Connekt] singleton facade; use
- * [ConnektClient.create] only when managing multiple independent client lifecycles.
+ * Use [ConnektClient.channel] for the default connection.
+ * Use [ConnektClient.create] for an independent connection.
  */
 class ConnektClient private constructor(
     private val session: SessionManager,
@@ -145,6 +143,22 @@ class ConnektClient private constructor(
     ): Subscription = session.onStream(channel, handler)
 
     companion object {
+        // Kotlin and the Java-friendly Connekt shortcut share one default connection.
+        fun init(
+            context: Context,
+            extraTransports: List<TransportClient> = emptyList(),
+            configure: Connekt.ConfigBuilder.() -> Unit,
+        ): ConnektClient = Connekt.init(context, extraTransports, configure)
+
+        fun stop() = Connekt.stop()
+        val peerId: String get() = Connekt.peerId
+        val isConnected: Boolean get() = Connekt.isConnected
+        val state: StateFlow<ConnectionState> get() = Connekt.state
+        val peers: StateFlow<List<PeerInfo>> get() = Connekt.peers
+        val transports: TransportController get() = Connekt.transports
+        fun channel(name: String): ConnektChannel = Connekt.channel(name)
+        fun onAnyMessage(listener: (IncomingMessage) -> Unit): Subscription = Connekt.onAnyMessage(listener)
+
         @Volatile
         private var defaultInstance: ConnektClient? = null
 

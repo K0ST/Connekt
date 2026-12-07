@@ -4,7 +4,7 @@ use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::IntoResponse;
 use bytes::Bytes;
-use connekt_core::{
+use connekt_hub::{
     ErrorCode, HubEvent, InboundStream, IncomingRequest, OutboundStream, PeerInfo, StreamMeta,
     TrafficKind, TransportKind,
 };
@@ -23,9 +23,9 @@ use tracing::{debug, warn};
 #[serde(tag = "action", rename_all = "snake_case")]
 enum ClientAction {
     Subscribe {
-        // Absent on legacy controls. An explicit empty list only observes events.
+        // A subscriber only answers requests on explicitly registered channels.
         #[serde(default)]
-        request_channels: Option<HashSet<String>>,
+        request_channels: HashSet<String>,
         #[serde(default)]
         channels: Vec<String>,
         #[serde(default)]
@@ -70,8 +70,6 @@ enum ClientAction {
     /// Subsequent chunks are sent as WebSocket Binary frames: `[4-byte BE stream_id][raw payload]`.
     StreamOpen {
         stream_id: u32,
-        #[serde(default)]
-        strict_stream_ids: bool,
         dst: DstInput,
         ch: String,
         #[serde(default)]
@@ -300,7 +298,7 @@ impl ControlOutTx {
 
 #[derive(Default)]
 struct SubscriptionFilter {
-    request_channels: Option<HashSet<String>>,
+    request_channels: HashSet<String>,
     /// Empty means subscribe to all channels.
     channels: HashSet<String>,
     /// Empty means subscribe to all source peers.
@@ -341,21 +339,15 @@ impl ControlRequests {
             return Vec::new();
         };
         let mut conflicts = Vec::new();
-        if let Some(requested) = &mut next.request_channels {
-            for (&other, (_, registered)) in clients.iter() {
-                if other == id {
-                    continue;
-                }
-                if let Some(owned) = &registered.read().unwrap().request_channels {
-                    for ch in owned {
-                        if requested.remove(ch) {
-                            conflicts.push(ch.clone());
-                        }
-                    }
+        for (&other, (_, registered)) in clients.iter() {
+            if other == id {
+                continue;
+            }
+            for ch in &registered.read().unwrap().request_channels {
+                if next.request_channels.remove(ch) {
+                    conflicts.push(ch.clone());
                 }
             }
-        } else {
-            next.request_channels = filter.read().unwrap().request_channels.clone();
         }
         *filter.write().unwrap() = next;
         conflicts.sort_unstable();
@@ -372,31 +364,19 @@ impl ControlRequests {
         // Keep the client alive until pending is populated, so a concurrent disconnect
         // will either see and cancel the request or make this lookup fail.
         let registered_clients = self.clients.read().unwrap();
-        let mut clients = Vec::new();
-        for (out, filter) in registered_clients.values() {
-            let f = filter.read().unwrap();
-            if let Some(registered) = &f.request_channels {
-                if !registered.contains(&req.channel) {
-                    continue;
-                }
-                clients.clear();
-                if f.matches(&req.channel, &req.src) {
-                    clients.push(out.clone());
-                }
-                break;
-            }
-            // Pre-registration control clients only supplied a message filter.
-            if f.matches(&req.channel, &req.src) {
-                clients.push(out.clone());
-            }
-        }
-        if clients.is_empty() {
-            return Err((
-                ErrorCode::NoHandler,
-                format!("No PC handler registered for '{}'", req.channel),
-            ));
-        }
-        clients.sort_unstable_by_key(|out| out.client_id);
+        let out = registered_clients
+            .values()
+            .find_map(|(out, filter)| {
+                let f = filter.read().unwrap();
+                (f.request_channels.contains(&req.channel) && f.matches(&req.channel, &req.src))
+                    .then_some(out)
+            })
+            .ok_or_else(|| {
+                (
+                    ErrorCode::NoHandler,
+                    format!("No PC handler registered for '{}'", req.channel),
+                )
+            })?;
         let (payload_encoding, payload) = encode_payload(&req.payload);
         let json: Utf8Bytes = serde_json::to_string(&ServerEvent::Request {
             req_id: id,
@@ -413,22 +393,18 @@ impl ControlRequests {
         {
             // Register before an immediate reply or a disconnect can consume the entry.
             let mut pending = self.pending.lock().unwrap();
-            let recipient = clients
-                .iter()
-                .find(|out| out.try_send_request(&json))
-                .ok_or_else(|| {
-                    (
-                        ErrorCode::InternalError,
-                        "control request queues full or closed".into(),
-                    )
-                })?
-                .client_id;
+            if !out.try_send_request(&json) {
+                return Err((
+                    ErrorCode::InternalError,
+                    "control request queue full or closed".into(),
+                ));
+            }
             pending.insert(
                 id,
                 PendingRequest {
                     src: req.src,
                     channel: req.channel,
-                    recipient,
+                    recipient: out.client_id,
                     tx,
                 },
             );
@@ -479,7 +455,7 @@ impl ControlRequests {
 }
 
 async fn peer_snapshot(
-    hub: &connekt_core::ConnektHub,
+    hub: &connekt_hub::ConnektHub,
     out: &ControlOutTx,
 ) -> HashMap<String, PeerInfo> {
     let peers = hub.list_peers().await;
@@ -546,11 +522,7 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
     );
     let (inbound_stream_tx, mut inbound_stream_rx) = mpsc::channel::<InboundStream>(32);
 
-    // Only unscoped Hubs support older clients that predate request registration.
-    let filter = Arc::new(RwLock::new(SubscriptionFilter {
-        request_channels: (!state.hub.app_id().is_empty()).then(HashSet::new),
-        ..Default::default()
-    }));
+    let filter = Arc::new(RwLock::new(SubscriptionFilter::default()));
     let session = Arc::new(ControlSession {
         client_id,
         outbound_streams: Mutex::new(HashMap::new()),
@@ -1088,12 +1060,11 @@ async fn handle_client_action(
         }
         ClientAction::StreamOpen {
             stream_id,
-            strict_stream_ids,
             dst,
             ch,
             meta,
         } => {
-            if !connekt_core::protocol::valid_client_stream_id(stream_id, strict_stream_ids)
+            if !connekt_hub::protocol::valid_client_stream_id(stream_id)
                 || session.outbound_streams.lock().await.contains_key(&stream_id)
             {
                 send_event(
@@ -1131,7 +1102,7 @@ async fn handle_client_action(
             err_code,
             err_msg,
         } => {
-            if connekt_core::protocol::is_hub_stream_id(stream_id) {
+            if connekt_hub::protocol::is_hub_stream_id(stream_id) {
                 if !ok {
                     let cancel_tx = session.inbound_cancels.lock().await.remove(&stream_id);
                     if let Some(cancel_tx) = cancel_tx {
@@ -1227,11 +1198,15 @@ mod request_tests {
             broker.subscribe(
                 id,
                 SubscriptionFilter {
-                    request_channels: Some(names.iter().map(|s| s.to_string()).collect()),
+                    request_channels: names.iter().map(|s| s.to_string()).collect(),
                     ..Default::default()
                 },
             )
         };
+        // A passive observer must not take a request, even on an unscoped Hub.
+        assert_eq!(broker.enqueue(request()).unwrap_err().0, ErrorCode::NoHandler);
+        assert!(first.try_recv().is_err());
+        assert!(second.try_recv().is_err());
         assert!(subscribe(1, &["echo"]).is_empty());
         assert_eq!(subscribe(2, &["echo", "other"]), ["echo"]);
         let (id, rx) = broker.enqueue(request()).unwrap();
@@ -1283,6 +1258,11 @@ mod request_tests {
             .write()
             .unwrap()
             .insert(1, (slow, Default::default()));
+        let listen = || SubscriptionFilter {
+            request_channels: HashSet::from(["echo".into()]),
+            ..Default::default()
+        };
+        assert!(broker.subscribe(1, listen()).is_empty());
         let err = broker.enqueue(request()).unwrap_err();
         assert_eq!(err.0, ErrorCode::InternalError);
         assert!(broker.pending.lock().unwrap().is_empty());
@@ -1292,6 +1272,11 @@ mod request_tests {
             .write()
             .unwrap()
             .insert(2, (fast, Default::default()));
+        // A full queue cannot give an unrelated observer permission to reply.
+        assert_eq!(broker.enqueue(request()).unwrap_err().0, ErrorCode::InternalError);
+        assert!(rx.try_recv().is_err());
+        broker.subscribe(1, Default::default());
+        assert!(broker.subscribe(2, listen()).is_empty());
         let (id, mut reply) = broker.enqueue(request()).unwrap();
         assert!(rx.try_recv().is_ok());
         broker.respond(1, id, "phone", "echo", Ok(Bytes::new()));

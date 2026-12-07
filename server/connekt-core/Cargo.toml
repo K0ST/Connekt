@@ -1,11 +1,12 @@
 [package]
-name = "connekt-core"
-description = "Transport-agnostic bidirectional communication core between PC and mobile/web peers (ADB, usbmuxd, LAN WebSocket)"
+name = "connekt-hub"
+description = "Connekt Hub SDK for Rust desktop apps. Connect Android, iOS and web clients over USB or Wi-Fi."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+readme = "../README.md"
 keywords = ["connekt", "adb", "usbmux", "ipc", "websocket"]
 categories = ["network-programming", "asynchronous"]
 exclude = ["examples/*"]

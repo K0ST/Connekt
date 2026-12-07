@@ -4,9 +4,9 @@ use bytes::Bytes;
 use common::{
     connect_pipe, next_business, next_business_timeout, route_header, wait_suspended, ConnectOpts,
 };
-use connekt_core::error::ConnektError;
-use connekt_core::protocol::{write_frame, Frame, FrameType, TransportKind, PEER_PC};
-use connekt_core::{ConnektHub, HubConfig};
+use connekt_hub::error::ConnektError;
+use connekt_hub::protocol::{write_frame, Frame, FrameType, TransportKind, PEER_PC};
+use connekt_hub::{ConnektHub, HubConfig};
 use std::time::{Duration, Instant};
 
 /// Bug 04: A `hub.request_to` that times out while the peer is offline (suspended in grace window)
@@ -250,7 +250,7 @@ async fn wrong_responder_cannot_complete_forwarded_p2p_request() {
 ///    ARE delivered cleanly to the resumed session.
 #[tokio::test]
 async fn late_handler_and_reply_to_request_responses_stay_isolated_in_original_session() {
-    use connekt_core::error::ErrorCode;
+    use connekt_hub::error::ErrorCode;
     use std::sync::Arc;
     use tokio::sync::Notify;
 

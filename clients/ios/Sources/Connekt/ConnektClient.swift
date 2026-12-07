@@ -1,8 +1,7 @@
 import Foundation
 
-/// Independent multi-instance Connekt client (mirrors Android `ConnektClient`).
-///
-/// Most applications should use the zero-boilerplate `Connekt` singleton facade.
+/// Use `ConnektClient.start()` for the default connection. Listeners registered
+/// before startup stay attached. Create an instance for an independent connection.
 public final class ConnektClient: @unchecked Sendable {
     internal let session: SessionManager
 
@@ -70,7 +69,7 @@ public final class ConnektClient: @unchecked Sendable {
         session.onAnyMessage(listener: listener)
     }
 
-    // MARK: - Internal forwarding used by Connekt & ConnektChannel
+    // MARK: - Internal forwarding used by the shared client and ConnektChannel
 
     internal func updateConfig(_ newConfig: ConnektConfig) {
         session.updateConfig(newConfig)

@@ -1,6 +1,6 @@
 use crate::{DaemonState, MAX_DAEMON_MESSAGE_BYTES};
-use connekt_core::protocol::DEFAULT_MAX_PAYLOAD_LEN;
-use connekt_core::{
+use connekt_hub::protocol::DEFAULT_MAX_PAYLOAD_LEN;
+use connekt_hub::{
     ConnektError, ConnectionMeta, Frame, FrameReader, FrameWriter, InboundConnection, Result,
     TransportKind,
 };

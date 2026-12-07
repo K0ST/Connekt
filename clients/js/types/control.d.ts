@@ -64,7 +64,7 @@ export interface IncomingRequest {
   tsMs: number;
 }
 
-export interface ConnektClientOptions {
+export interface HubControlOptions {
   baseUrl?: string;
   appId?: string;
   defaultTimeoutMs?: number;
@@ -74,7 +74,7 @@ export interface ConnektClientOptions {
 export declare class OutboundStream {
   readonly streamId: number;
   readonly channel: string;
-  constructor(client: ConnektClient, streamId: number, channel: string);
+  private constructor();
   get isClosed(): boolean;
   write(data: PayloadInput): Promise<void>;
   /** False means no chunks were sent. A failed send aborts the stream and throws STREAM_CANCELLED. */
@@ -88,15 +88,7 @@ export declare class InboundStream implements AsyncIterable<Payload> {
   readonly src: string;
   readonly channel: string;
   readonly meta: StreamMeta;
-  constructor(
-    client: ConnektClient,
-    streamId: number,
-    src: string,
-    channel: string,
-    meta: StreamMeta,
-    maxBufferedBytes?: number,
-    maxBufferedChunks?: number,
-  );
+  private constructor();
   get isFinished(): boolean;
   reject(reason?: string): void;
   cancel(reason?: string): void;
@@ -105,7 +97,7 @@ export declare class InboundStream implements AsyncIterable<Payload> {
 
 export declare class ConnektChannel {
   readonly name: string;
-  constructor(client: ConnektClient, name: string);
+  private constructor();
   sendTo(to: TargetInput, data: PayloadInput): Promise<number>;
   broadcast(data: PayloadInput): Promise<number>;
   requestTo(to: string, data?: PayloadInput, timeoutMs?: number): Promise<Payload>;
@@ -115,9 +107,8 @@ export declare class ConnektChannel {
   onStream(handler: (stream: InboundStream) => void | Promise<void>): Subscription;
 }
 
-export declare class ConnektClient {
-  constructor(options?: ConnektClientOptions);
-  static connect(options?: ConnektClientOptions): Promise<ConnektClient>;
+export declare class HubControl {
+  constructor(options?: HubControlOptions);
   get peers(): PeerInfo[];
   channel(name: string): ConnektChannel;
   connect(timeoutMs?: number): Promise<void>;

@@ -1,4 +1,4 @@
-"""Sidecar process manager for spawning `connekt-hub --listen 127.0.0.1:0 --ready-json`."""
+"""Start and stop the Hub owned by this application."""
 
 import json
 import queue
@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from .client import ConnektClient, ConnektError
+from ._control import ControlConnection, ConnektError
 
 
 def _close_pipes(proc: subprocess.Popen) -> None:
@@ -42,12 +42,12 @@ def _terminate_and_reap(proc: subprocess.Popen, graceful: bool = True) -> None:
 
 
 class ManagedDaemon:
-    """Context-manager handle owning an `connekt-hub` subprocess and connected client."""
+    """Context-manager handle owning a `connekt-hub` subprocess and connected client."""
 
     def __init__(
         self,
         ready: Dict[str, Any],
-        client: ConnektClient,
+        client: ControlConnection,
         process: subprocess.Popen,
     ) -> None:
         self.ready = ready
@@ -55,8 +55,10 @@ class ManagedDaemon:
         self.process = process
 
     def stop(self) -> None:
-        self.client.close()
-        _terminate_and_reap(self.process, graceful=True)
+        try:
+            self.client.close()
+        finally:
+            _terminate_and_reap(self.process, graceful=True)
 
     def __enter__(self) -> "ManagedDaemon":
         return self
@@ -66,7 +68,7 @@ class ManagedDaemon:
 
 
 def spawn_daemon(
-    binary_path: str = "connekt-hub",
+    binary_path: str,
     listen: str = "127.0.0.1:0",
     no_adb: bool = False,
     no_usbmux: bool = False,
@@ -78,7 +80,7 @@ def spawn_daemon(
     token: Optional[str] = None,
     app_id: Optional[str] = None,
 ) -> ManagedDaemon:
-    """Spawns `connekt-hub` with `--ready-json`, waits for readiness, and connects `ConnektClient`."""
+    """Spawns `connekt-hub` with `--ready-json`, waits for readiness, and connects `ControlConnection`."""
     cmd: List[str] = [binary_path, "--listen", listen, "--ready-json"]
     app_id = (app_id or "").strip()
     if app_id:
@@ -194,7 +196,7 @@ def spawn_daemon(
         url = ready_info.get("http_url")
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             raise ConnektError("INTERNAL_ERROR", "Hub ready event is missing a valid http_url")
-        client = ConnektClient(base_url=url, token=explicit_token or ready_info.get("auth_token"),
+        client = ControlConnection(base_url=url, token=explicit_token or ready_info.get("auth_token"),
                                app_id=app_id or ready_info.get("app_id"))
         if app_id and ready_info.get("app_id") != app_id:
             raise ConnektError("APP_ID_MISMATCH", "The started Hub did not accept this app ID")

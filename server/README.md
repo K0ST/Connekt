@@ -1,34 +1,43 @@
 # Connekt Hub for Rust
 
-Run [`connekt-hub`](https://github.com/K0ST/Connekt/releases/latest) on your computer, or embed [`connekt-core`](https://crates.io/crates/connekt-core) in a Rust app.
-
-## Quick start
-
-**Run the Hub from source.** From the repository root, run the following command and open [the Web Demo](http://127.0.0.1:9527/).
+Use `connekt-hub` in a Rust desktop app. The Hub runs inside your app. Android, iOS and browser apps use the Client SDK to connect to it.
 
 ```bash
-make server
+cargo add connekt-hub
+cargo add tokio --features macros,rt-multi-thread,signal
 ```
 
-For a Hub without the Web Demo, use `make server-headless` instead. Both builds support the [PC Control API](../docs/control-api.md).
+```rust
+use connekt_hub::ConnektHub;
 
-**Embed the Hub in your app.** Run this in your Rust project, then follow the [Rust guide](../docs/sdks/rust.md) to enable USB or Wi-Fi.
-
-```bash
-cargo add connekt-core tokio --features tokio/full
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let hub = ConnektHub::create().await?;
+    hub.channel("echo")
+        .on_request(|request| async move { Ok(request.payload) })
+        .await;
+    tokio::signal::ctrl_c().await?;
+    hub.close().await;
+    Ok(())
+}
 ```
 
-## Defaults & security
+USB discovery starts in the background. Follow the [Rust guide](https://connekt.mobra.dev/sdks/rust) to enable Wi-Fi and connect browsers.
 
-Phones and browsers can connect over the local network. Only the Hub computer can use the Control API by default. For remote control, enable `--lan-control` and provide the Bearer token with each request.
+## Working on this repository
 
-See the [Security Policy](../.github/SECURITY.md) to report a vulnerability.
+| Directory | Cargo package | Purpose |
+| --- | --- | --- |
+| `connekt-core/` | `connekt-hub` | Public Rust SDK |
+| `connekt-hub/` | `connekt-runtime` | Internal program bundled with other Hub SDKs and used for demos |
 
-## Tests
-
-Run both commands from the repository root.
+The internal program builds as `connekt-hub`. Only the Rust SDK is published to crates.io. Run these checks from the repository root.
 
 ```bash
 cargo test --manifest-path server/Cargo.toml --workspace --locked
-cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features --locked
+cargo test --manifest-path server/Cargo.toml -p connekt-runtime --no-default-features --locked
 ```
+
+For the [Web Demo](http://127.0.0.1:9527/), run `make server`. The smaller `make server-headless` build skips the demo pages. Both builds serve the [PC Control API](https://connekt.mobra.dev/control-api) and the browser module at `/sdk/connekt-client.js`. Only the Hub computer can use the Control API by default. For remote control, enable `--lan-control` and provide the Bearer token with each request.
+
+See the [Security Policy](https://github.com/K0ST/Connekt/blob/main/.github/SECURITY.md) to report a vulnerability.

@@ -1,0 +1,51 @@
+{
+  "name": "@connekt/hub",
+  "version": "0.3.0",
+  "description": "Create a Connekt Hub in Node.js or Electron",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "homepage": "https://connekt.mobra.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/K0ST/Connekt.git",
+    "directory": "clients/js/hub"
+  },
+  "keywords": [
+    "connekt",
+    "hub",
+    "node",
+    "electron",
+    "adb",
+    "usbmux",
+    "websocket",
+    "rpc",
+    "stream"
+  ],
+  "main": "./dist/hub.js",
+  "types": "./dist/hub.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/hub.d.ts",
+      "node": "./dist/hub.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node ../../../tools/release/build-js.mjs",
+    "prepack": "node ../../../tools/release/build-js.mjs"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "optionalDependencies": {
+    "@connekt/hub-darwin-arm64": "0.3.0",
+    "@connekt/hub-darwin-x64": "0.3.0",
+    "@connekt/hub-linux-x64": "0.3.0",
+    "@connekt/hub-win32-x64": "0.3.0"
+  }
+}

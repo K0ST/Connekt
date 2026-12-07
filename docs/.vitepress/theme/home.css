@@ -128,7 +128,7 @@
 @media (prefers-reduced-motion: reduce) {
   .ck-motion { display: none; }
 }
-.ck-workflows { border-block: 1px solid var(--line); }
+.ck-workflows, .ck-examples { border-top: 1px solid var(--line); }
 .ck-workflows > .ck-wrap, .ck-examples { padding-block: clamp(48px, 5.1vw, 80px); }
 .ck-section-head {
   display: flex;
@@ -141,94 +141,96 @@
 .ck-link { gap: 9px; min-height: 40px; flex-shrink: 0; }
 .ck-link:hover { color: var(--signal-color); }
 .ck-link svg { width: 19px; height: 19px; }
+.ck-examples .ck-section-head { margin-bottom: 10px; }
+.ck-instruction { color: var(--muted); margin-bottom: 26px; }
+.ck-operations {
+  display: flex;
+  padding: 4px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ck-operations button {
+  color: var(--muted);
+  font-size: 14px;
+  padding: 7px 16px;
+  font-weight: 550;
+  border-radius: 7px;
+}
+.ck-operations button:hover { color: var(--ink); }
+.ck-operations button[aria-selected=true] { background: var(--ink); color: var(--surface); }
+.ck-panes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(16px, 2vw, 26px);
+}
 .ck-editor {
-  --tab-height: 64px;
-  position: relative;
-  isolation: isolate;
+  --inset: clamp(18px, 2vw, 28px);
   background: #141519;
   color: #f2f2f3;
-  border: 1px solid #28292e;
+  border: 1px solid #2d2e34;
   border-radius: 16px;
   overflow: hidden;
 }
-.ck-editor::before, .ck-weave {
-  position: absolute;
-  z-index: -1;
-  pointer-events: none;
-  inset: auto 0 0 auto;
-  height: calc(100% - var(--tab-height) - 1px);
-}
-.ck-editor::before {
-  content: '';
-  width: 100%;
-  background:
-    radial-gradient(circle, rgb(228 230 245 / 14%) .8px, transparent 1px) 0 0 / 16px 16px,
-    radial-gradient(ellipse 48% 120% at 104% 103%, #40261f 0, transparent 88%);
-  mask-image: linear-gradient(110deg, rgb(0 0 0 / 36%), rgb(0 0 0 / 52%) 52%, black);
-}
-.ck-weave {
-  width: 53%;
-  height: calc(100% - var(--tab-height) - 32px);
-  fill: none;
-  stroke: #ff894c;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-dasharray: .1 5;
-  mask-image: linear-gradient(90deg, transparent 5%, rgb(0 0 0 / 12%) 37%, rgb(0 0 0 / 63%));
-}
-.ck-editor button:focus-visible { outline-offset: -3px; }
-.ck-langs {
+.ck-editor-bar, .ck-editor-tabs, .ck-langs {
   display: flex;
-  border-bottom: 1px solid #313237;
-  padding-inline: 26px;
-  gap: 30px;
+  align-items: center;
+  justify-content: space-between;
 }
+.ck-editor-bar { padding: 14px var(--inset) 0; }
+.ck-editor h3 { font-size: 24px; letter-spacing: -.04em; }
+.ck-editor .ck-link { font-size: 13px; color: #c2c3cb; margin: 0; }
+.ck-editor .ck-link:hover { color: #ff905f; }
+.ck-editor .ck-link svg { width: 16px; }
+.ck-editor-tabs { padding: 0 var(--inset); border-bottom: 1px solid #313237; }
+.ck-langs { gap: clamp(14px, 1.7vw, 24px); }
 .ck-langs button {
-  padding: 0 3px;
-  height: var(--tab-height);
+  height: 54px;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-weight: 500;
-  color: #a8a9b0;
+  color: #b6b7c0;
   border-bottom: 2px solid transparent;
   font-size: 14px;
 }
 .ck-langs button[aria-selected=true] { color: white; border-color: var(--signal-color); }
-.ck-langs svg { width: 18px; height: 18px; fill: currentColor; }
-.ck-editor-bar { display: flex; align-items: center; justify-content: space-between; padding: 24px 28px 0; gap: 8px; }
-.ck-operations { display: flex; gap: 3px; }
-.ck-operations button, .ck-copy {
-  color: #b9bac2;
-  font-size: 13px;
-  padding: 7px 13px;
-  font-weight: 500;
-  border-radius: 6px;
-}
-.ck-operations button[aria-selected=true] { background: #323339; color: white; }
-.ck-copy { gap: 7px; padding-right: 0; }
+.ck-langs svg { width: 17px; height: 17px; fill: currentColor; }
+.ck-langs .globe { fill: none; stroke: currentColor; stroke-width: 1.8; }
+.ck-copy { color: #b6b7c0; gap: 7px; min-height: 40px; font-size: 13px; }
 .ck-copy svg { height: 16px; width: 16px; }
 .ck-editor button:hover { color: white; }
 .ck-editor pre {
-  display: flex;
-  align-items: center;
-  padding: 24px 32px 36px;
+  padding: 24px var(--inset) 30px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  min-height: 155px;
-  font: 400 clamp(14px, 1.55vw, 20px)/1.8 var(--vp-font-family-mono);
+  min-height: 166px;
+  font: 400 clamp(13px, 1.08vw, 15px)/1.8 var(--vp-font-family-mono);
 }
-.ck-editor code { font: inherit; min-width: 0; text-shadow: 0 0 4px #141519, 0 0 1px #141519; }
+.ck-editor pre:focus-visible { outline: 2px solid #ff905f; outline-offset: -3px; }
+.ck-editor code { font: inherit; }
+.ck-tc { color: #a7a9b3; }
 .ck-tk, .ck-tt { color: #ff905f; }
 .ck-ts { color: #a8e4bf; }
 .ck-tf { color: #b4cffa; }
 
+@media (max-width: 1120px) {
+  .ck-copy { min-width: 32px; margin-right: -6px; }
+  .ck-copy span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ck-langs button { gap: 5px; font-size: 13px; }
+}
+@media (max-width: 940px) {
+  .ck-panes { grid-template-columns: minmax(0, 1fr); }
+  .ck-examples .ck-section-head { flex-direction: column; align-items: flex-start; margin-bottom: 14px; }
+  .ck-editor pre { min-height: 0; }
+  .ck-langs { gap: 22px; }
+}
 @media (max-width: 1040px) {
+
   .ck-hero { padding-block: 60px; }
   .ck-lede { max-width: 352px; }
   .ck-actions { margin-top: 26px; }
   .ck-hero .ck-schematic { margin-left: 0; }
-  .ck-langs { justify-content: space-between; gap: 12px; }
 }
 @media (max-width: 760px) {
   .ck-wrap { width: calc(100% - 44px); }
@@ -243,24 +245,23 @@
   .ck-section-head { margin-bottom: 24px; align-items: flex-start; }
   .ck-landing h2 { font-size: 33px; }
   .ck-link { font-size: 13px; gap: 6px; }
-  .ck-langs { padding: 0 14px; gap: 6px; }
-  .ck-langs button { font-size: 12px; }
-  .ck-editor-bar { padding: 18px 14px 0; }
-  .ck-operations button { padding: 7px 10px; }
-  .ck-editor pre { padding: 20px; min-height: 160px; }
-  .ck-weave { width: 80%; opacity: .48; }
 }
 @media (max-width: 575px) {
   .ck-section-head { display: block; }
+  .ck-operations { margin-top: 20px; justify-content: space-between; }
+  .ck-operations button { flex: 1; padding: 8px 3px; font-size: clamp(11px, 3.2vw, 14px); }
+  .ck-instruction { font-size: 14px; margin-bottom: 20px; }
+  .ck-editor { --inset: 16px; }
+  .ck-editor pre { font-size: 12px; padding-block: 18px 24px; }
+  .ck-editor h3 { font-size: 21px; }
+  .ck-langs { gap: 16px; }
+  .ck-langs button { height: 46px; }
   .ck-link { margin-top: 6px; }
-  .ck-editor { --tab-height: 74px; }
-  .ck-langs button { flex-direction: column; justify-content: center; gap: 6px; font-size: 11px; }
-  .ck-copy { padding: 8px 5px; }
-  .ck-copy span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @media (max-width: 370px) {
   .ck-wrap { width: calc(100% - 32px); }
   .ck-actions a { font-size: 13px; padding-inline: 13px; }
-  .ck-operations button { padding-inline: 7px; }
-  .ck-langs { padding-inline: 7px; gap: 0; }
+}
+@media (max-width: 440px), (min-width: 941px) and (max-width: 1000px) {
+  .ck-langs svg { display: none; }
 }

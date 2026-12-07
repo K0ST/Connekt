@@ -1,11 +1,11 @@
 use clap::Parser;
-use connekt_core::transport::{
+use connekt_hub::transport::{
     app_usb_base_port, default_hub_name, spawn_bonjour_for_app, spawn_udp_discovery_for_app,
     BonjourConfig, DEFAULT_LAN_DISCOVERY_PORT, DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
 };
-use connekt_core::{AdbConfig, AdbTransport, ConnektHub, UsbmuxConfig, UsbmuxTransport};
-use connekt_hub::security::{generate_auth_token, parse_origin};
-use connekt_hub::{serve, ControlServerConfig, DaemonState};
+use connekt_hub::{AdbConfig, AdbTransport, ConnektHub, UsbmuxConfig, UsbmuxTransport};
+use connekt_runtime::security::{generate_auth_token, parse_origin};
+use connekt_runtime::{serve, ControlServerConfig, DaemonState};
 use std::io::Write;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -14,11 +14,7 @@ use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "connekt-hub",
-    version,
-    about = "PC Hub Server & Sidecar for Connekt"
-)]
+#[command(name = "connekt-hub", version, about = "Connekt Hub runtime")]
 struct Cli {
     /// Optional product id. Only matching devices may join this Hub.
     #[arg(long, env = "CONNEKT_APP_ID", default_value = "")]
@@ -72,11 +68,11 @@ struct Cli {
     #[arg(long, default_value_t = 10_000)]
     control_request_timeout_ms: u64,
 
-    /// Tracing log filter (e.g. info, debug, connekt_core=debug).
+    /// Tracing log filter (e.g. info, debug, connekt_hub=debug).
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     log_level: String,
 
-    /// Emit a single structured JSON readiness line to stdout (logs go to stderr) for Sidecar integration.
+    /// Emit a single structured JSON readiness line to stdout (logs go to stderr) for the parent app.
     #[arg(long, default_value_t = false)]
     ready_json: bool,
 
@@ -149,7 +145,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let adb_reverse_port = cli
         .adb_reverse_port
         .or(port_base)
-        .unwrap_or(connekt_core::transport::adb::DEFAULT_DEVICE_REVERSE_PORT);
+        .unwrap_or(connekt_hub::transport::adb::DEFAULT_DEVICE_REVERSE_PORT);
     let (start, end) = match (port_base, cli.usbmux_port_start, cli.usbmux_port_end) {
         (Some(base), None, None) => (base + 1, base + 10),
         (Some(_), Some(p), None) | (Some(_), None, Some(p)) => (p, p),
@@ -231,7 +227,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = CancellationToken::new();
 
     // Register OS shutdown signal handlers (SIGINT + Unix SIGTERM) BEFORE spawning child
-    // advertisers or emitting `--ready-json`, so an immediate SIGTERM from a Sidecar parent
+    // advertisers or emitting `--ready-json`, so an immediate SIGTERM from the parent app
     // right after readiness can never race past signal registration.
     #[cfg(unix)]
     let mut sigterm_stream =

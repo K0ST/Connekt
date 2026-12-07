@@ -5,8 +5,8 @@ use common::{
     connect_pipe, next_business, next_business_timeout, start_handshake_with_opts, wait_suspended,
     ConnectOpts,
 };
-use connekt_core::protocol::{write_frame, Frame, TransportKind};
-use connekt_core::{ConnektHub, HubConfig};
+use connekt_hub::protocol::{write_frame, Frame, TransportKind};
+use connekt_hub::{ConnektHub, HubConfig};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -402,7 +402,7 @@ async fn failed_handshake_never_evicts_live_reliable_or_legacy_session() {
 /// disturbing the live USB session.
 #[tokio::test]
 async fn usb_trust_precedence_rejects_mismatched_and_legacy_lan_without_disrupting_usb() {
-    use connekt_core::protocol::{read_frame, DEFAULT_MAX_PAYLOAD_LEN};
+    use connekt_hub::protocol::{read_frame, DEFAULT_MAX_PAYLOAD_LEN};
 
     let hub = ConnektHub::builder().start().await.unwrap();
 
@@ -647,7 +647,7 @@ async fn distinct_hub_instances_advertise_unique_non_empty_hub_ids() {
 /// sending `HELLO_ACK`, while same-session failover, USB app restart, and post-expiry LAN work.
 #[tokio::test]
 async fn usb_trust_persists_through_offline_grace_window_and_wifi_failover_until_expiry() {
-    use connekt_core::protocol::{read_frame, DEFAULT_MAX_PAYLOAD_LEN};
+    use connekt_hub::protocol::{read_frame, DEFAULT_MAX_PAYLOAD_LEN};
 
     let hub = ConnektHub::builder()
         .with_config(HubConfig {
@@ -831,7 +831,7 @@ async fn slow_standby_pong_does_not_block_healthy_active_usb() {
             .unwrap();
 
         lan.pause_writes();
-        write_frame(&mut lan.stream, &Frame::new(connekt_core::protocol::FrameType::Ping))
+        write_frame(&mut lan.stream, &Frame::new(connekt_hub::protocol::FrameType::Ping))
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -884,7 +884,7 @@ async fn slow_standby_pong_does_not_block_healthy_active_usb() {
         ConnectOpts::reliable("p-d1-order", "sess-ord", TransportKind::Lan),
     )
     .await;
-    write_frame(&mut lan.stream, &Frame::new(connekt_core::protocol::FrameType::Ping))
+    write_frame(&mut lan.stream, &Frame::new(connekt_hub::protocol::FrameType::Ping))
         .await
         .unwrap();
     usb.disconnect.cancel();
@@ -980,7 +980,7 @@ async fn ack_progress_during_write_keeps_active_usb_while_true_blackhole_still_f
 
 #[tokio::test]
 async fn simultaneous_first_links_negotiate_exactly_one_fresh_session() {
-    use connekt_core::protocol::{read_frame, HelloAckHeader, DEFAULT_MAX_PAYLOAD_LEN};
+    use connekt_hub::protocol::{read_frame, HelloAckHeader, DEFAULT_MAX_PAYLOAD_LEN};
     let hub = ConnektHub::builder().start().await.unwrap();
     // A tiny pipe stalls the ACK until read, forcing both HELLOs into the handshake window.
     let mut opts = ConnectOpts::reliable("race", "one", TransportKind::Adb);
@@ -1024,7 +1024,7 @@ async fn shutdown_releases_suspended_sessions_and_their_streams() {
 #[tokio::test]
 async fn expired_session_reconnect_does_not_wait_for_stalled_requester() {
     use common::route_header;
-    use connekt_core::FrameType;
+    use connekt_hub::FrameType;
 
     let hub = ConnektHub::builder()
         .with_config(HubConfig {

@@ -4,12 +4,12 @@ mod common;
 use common::{
     connect_pipe, next_business_timeout, route_header, wait_suspended, ConnectOpts, PipeHandle,
 };
-use connekt_core::protocol::{
+use connekt_hub::protocol::{
     read_frame, write_frame, CAP_RELIABLE_FAILOVER, DEFAULT_MAX_PAYLOAD_LEN, FLAG_IS_ERROR,
     PEER_BROADCAST, PEER_PC,
 };
-use connekt_core::transport::into_stream_frame_connection;
-use connekt_core::{
+use connekt_hub::transport::into_stream_frame_connection;
+use connekt_hub::{
     ConnectionMeta, ConnektHub, Frame, FrameType, RouteHeader,
     TransportKind::{Adb, Lan, Usbmux},
 };

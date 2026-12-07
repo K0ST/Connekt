@@ -1,7 +1,7 @@
 import Foundation
 import Network
 import XCTest
-@testable import Connekt
+@testable import ConnektClient
 
 final class IntegrationTests: XCTestCase {
     private struct MathReq: Codable {
@@ -206,17 +206,17 @@ final class IntegrationTests: XCTestCase {
         a.appId = UUID().uuidString
         a.enableUsb = false
         a.rememberLastLanUrl = false
-        let previous = Connekt.start(config: a)
-        defer { Connekt.stop() }
-        let oldChannel = Connekt.channel("same")
+        let previous = ConnektClient.start(config: a)
+        defer { ConnektClient.stop() }
+        let oldChannel = ConnektClient.channel("same")
         let oldSubscription = oldChannel.onRequest { _ in .of("old app") }
         defer { oldSubscription.cancel() }
-        XCTAssertTrue(Connekt.start(config: a) === previous)
+        XCTAssertTrue(ConnektClient.start(config: a) === previous)
 
         var b = a
         b.appId = UUID().uuidString
         b.lanServerUrl = try launchHub(appId: b.appId)
-        let next = Connekt.start(config: b)
+        let next = ConnektClient.start(config: b)
         let remote = ConnektClient(config: b)
         remote.start()
         defer { remote.stop() }
@@ -230,7 +230,7 @@ final class IntegrationTests: XCTestCase {
         } catch let error as ConnektError {
             XCTAssertEqual(error.code, .noHandler)
         }
-        let newSubscription = Connekt.channel("same").onRequest { _ in .of("new app") }
+        let newSubscription = ConnektClient.channel("same").onRequest { _ in .of("new app") }
         defer { newSubscription.cancel() }
         let reply = try await remote.channel("same").requestTo(next.peerId, "hello")
         XCTAssertEqual(reply.text, "new app")

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import Connekt
+@testable import ConnektClient
 
 /// Category 2: QoS lane isolation, anti-starvation scheduling, cancellation, and concurrency capacity bounds (M3, T1).
 final class QosSchedulingTests: XCTestCase {

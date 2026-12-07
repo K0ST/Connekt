@@ -31,7 +31,7 @@ impl ErrorCode {
     }
 }
 
-/// Core error type for `connekt-core`.
+/// Error type for the Connekt Hub SDK.
 #[derive(Debug, Error)]
 pub enum ConnektError {
     #[error("I/O error: {0}")]

@@ -133,7 +133,7 @@ public final class ConnektChannel: @unchecked Sendable {
         try await clientProvider().openStreamManyInternal(channel: name, to: targets, meta: meta)
     }
 
-    // MARK: - Subscriptions (safe before or after Connekt.start())
+    // MARK: - Subscriptions (safe before or after ConnektClient.start())
 
     @discardableResult
     public func onMessage(_ listener: @escaping @Sendable (IncomingMessage) -> Void) -> Subscription {

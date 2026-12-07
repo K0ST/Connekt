@@ -1,34 +1,28 @@
-# `@connekt/client`
+# Connekt Client
 
-Connect Node.js 22.6+, Electron, and browser apps to a Connekt Hub.
+Connect a web page to a Connekt Hub. This package has no runtime dependencies and starts no processes.
 
-```bash
+```sh
 npm install @connekt/client
 ```
 
-## Quick start
-
-[Run the demo Hub](https://connekt.mobra.dev/guide/demos#build-run) and open [the browser demo](http://127.0.0.1:9527/m) in one tab on your computer. Keep it open to answer requests.
-
-Save this as `demo.mjs` and run `node demo.mjs`. The terminal should print `ping`.
+Run the [Node.js Hub example](https://connekt.mobra.dev/sdks/typescript#create-a-hub) on the same computer. Run this code in your web project and paste the address printed by the Hub. The browser console should show `ping`.
 
 ```js
 import { ConnektClient } from "@connekt/client";
 
-const client = await ConnektClient.connect();
+const url = prompt("Paste the Hub URL");
+const client = await ConnektClient.connect({ url });
 try {
-  const tabs = (await client.refreshPeers()).filter(
-    (p) => p.platform === "web" && p.transports.length > 0
-  );
-  if (tabs.length !== 1) {
-    throw new Error("Open exactly one Hub /m tab.");
-  }
-  const echo = client.channel("echo");
-  const reply = await echo.requestTo(tabs[0].peer_id, "ping");
+  const reply = await client.channel("echo").request("ping");
   console.log(reply.text);
 } finally {
-  client.close();
+  client.disconnect();
 }
 ```
 
-See the [TypeScript & Web guide](https://connekt.mobra.dev/sdks/typescript) to send files, connect your own browser app, or start a Hub from Node.js.
+Register handlers before connecting with `new ConnektClient({ url })` and then `await client.connect()`.
+For the shared instance use `Connekt.channel("chat")` and `await Connekt.connect({ url })`.
+
+Create the Hub in a Node.js or Electron main process with [@connekt/hub](https://www.npmjs.com/package/@connekt/hub).
+See the [Client guide](https://connekt.mobra.dev/sdks/web).

@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use connekt_core::{
+use connekt_hub::{
     AdbConfig, AdbTransport, ConnektHub, InboundConnection, LanWsConfig, Transport, TransportKind,
 };
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ impl Transport for TestAdb {
         self: Box<Self>,
         inbound_tx: mpsc::Sender<InboundConnection>,
         shutdown: CancellationToken,
-    ) -> connekt_core::Result<()> {
+    ) -> connekt_hub::Result<()> {
         let adb = AdbTransport::new(AdbConfig {
             auto_start_server: false,
             ..AdbConfig::default()

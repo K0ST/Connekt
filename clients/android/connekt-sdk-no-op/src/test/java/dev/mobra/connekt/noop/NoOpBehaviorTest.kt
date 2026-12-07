@@ -17,7 +17,7 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Runtime behavior tests specific to `connekt-sdk-no-op`, paired with the shared
+ * Runtime behavior tests specific to `connekt-client-no-op`, paired with the shared
  * [dev.mobra.connekt.parity.PublicApiParityContractTest] compile-time contract (Issue C3 / P1).
  */
 class NoOpBehaviorTest {

@@ -42,7 +42,7 @@ mod unix_signals {
             .is_ok_and(|s| s.success())
     }
 
-    /// Sidecar / process-manager lifecycle: sending `SIGTERM` immediately after `--ready-json`
+    /// Runtime lifecycle: sending `SIGTERM` immediately after `--ready-json`
     /// MUST trigger graceful shutdown and exit cleanly with exit code `0` (zero signal-registration race).
     #[tokio::test]
     async fn sigterm_immediately_after_ready_exits_cleanly_with_code_zero() {

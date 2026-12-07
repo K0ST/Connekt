@@ -1,39 +1,24 @@
-# Rust SDK
+# Rust Hub SDK
 
-Use `connekt-core` to run a Hub inside your Rust app. If you only need the Hub executable, [download the standalone Hub](#standalone-binary-connekt-hub).
+Your Rust desktop app runs the Hub in its own process. Phones connect as Clients over USB by default. To accept [Web Clients](#enable-wi-fi-and-web-clients), enable the network listener.
 
 ## Install
 
-Run this in your Rust project.
-
 ```bash
-cargo add connekt-core tokio --features tokio/full
+cargo add connekt-hub
+cargo add tokio --features macros,rt-multi-thread,signal
 ```
 
-## Three Hub modes
+## Connect phones over USB
 
-| Setup | How devices connect | Web Demo and [PC Control API](/control-api) |
-| :--- | :--- | :--- |
-| Embedded USB | Android and iPhone via USB | No |
-| Embedded USB + LAN | USB, Wi-Fi and browsers | No |
-| Standalone `connekt-hub` | USB, Wi-Fi and browsers | Yes |
-
-## Quick start (USB + optional LAN WebSocket)
-
-Stop any standalone Hub using the same devices or port. Save this as `src/main.rs` and run `cargo run`. For USB only, remove the `.with_lan_ws(...)` line.
+Save this as `src/main.rs` and run `cargo run`.
 
 ```rust
-use std::time::Duration;
-use connekt_core::{AdbConfig, ConnektHub, LanWsConfig, UsbmuxConfig};
+use connekt_hub::ConnektHub;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let hub = ConnektHub::builder()
-        .with_adb(AdbConfig::default())
-        .with_usbmux(UsbmuxConfig::default())
-        .with_lan_ws(LanWsConfig::default())
-        .start()
-        .await?;
+    let hub = ConnektHub::create().await?;
 
     hub.channel("chat")
         .on_message(|msg| {
@@ -46,45 +31,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .on_request(|req| async move { Ok(req.payload) })
         .await;
 
-    hub.channel("file_drop")
-        .on_stream(|mut stream| async move {
-            let mut total = 0;
-            while let Some(chunk) = stream.recv().await {
-                match chunk {
-                    Ok(bytes) => total += bytes.len(),
-                    Err(err) => {
-                        eprintln!("Transfer failed: {err}");
-                        return;
-                    }
-                }
-            }
-            println!("Received {total} bytes");
-        })
-        .await;
-
     tokio::signal::ctrl_c().await?;
-    hub.shutdown_and_wait(Duration::from_secs(2)).await;
+    hub.close().await;
     Ok(())
 }
 ```
 
-Send `ping` on the `echo` channel from a connected [Android](/sdks/android) or [iOS](/sdks/ios) app. The app should receive `ping` back. A browser on the same computer can connect to `ws://127.0.0.1:9527/ws` using the [browser SDK](/sdks/typescript#browser-peer).
+`create()` starts USB discovery in the background and returns without waiting for a phone. Android uses ADB and requires USB debugging. For iOS, trust the computer when prompted and make sure the computer can see the device.
 
-The example prints `chat` messages and reports the size of each completed `file_drop` transfer. Press Ctrl+C to stop.
+Send `ping` on the `echo` channel from an [Android](/sdks/android#get-your-first-reply) or [iOS](/sdks/ios#connect) Client. The Hub replies with `ping`. Messages on `chat` appear in the terminal. Press Ctrl+C to stop.
 
-## Sending to peers
+## Enable Wi-Fi and Web Clients
 
-Choose a `peer_id` from `hub.list_peers().await` with at least one active connection (`!peer.transports.is_empty()`). For a reply, the recipient must handle requests on the same channel.
+To accept connections from the local network as well, replace the `create()` line with the following code.
 
 ```rust
+use connekt_hub::{AdbConfig, LanWsConfig, UsbmuxConfig};
+
+let hub = ConnektHub::builder()
+    .with_adb(AdbConfig::default())
+    .with_usbmux(UsbmuxConfig::default())
+    .with_lan_ws(LanWsConfig::default())
+    .start()
+    .await?;
+```
+
+This listens on all network interfaces at port `9527`. Use a trusted network. A [Web Client](/sdks/web#connect) on the same computer can connect to `ws://127.0.0.1:9527/ws`. On another device, replace `127.0.0.1` with the computer's local IP address. The Rust SDK accepts WebSocket connections directly. Serve your web page from your own app.
+
+## Send to a Client
+
+Choose a `peer_id` from `hub.list_peers().await` with at least one active connection (`!peer.transports.is_empty()`). For a reply, the Client must handle requests on the same channel.
+
+```rust
+use std::time::Duration;
+
 async fn send_example(
     hub: &ConnektHub,
     peer_id: &str,
-) -> connekt_core::Result<()> {
+) -> connekt_hub::Result<()> {
     let chat = hub.channel("chat");
     chat.send_to(peer_id, "hello").await?;
     let count = chat.broadcast("ready").await?;
-    println!("Queued for {count} peers");
+    println!("Queued for {count} clients");
 
     let reply = hub.channel("echo")
         .request_to(peer_id, "ping", Duration::from_secs(3))
@@ -94,8 +82,26 @@ async fn send_example(
 }
 ```
 
-`send_to` and `broadcast` return the number of peers the Hub queued the message for. Use `request_to` when you need the recipient to confirm an action.
+`send_to` and `broadcast` return the number of Clients the Hub queued the message for. Use `request_to` when you need the recipient to confirm an action.
 
-## Standalone binary (`connekt-hub`)
+## Receive files
 
-Follow the [demo instructions](/guide/demos#build-run) to try the standalone Hub. From the repository root, run `make server` for the full Hub or `make server-headless` to skip the Web Demo.
+Register this handler before waiting for Ctrl+C, then send a file from [Android](/sdks/android#file-streams) or [Swift](/sdks/ios#file-streams). It reads one chunk at a time and prints the total size when the transfer finishes.
+
+```rust
+hub.channel("files")
+    .on_stream(|mut stream| async move {
+        let mut total = 0;
+        while let Some(chunk) = stream.recv().await {
+            match chunk {
+                Ok(bytes) => total += bytes.len(),
+                Err(err) => {
+                    eprintln!("Transfer failed: {err}");
+                    return;
+                }
+            }
+        }
+        println!("Received {total} bytes");
+    })
+    .await;
+```

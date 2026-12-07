@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Automated end-to-end regression runner against real Android devices/emulators.
 
-Uses the zero-dependency Python SDK (`clients/python/connekt`) and spawns
+Uses the zero-dependency Python SDK (`clients/python/connekt_hub`) and spawns
 `connekt-hub` on an ephemeral localhost port to verify the entire live stack
 over USB ADB reverse:
   1. Live ADB peer discovery & handshake
@@ -34,7 +34,8 @@ PY_SDK_DIR = ROOT_DIR / "clients" / "python"
 if str(PY_SDK_DIR) not in sys.path:
     sys.path.insert(0, str(PY_SDK_DIR))
 
-from connekt import ConnektError, spawn_daemon  # noqa: E402
+from connekt_hub import ConnektError  # noqa: E402
+from connekt_hub._process import spawn_daemon  # noqa: E402
 
 DEFAULT_DAEMON_BIN = ROOT_DIR / "server" / "target" / "debug" / "connekt-hub"
 APP_A_PKG = "dev.mobra.connekt.demo.appa"
@@ -231,7 +232,7 @@ def main() -> int:
     if not daemon_bin.exists():
         print(f"[setup] Building connekt-hub ({daemon_bin})...")
         subprocess.run(
-            ["cargo", "build", "--manifest-path", str(ROOT_DIR / "server" / "Cargo.toml"), "-p", "connekt-hub"],
+            ["cargo", "build", "--manifest-path", str(ROOT_DIR / "server" / "Cargo.toml"), "-p", "connekt-runtime"],
             check=True,
         )
 

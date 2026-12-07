@@ -10,7 +10,7 @@ internal enum ProtocolConstants {
     static let flagIsError: UInt8 = 0x01
     static let flagHasSeq: UInt8 = 0x02
     static let capReliableFailover: String = "reliable_failover"
-    static let sdkVersion: String = "0.2.0"
+    static let sdkVersion: String = "0.3.0"
 }
 
 internal enum FrameType: UInt8, Sendable {

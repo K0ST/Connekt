@@ -3,7 +3,7 @@ package dev.mobra.connekt
 import android.util.Log
 
 /**
- * Pluggable logger interface for transparent diagnostics in `connekt-sdk`.
+ * Pluggable logger interface for transparent diagnostics in `connekt-client`.
  */
 interface ConnektLogger {
     fun debug(tag: String, message: String)

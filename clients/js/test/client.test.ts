@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ConnektError, Payload, Target, spawnDaemon } from "../src/sidecar.ts";
+import { ConnektError, Payload, Target } from "../src/hub.ts";
+import { spawnDaemon } from "../src/sidecar.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_BIN = path.resolve(__dirname, "../../../server/target/debug/connekt-hub");
@@ -60,7 +61,7 @@ function decodeFrame(buf: Uint8Array): {
   };
 }
 
-test("TypeScript Sidecar client spawns connekt-hub on ephemeral port and runs full bidirectional flow", { timeout: 15000 }, async () => {
+test("Node Hub uses an ephemeral port and exchanges messages and streams in both directions", { timeout: 15000 }, async () => {
   const managed = await spawnDaemon({
     binaryPath: DAEMON_BIN,
     listen: "127.0.0.1:0",

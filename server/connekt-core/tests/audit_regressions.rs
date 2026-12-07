@@ -1,12 +1,12 @@
 use async_trait::async_trait;
 use bytes::Bytes;
-use connekt_core::error::ErrorCode;
-use connekt_core::protocol::{
+use connekt_hub::error::ErrorCode;
+use connekt_hub::protocol::{
     read_frame, write_frame, Frame, FrameType, HelloHeader, RouteHeader, TransportKind,
     DEFAULT_MAX_PAYLOAD_LEN, PEER_PC,
 };
-use connekt_core::transport::{ConnectionMeta, FrameReader, FrameWriter, InboundConnection};
-use connekt_core::{ConnektHub, HubConfig, HubEvent, StreamMeta};
+use connekt_hub::transport::{ConnectionMeta, FrameReader, FrameWriter, InboundConnection};
+use connekt_hub::{ConnektHub, HubConfig, HubEvent, StreamMeta};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -19,7 +19,7 @@ struct DuplexReader(tokio::io::ReadHalf<DuplexStream>);
 
 #[async_trait]
 impl FrameReader for DuplexReader {
-    async fn read_frame(&mut self) -> connekt_core::Result<Option<Frame>> {
+    async fn read_frame(&mut self) -> connekt_hub::Result<Option<Frame>> {
         read_frame(&mut self.0, DEFAULT_MAX_PAYLOAD_LEN).await
     }
 }
@@ -33,7 +33,7 @@ struct ControllableWriter {
 
 #[async_trait]
 impl FrameWriter for ControllableWriter {
-    async fn write_frame(&mut self, frame: &Frame) -> connekt_core::Result<()> {
+    async fn write_frame(&mut self, frame: &Frame) -> connekt_hub::Result<()> {
         if self.blocked.load(Ordering::Acquire) && frame.frame_type != FrameType::HelloAck {
             if let Some(gate) = &self.gate {
                 while self.blocked.load(Ordering::Acquire) {
@@ -50,7 +50,7 @@ impl FrameWriter for ControllableWriter {
         write_frame(&mut self.inner, frame).await
     }
 
-    async fn close(&mut self) -> connekt_core::Result<()> {
+    async fn close(&mut self) -> connekt_hub::Result<()> {
         Ok(())
     }
 }
@@ -333,7 +333,7 @@ async fn bidirectional_simultaneous_streams_never_close_opposite_direction() {
     )
     .unwrap()
     .with_stream_id(hub_sid)
-    .with_flags(connekt_core::protocol::FLAG_IS_ERROR);
+    .with_flags(connekt_hub::protocol::FLAG_IS_ERROR);
     write_frame(&mut peer, &cancel_down).await.unwrap();
 
     // Wait for PC outbound stream to see cancellation.
@@ -664,7 +664,7 @@ async fn immediate_reject_never_races_and_multicast_try_write_is_atomic() {
                 )
                 .unwrap()
                 .with_stream_id(f.stream_id)
-                .with_flags(connekt_core::protocol::FLAG_IS_ERROR);
+                .with_flags(connekt_hub::protocol::FLAG_IS_ERROR);
                 write_frame(&mut rej_w, &close).await.unwrap();
                 break;
             }

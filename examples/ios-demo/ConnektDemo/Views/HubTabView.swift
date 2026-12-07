@@ -1,5 +1,5 @@
 import SwiftUI
-import Connekt
+import ConnektClient
 
 struct HubTabView: View {
     @EnvironmentObject private var store: DemoStore
@@ -304,7 +304,7 @@ struct HubTabView: View {
                 Spacer().frame(height: 12)
 
                 HStack(spacing: 8) {
-                    StatColumn(label: "Peer ID", value: String(store.peerId.prefix(16)))
+                    StatColumn(label: "Client ID", value: String(store.peerId.prefix(16)))
                     StatColumn(label: "Active", value: active?.wireName.uppercased() ?? "NONE")
                     StatColumn(label: "Links", value: "\(all.count)")
                 }

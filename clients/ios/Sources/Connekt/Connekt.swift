@@ -1,10 +1,6 @@
 import Foundation
 
-/// Zero-boilerplate global singleton facade mirroring Android `Connekt`.
-///
-/// Listeners registered via `Connekt.channel("...").onMessage { ... }` before calling
-/// `Connekt.start()` are preserved automatically on the lazy singleton client.
-public enum Connekt {
+extension ConnektClient {
     private static let lock = NSLock()
     private static var defaultClient: ConnektClient?
     // nil until first start, then "" denotes the default group.
@@ -47,7 +43,7 @@ public enum Connekt {
         return client
     }
 
-    /// Closure DSL overload: `Connekt.start { $0.enableLan = true }`.
+    /// Configure and start the default client with `ConnektClient.start { $0.enableLan = true }`.
     @discardableResult
     public static func start(_ configure: (inout ConnektConfig) -> Void) -> ConnektClient {
         var config = ConnektConfig()

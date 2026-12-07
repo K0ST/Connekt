@@ -1,9 +1,9 @@
-use connekt_core::protocol::{
+use connekt_hub::protocol::{
     read_frame, write_frame, Frame, FrameType, HelloAckHeader, HelloHeader, PeerListHeader,
     RouteHeader, DEFAULT_MAX_PAYLOAD_LEN, PEER_BROADCAST, PEER_PC,
 };
-use connekt_core::transport::into_tcp_frame_connection;
-use connekt_core::{
+use connekt_hub::transport::into_tcp_frame_connection;
+use connekt_hub::{
     ConnektError, ConnektHub, ConnectionMeta, ErrorCode, HubConfig, TransportKind,
 };
 use bytes::Bytes;
@@ -821,7 +821,7 @@ async fn in_flight_requests_fail_fast_on_disconnect_timeout_and_invalid_req() {
 async fn embedded_lan_listener_is_reserved_before_start_reports_success() {
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = taken.local_addr().unwrap();
-    let config = connekt_core::LanWsConfig {
+    let config = connekt_hub::LanWsConfig {
         listen_addr: addr.to_string(),
         enable_udp_discovery: false,
         ..Default::default()

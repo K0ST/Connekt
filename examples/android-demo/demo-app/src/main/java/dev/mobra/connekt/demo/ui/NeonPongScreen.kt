@@ -61,7 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.mobra.connekt.demo.DemoApp
 import dev.mobra.connekt.demo.PongSnapshot
-import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.protocol.ConnectionState
 import java.util.Locale
 import kotlin.math.PI
@@ -155,7 +155,7 @@ fun NeonPongScreen(
 ) {
     val c = ConnektTheme.colors
     val context = LocalContext.current
-    val myPeerId = Connekt.peerId
+    val myPeerId = ConnektClient.peerId
 
     var frameTick by remember { mutableLongStateOf(0L) }
     val smoothedPads = remember { LinkedHashMap<String, Float>() }

@@ -5,13 +5,18 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "VERSION"
+      - "THIRD_PARTY_NOTICES.md"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
+  # The github-pages environment only allows deployments from main.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+  actions: read
 
 concurrency:
   group: pages
@@ -19,41 +24,84 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.site.outputs.ready }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Keep the published site until the matching version is available
+        id: site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          tag="v$(cat VERSION)"
+          latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          if [[ "$latest" != "$tag" ]]; then
+            echo "Latest release is $latest. Keeping the existing website until $tag is published."
+            exit 0
+          fi
+          if [[ -n "$RUN_ID" ]]; then
+            names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name')"
+            if ! grep -Fxq "site-$tag" <<< "$names"; then
+              echo "No matching release website. Verification-only runs do not deploy."
+              exit 0
+            fi
+            echo "artifact=site-$tag" >> "$GITHUB_OUTPUT"
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      # Use only prebuilt static files from the release. Never execute downloaded code.
+      - uses: actions/download-artifact@v4
+        if: steps.site.outputs.artifact != ''
+        with:
+          name: ${{ steps.site.outputs.artifact }}
+          path: docs/.vitepress/dist
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
 
       - uses: actions/setup-node@v4
+        if: steps.site.outputs.ready == 'true' && github.event_name != 'workflow_run'
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: docs/package-lock.json
 
-      - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
+      - name: Build documentation updates for the published version
+        if: steps.site.outputs.ready == 'true' && github.event_name != 'workflow_run'
+        run: |
+          npm --prefix docs ci
+          make docs-build RELEASE=1
 
-      - name: Install dependencies
-        working-directory: docs
-        run: npm ci
-
-      - name: Build VitePress site
-        working-directory: docs
-        run: npm run build
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.site.outputs.ready == 'true'
         with:
           path: docs/.vitepress/dist
 
   deploy:
+    if: needs.build.outputs.ready == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     needs: build
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/configure-pages@v5
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

@@ -1,3 +1,22 @@
+//! Embed a Connekt Hub in a Rust desktop app and connect phone clients over USB.
+//!
+//! ```no_run
+//! use connekt_hub::ConnektHub;
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let hub = ConnektHub::create().await?;
+//!     hub.channel("echo")
+//!         .on_request(|req| async move { Ok(req.payload) })
+//!         .await;
+//!     tokio::signal::ctrl_c().await?;
+//!     hub.close().await;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! For browser clients, enable Wi-Fi with [`ConnektHubBuilder::with_lan_ws`].
+
 pub mod error;
 pub mod hub;
 pub mod protocol;

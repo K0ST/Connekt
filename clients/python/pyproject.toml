@@ -1,20 +1,20 @@
 [build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+requires = []
+build-backend = "_build"
+backend-path = ["."]
 
 [project]
-name = "connekt"
-version = "0.2.0"
-description = "Zero-dependency Python client and Sidecar SDK for connekt-hub"
+name = "connekt-hub"
+version = "0.3.0"
+description = "Run a Connekt Hub in a Python app and exchange messages and files with connected devices"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
-keywords = ["connekt", "adb", "usbmux", "sidecar", "rpc", "stream"]
+keywords = ["connekt", "adb", "usbmux", "rpc", "stream"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
@@ -27,6 +27,3 @@ dependencies = []
 [project.urls]
 Homepage = "https://connekt.mobra.dev"
 Repository = "https://github.com/K0ST/Connekt"
-
-[tool.setuptools.packages.find]
-include = ["connekt*"]

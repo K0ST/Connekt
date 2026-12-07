@@ -84,7 +84,7 @@ const projects = [
             </g>
           </svg>
           <h3>Unplug and keep going</h3>
-          <p>Enable Wi-Fi backup to keep your mobile app connected when you unplug USB.</p>
+          <p>Connect over USB and Wi-Fi before unplugging the cable.</p>
         </a>
 
         <a :href="withBase('/api#ids-targeting')" class="ck-feature">
@@ -170,7 +170,7 @@ const projects = [
             </g>
           </svg>
           <h3>Keep projects separate</h3>
-          <p>Run multiple hubs on one computer without mixing messages between projects.</p>
+          <p>Run multiple Hubs on one computer without mixing messages between projects.</p>
         </a>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
-import Connekt
+import ConnektClient
 
 @MainActor
 final class DemoStore: ObservableObject {
@@ -72,20 +72,20 @@ final class DemoStore: ObservableObject {
         setupSDK()
     }
 
-    var peerId: String { Connekt.peerId }
+    var peerId: String { ConnektClient.peerId }
 
     var otherPeers: [PeerInfo] {
-        peers.filter { $0.peerId != Connekt.peerId }
+        peers.filter { $0.peerId != ConnektClient.peerId }
     }
 
     var cachedLanUrls: [String] {
-        Connekt.transports.cachedLanUrls()
+        ConnektClient.transports.cachedLanUrls()
     }
 
     func displayName(for peerId: String, fallback: String = "") -> String {
         if peerId == Target.pc { return "PC Hub" }
         if peerId == Target.all { return "All" }
-        if peerId == Connekt.peerId { return myName }
+        if peerId == ConnektClient.peerId { return myName }
         if let alias = peerAliases[peerId], !alias.isEmpty { return alias }
         if let peer = peers.first(where: { $0.peerId == peerId }), !peer.appName.isEmpty {
             return peer.appName
@@ -122,7 +122,7 @@ final class DemoStore: ObservableObject {
         registerHandlers()
 
         let chosenName = myName
-        Connekt.start { cfg in
+        ConnektClient.start { cfg in
             cfg.appId = ProcessInfo.processInfo.environment["CONNEKT_APP_ID"]
             cfg.enableUsb = true
             cfg.enableLan = true
@@ -136,11 +136,11 @@ final class DemoStore: ObservableObject {
             #endif
         }
 
-        recordLog(.system, channel: "init", peer: Connekt.peerId, summary: "SDK started as \(myName) (\(Connekt.peerId))")
+        recordLog(.system, channel: "init", peer: ConnektClient.peerId, summary: "SDK started as \(myName) (\(ConnektClient.peerId))")
 
         // Observe live connection state & USB <-> Wi-Fi failover transitions
         Task { [weak self] in
-            for await state in Connekt.stateStream {
+            for await state in ConnektClient.stateStream {
                 guard let self else { break }
                 self.handleStateTransition(state)
             }
@@ -148,7 +148,7 @@ final class DemoStore: ObservableObject {
 
         // Observe live online peers & deduplicate friendly names
         Task { [weak self] in
-            for await list in Connekt.peersStream {
+            for await list in ConnektClient.peersStream {
                 guard let self else { break }
                 self.peers = list
                 self.deduplicateName(against: list)
@@ -181,22 +181,22 @@ final class DemoStore: ObservableObject {
 
     private func deduplicateName(against list: [PeerInfo]) {
         let mine = myName
-        let others = list.filter { $0.peerId != Connekt.peerId }
+        let others = list.filter { $0.peerId != ConnektClient.peerId }
         let used = Set(others.map { (peerAliases[$0.peerId] ?? $0.appName).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         let conflict = others.contains { p in
             let otherName = (peerAliases[p.peerId] ?? p.appName).trimmingCharacters(in: .whitespaces)
-            return otherName.caseInsensitiveCompare(mine) == .orderedSame && Connekt.peerId > p.peerId
+            return otherName.caseInsensitiveCompare(mine) == .orderedSame && ConnektClient.peerId > p.peerId
         }
         if conflict {
             let fresh = PeerNames.pickRandom(excluding: used.union([mine]))
             myName = fresh
-            peerAliases[Connekt.peerId] = fresh
-            if let data = try? JSONSerialization.data(withJSONObject: ["peer_id": Connekt.peerId, "name": fresh]) {
-                Connekt.channel("peer_alias").postTo(Target.all, data)
+            peerAliases[ConnektClient.peerId] = fresh
+            if let data = try? JSONSerialization.data(withJSONObject: ["peer_id": ConnektClient.peerId, "name": fresh]) {
+                ConnektClient.channel("peer_alias").postTo(Target.all, data)
             }
-        } else if peerAliases[Connekt.peerId] == mine {
-            if let data = try? JSONSerialization.data(withJSONObject: ["peer_id": Connekt.peerId, "name": mine]) {
-                Connekt.channel("peer_alias").postTo(Target.all, data)
+        } else if peerAliases[ConnektClient.peerId] == mine {
+            if let data = try? JSONSerialization.data(withJSONObject: ["peer_id": ConnektClient.peerId, "name": mine]) {
+                ConnektClient.channel("peer_alias").postTo(Target.all, data)
             }
         }
     }
@@ -204,13 +204,13 @@ final class DemoStore: ObservableObject {
     func connectLan(_ url: String) {
         let cleaned = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
-        Connekt.transports.connectLan(cleaned)
+        ConnektClient.transports.connectLan(cleaned)
         recordLog(.system, channel: "transport", peer: "lan", summary: "connectLan(\(cleaned))")
         showToast("Connecting over Wi-Fi...")
     }
 
     func disconnectLan() {
-        Connekt.transports.disconnectLan()
+        ConnektClient.transports.disconnectLan()
         recordLog(.system, channel: "transport", peer: "lan", summary: "disconnectLan()")
         showToast("LAN disconnected")
     }
@@ -219,7 +219,7 @@ final class DemoStore: ObservableObject {
 
     private func registerHandlers() {
         // 1. Peer alias updates
-        Connekt.channel("peer_alias").onMessage { [weak self] msg in
+        ConnektClient.channel("peer_alias").onMessage { [weak self] msg in
             guard let obj = try? JSONSerialization.jsonObject(with: msg.bytes) as? [String: Any] else { return }
             let pid = (obj["peer_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? msg.src
             let name = ((obj["name"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
@@ -230,7 +230,7 @@ final class DemoStore: ObservableObject {
         }
 
         // 2. Cross-device silent theme sync
-        Connekt.channel("theme_sync").onMessage { [weak self] msg in
+        ConnektClient.channel("theme_sync").onMessage { [weak self] msg in
             guard let obj = try? JSONSerialization.jsonObject(with: msg.bytes) as? [String: Any],
                   let theme = obj["theme"] as? String
             else { return }
@@ -242,7 +242,7 @@ final class DemoStore: ObservableObject {
         }
 
         // 3. Cross-device silent navigation / scene sync
-        Connekt.channel("scene_sync").onMessage { [weak self] msg in
+        ConnektClient.channel("scene_sync").onMessage { [weak self] msg in
             guard let obj = try? JSONSerialization.jsonObject(with: msg.bytes) as? [String: Any] else { return }
             let tabWire = obj["tab"] as? String
             let sceneWire = obj["scene"] as? String
@@ -282,7 +282,7 @@ final class DemoStore: ObservableObject {
         }
 
         // 4. Ember Arena 30Hz authoritative state stream
-        Connekt.channel("game_state").onMessage { [weak self] msg in
+        ConnektClient.channel("game_state").onMessage { [weak self] msg in
             let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1000)
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -291,7 +291,7 @@ final class DemoStore: ObservableObject {
                 if let snap = ArenaSnapshot.parse(
                     json: msg.text,
                     seq: seq,
-                    myPeerId: Connekt.peerId,
+                    myPeerId: ConnektClient.peerId,
                     nowElapsedMs: nowMs,
                     prevRtt: self.arenaState.rttMs
                 ) {
@@ -301,7 +301,7 @@ final class DemoStore: ObservableObject {
         }
 
         // 5. Neon Pong 50Hz authoritative state stream
-        Connekt.channel("pong_state").onMessage { [weak self] msg in
+        ConnektClient.channel("pong_state").onMessage { [weak self] msg in
             let nowMs = Int64(ProcessInfo.processInfo.systemUptime * 1000)
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -310,7 +310,7 @@ final class DemoStore: ObservableObject {
                 if let snap = PongSnapshot.parse(
                     json: msg.text,
                     seq: seq,
-                    myPeerId: Connekt.peerId,
+                    myPeerId: ConnektClient.peerId,
                     nowElapsedMs: nowMs,
                     prevRtt: self.pongState.rttMs
                 ) {
@@ -320,14 +320,14 @@ final class DemoStore: ObservableObject {
         }
 
         // 6. Live Events inbound receiver
-        Connekt.channel("live_events").onMessage { [weak self] msg in
+        ConnektClient.channel("live_events").onMessage { [weak self] msg in
             Task { @MainActor [weak self] in
                 self?.handleInboundLiveEvent(src: msg.src, text: msg.text)
             }
         }
 
         // 7. Global packet observer for Logs + Topology Pulses
-        Connekt.onAnyMessage { [weak self] msg in
+        ConnektClient.onAnyMessage { [weak self] msg in
             let skip: Set<String> = ["game_state", "game_in", "pong_state", "pong_in", "live_events"]
             if skip.contains(msg.channel) { return }
             let len = msg.bytes.count
@@ -338,7 +338,7 @@ final class DemoStore: ObservableObject {
         }
 
         // 8. Standard RPC handlers (1:1 parity with Android DemoApp)
-        Connekt.channel("echo").onRequest { [weak self] req in
+        ConnektClient.channel("echo").onRequest { [weak self] req in
             let reply = Payload.of("ConnektIOS-echo:\(req.text)")
             Task { @MainActor [weak self] in
                 self?.recordLog(.inReq, channel: "echo", peer: req.src, summary: String(req.text.prefix(200)), sizeBytes: req.bytes.count)
@@ -347,8 +347,8 @@ final class DemoStore: ObservableObject {
             return reply
         }
 
-        Connekt.channel("device_info").onRequest { [weak self] req in
-            let state = Connekt.state
+        ConnektClient.channel("device_info").onRequest { [weak self] req in
+            let state = ConnektClient.state
             let activeTransport: String
             let transports: [String]
             if case .connected(let active, let all) = state {
@@ -362,7 +362,7 @@ final class DemoStore: ObservableObject {
             let osVer = await MainActor.run { UIDevice.current.systemVersion }
             let obj: [String: Any] = [
                 "label": "ConnektIOS",
-                "peer_id": Connekt.peerId,
+                "peer_id": ConnektClient.peerId,
                 "package_name": Bundle.main.bundleIdentifier ?? "dev.mobra.connekt.demo",
                 "platform": "ios",
                 "model": model,
@@ -379,7 +379,7 @@ final class DemoStore: ObservableObject {
             return Payload(data)
         }
 
-        Connekt.channel("relay_test").onRequest { [weak self] req in
+        ConnektClient.channel("relay_test").onRequest { [weak self] req in
             guard let obj = try? JSONSerialization.jsonObject(with: req.bytes) as? [String: Any],
                   let target = obj["target"] as? String
             else {
@@ -389,18 +389,18 @@ final class DemoStore: ObservableObject {
             Task { @MainActor [weak self] in
                 self?.recordLog(.inReq, channel: "relay_test", peer: req.src, summary: "Relaying echo to \(target): '\(text)'")
             }
-            return try await Connekt.channel("echo").requestTo(target, text, timeoutMs: 4_000)
+            return try await ConnektClient.channel("echo").requestTo(target, text, timeoutMs: 4_000)
         }
 
-        Connekt.channel("trigger_log").onRequest { [weak self] req in
-            try await Connekt.channel("log").send("ConnektIOS:\(req.text)")
+        ConnektClient.channel("trigger_log").onRequest { [weak self] req in
+            try await ConnektClient.channel("log").send("ConnektIOS:\(req.text)")
             Task { @MainActor [weak self] in
                 self?.recordLog(.outData, channel: "log", peer: Target.pc, summary: "Triggered log: ConnektIOS:\(req.text)")
             }
             return Payload.of("ok")
         }
 
-        Connekt.channel("bench_sink").onRequest { [weak self] req in
+        ConnektClient.channel("bench_sink").onRequest { [weak self] req in
             let bytes = req.bytes
             let crc = CRC32.hex(bytes)
             Task { @MainActor [weak self] in
@@ -412,7 +412,7 @@ final class DemoStore: ObservableObject {
             return Payload(data)
         }
 
-        Connekt.channel("bench_echo").onRequest { [weak self] req in
+        ConnektClient.channel("bench_echo").onRequest { [weak self] req in
             let bytes = req.bytes
             Task { @MainActor [weak self] in
                 self?.recordInboundBenchPacket(srcPeerId: req.src, byteLen: bytes.count, mode: "roundtrip", crcOk: true)
@@ -422,7 +422,7 @@ final class DemoStore: ObservableObject {
         }
 
         // 9. File Drop inbound binary stream (`file_drop`)
-        Connekt.channel("file_drop").onStream { [weak self] stream in
+        ConnektClient.channel("file_drop").onStream { [weak self] stream in
             let rawName = (stream.meta["filename"] ?? "received.bin").trimmingCharacters(in: .whitespacesAndNewlines)
             let safeName = rawName.isEmpty ? "received.bin" : rawName.replacingOccurrences(of: "/", with: "_")
             let mime = stream.meta["mime"] ?? "application/octet-stream"
@@ -503,7 +503,7 @@ final class DemoStore: ObservableObject {
         }
 
         // 10. Video Stream inbound live JPEG frames (`video_stream`)
-        Connekt.channel("video_stream").onStream { [weak self] stream in
+        ConnektClient.channel("video_stream").onStream { [weak self] stream in
             let rawName = (stream.meta["filename"] ?? "live_video").trimmingCharacters(in: .whitespacesAndNewlines)
             let fromLabel = await MainActor.run { [weak self] in self?.displayName(for: stream.src) ?? stream.src }
 
@@ -591,7 +591,7 @@ final class DemoStore: ObservableObject {
     func broadcastTheme(_ dark: Bool) {
         darkTheme = dark
         let body = "{\"theme\":\"\(dark ? "dark" : "light")\"}"
-        Connekt.channel("theme_sync").postTo(Target.all, body)
+        ConnektClient.channel("theme_sync").postTo(Target.all, body)
         recordPulse(.outData, peer: Target.all, channel: "theme_sync", sizeBytes: body.utf8.count)
     }
 
@@ -607,7 +607,7 @@ final class DemoStore: ObservableObject {
             "api_lang": Self.apiLangWires[min(a, Self.apiLangWires.count - 1)],
         ]
         if let data = try? JSONSerialization.data(withJSONObject: obj) {
-            Connekt.channel("scene_sync").postTo(Target.all, data)
+            ConnektClient.channel("scene_sync").postTo(Target.all, data)
         }
     }
 
@@ -627,13 +627,13 @@ final class DemoStore: ObservableObject {
         }
         hubSubChannel = ch
         if ch == "*" {
-            hubSub = Connekt.onAnyMessage { [weak self] msg in
+            hubSub = ConnektClient.onAnyMessage { [weak self] msg in
                 Task { @MainActor [weak self] in
                     self?.recordHubSubMessage(src: msg.src, channel: msg.channel, text: msg.text)
                 }
             }
         } else {
-            hubSub = Connekt.channel(ch).onMessage { [weak self] msg in
+            hubSub = ConnektClient.channel(ch).onMessage { [weak self] msg in
                 Task { @MainActor [weak self] in
                     self?.recordHubSubMessage(src: msg.src, channel: msg.channel, text: msg.text)
                 }
@@ -662,7 +662,7 @@ final class DemoStore: ObservableObject {
         let ch = channel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "chat" : channel.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = displayName(for: target)
         do {
-            try await Connekt.channel(ch).sendTo(target, text)
+            try await ConnektClient.channel(ch).sendTo(target, text)
             recordLog(.outData, channel: ch, peer: target, summary: String(text.prefix(160)), sizeBytes: text.utf8.count)
             let item = HubFeedItem(
                 id: nextId(),
@@ -701,7 +701,7 @@ final class DemoStore: ObservableObject {
         // Emit outbound request pulse immediately so user sees iOS -> Hub (-> peer) on tap
         recordPulse(.outReq, peer: target, channel: ch, sizeBytes: max(1, text.utf8.count))
         do {
-            let resp = try await Connekt.channel(ch).requestTo(target, text, timeoutMs: 6_000)
+            let resp = try await ConnektClient.channel(ch).requestTo(target, text, timeoutMs: 6_000)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
             recordLog(.outReq, channel: ch, peer: target, summary: String(format: "Reply (%.1fms): %@", ms, String(resp.text.prefix(140))), sizeBytes: resp.size, emitPulse: false)
             // Stagger inbound reply pulse so round-trip visibly bounces back from target -> Hub -> iOS
@@ -797,7 +797,7 @@ final class DemoStore: ObservableObject {
                 .font: UIFont.monospacedSystemFont(ofSize: 20, weight: .medium),
                 .foregroundColor: UIColor(white: 0.72, alpha: 1),
             ]
-            NSString(string: "Peer: \(myName)  |  \(nowTimestamp())").draw(at: CGPoint(x: 70, y: 145), withAttributes: subAttrs)
+            NSString(string: "Client: \(myName)  |  \(nowTimestamp())").draw(at: CGPoint(x: 70, y: 145), withAttributes: subAttrs)
             NSString(string: "0-RTT 64 KiB Binary Stream").draw(at: CGPoint(x: 70, y: 195), withAttributes: subAttrs)
         }
         guard let png = img.pngData() else { return }
@@ -842,7 +842,7 @@ final class DemoStore: ObservableObject {
                 "source": "ConnektIOS",
             ]
             do {
-                let out = try await Connekt.channel("video_stream").openStream(to: target, meta: meta)
+                let out = try await ConnektClient.channel("video_stream").openStream(to: target, meta: meta)
                 defer { out.close() }
                 var windowStartNs = DispatchTime.now().uptimeNanoseconds
                 var windowFrames = 0
@@ -916,25 +916,25 @@ final class DemoStore: ObservableObject {
     func sendArenaVel(vx: Double, vy: Double) {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
         let body = String(format: "{\"k\":\"vel\",\"vx\":%.4f,\"vy\":%.4f,\"ts\":%lld}", locale: Self.posixLocale, vx, vy, ts)
-        Connekt.channel("game_in").post(body)
+        ConnektClient.channel("game_in").post(body)
     }
 
     func sendArenaCharge(_ value: Double) {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
         let clamped = max(0, min(1, value))
         let body = String(format: "{\"k\":\"chg\",\"v\":%.2f,\"ts\":%lld}", locale: Self.posixLocale, clamped, ts)
-        Connekt.channel("game_in").post(body)
+        ConnektClient.channel("game_in").post(body)
     }
 
     func sendArenaFire(power: Double) {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
         let clamped = max(0, min(1, power))
         let body = String(format: "{\"k\":\"fire\",\"p\":%.2f,\"ts\":%lld}", locale: Self.posixLocale, clamped, ts)
-        Connekt.channel("game_in").post(body)
+        ConnektClient.channel("game_in").post(body)
     }
 
     func sendArenaCtl(_ action: String) {
-        Connekt.channel("game_in").post("{\"k\":\"ctl\",\"a\":\"\(action)\"}")
+        ConnektClient.channel("game_in").post("{\"k\":\"ctl\",\"a\":\"\(action)\"}")
     }
 
     func resetArenaState() {
@@ -947,16 +947,16 @@ final class DemoStore: ObservableObject {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
         let clamped = max(0.05, min(0.95, pos))
         let body = String(format: "{\"k\":\"pad\",\"p\":%.4f,\"ts\":%lld}", locale: Self.posixLocale, clamped, ts)
-        Connekt.channel("pong_in").post(body)
+        ConnektClient.channel("pong_in").post(body)
     }
 
     func sendPongSmash() {
         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000) % 1_000_000
-        Connekt.channel("pong_in").post("{\"k\":\"smash\",\"ts\":\(ts)}")
+        ConnektClient.channel("pong_in").post("{\"k\":\"smash\",\"ts\":\(ts)}")
     }
 
     func sendPongCtl(_ action: String) {
-        Connekt.channel("pong_in").post("{\"k\":\"ctl\",\"a\":\"\(action)\"}")
+        ConnektClient.channel("pong_in").post("{\"k\":\"ctl\",\"a\":\"\(action)\"}")
     }
 
     // MARK: - Benchmark & Live Events
@@ -981,7 +981,7 @@ final class DemoStore: ObservableObject {
 
         let startNs = DispatchTime.now().uptimeNanoseconds
         do {
-            let reply = try await Connekt.channel(mode.channel).requestTo(target, payload, timeoutMs: 12_000)
+            let reply = try await ConnektClient.channel(mode.channel).requestTo(target, payload, timeoutMs: 12_000)
             let elapsedMs = max(Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0, 0.01)
             let verified = mode.verify(reply: reply.bytes, payload: payload, expectedCRC: expectedCrc)
             let effectiveBytes = mode == .roundTrip ? Double(payload.count) * 2.0 : Double(payload.count)
@@ -1047,7 +1047,7 @@ final class DemoStore: ObservableObject {
             while !Task.isCancelled {
                 let t0 = DispatchTime.now().uptimeNanoseconds
                 do {
-                    let reply = try await Connekt.channel(mode.channel).requestTo(target, payload, timeoutMs: 12_000)
+                    let reply = try await ConnektClient.channel(mode.channel).requestTo(target, payload, timeoutMs: 12_000)
                     guard !Task.isCancelled else { return }
                     let rttMs = max(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0, 0.1)
                     let verified = mode.verify(reply: reply.bytes, payload: payload, expectedCRC: expectedCrc)
@@ -1147,7 +1147,7 @@ final class DemoStore: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { break }
                 let body = "{\"seq\":\(seq),\"from\":\"\(self.myName)\",\"ts\":\(Int64(Date().timeIntervalSince1970 * 1000))}"
-                let ok = Connekt.channel("live_events").postTo(self.streamTarget, body)
+                let ok = ConnektClient.channel("live_events").postTo(self.streamTarget, body)
                 if ok {
                     self.streamSentCount += 1
                     let item = LiveEventItem(
@@ -1384,7 +1384,7 @@ enum FileDropSource: Sendable {
 
         var metadata = meta
         metadata["size"] = String(size)
-        let out = try await Connekt.channel("file_drop").openStream(to: target, meta: metadata)
+        let out = try await ConnektClient.channel("file_drop").openStream(to: target, meta: metadata)
         var sent: Int64 = 0
         var lastUpdate = DispatchTime.now().uptimeNanoseconds
         do {

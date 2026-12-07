@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import Connekt
+@testable import ConnektClient
 
 /// Category 1: Public API contract, value types, config defaults, and pre-start lifecycle.
 final class ApiContractTests: XCTestCase {
@@ -41,10 +41,10 @@ final class ApiContractTests: XCTestCase {
         XCTAssertEqual(Payload.of("abc").text, "abc")
         XCTAssertEqual(Payload.of(Data([1, 2, 3])).size, 3)
         XCTAssertEqual(defaultStreamChunkSize, 64 * 1024)
-        XCTAssertEqual(ProtocolConstants.sdkVersion, "0.2.0")
+        XCTAssertEqual(ProtocolConstants.sdkVersion, "0.3.0")
         XCTAssertEqual(ProtocolConstants.capReliableFailover, "reliable_failover")
 
-        // Subscription default-arg symmetry with ConnektNoOp.Subscription.
+        // Subscription default-arg symmetry with ConnektClientNoOp.Subscription.
         let defaultSub = Subscription()
         defaultSub.cancel()
         defaultSub.cancel()
@@ -125,15 +125,15 @@ final class ApiContractTests: XCTestCase {
     }
 
     func testPreStartListenerRegistrationAndLifecycle() async {
-        let ch = Connekt.channel("chat")
+        let ch = ConnektClient.channel("chat")
         let sub1 = ch.onMessage { _ in }
         let sub2 = ch.onRequest { _ in .of("ok") }
         let sub3 = ch.onStream { _ in }
-        let sub4 = Connekt.onAnyMessage { _ in }
-        let sub5 = Connekt.onStateChanged { _ in }
-        let sub6 = Connekt.onPeersChanged { _ in }
+        let sub4 = ConnektClient.onAnyMessage { _ in }
+        let sub5 = ConnektClient.onStateChanged { _ in }
+        let sub6 = ConnektClient.onPeersChanged { _ in }
 
-        XCTAssertFalse(Connekt.isConnected)
+        XCTAssertFalse(ConnektClient.isConnected)
         XCTAssertFalse(ch.post("hello"))
         XCTAssertFalse(ch.post(Data("hello".utf8)))
         XCTAssertFalse(ch.post(Payload.of("hello")))
@@ -144,7 +144,7 @@ final class ApiContractTests: XCTestCase {
         XCTAssertFalse(ch.postTo(["p1"], Data("hello".utf8)))
         XCTAssertFalse(ch.postTo(["p1"], Payload.of("hello")))
 
-        Connekt.start { cfg in
+        let client = ConnektClient.start { cfg in
             XCTAssertTrue(cfg.enableUsb)
             XCTAssertFalse(cfg.enableLan)
             XCTAssertEqual(cfg.usbPortRange, 19530...19539)
@@ -153,7 +153,8 @@ final class ApiContractTests: XCTestCase {
             cfg.replayMaxBytes = 1024 * 1024
             cfg.ackStallTimeoutMs = 600
         }
-        XCTAssertEqual(Connekt.state, .connecting)
+        XCTAssertEqual(ConnektClient.state, .connecting)
+        XCTAssertEqual(client.peerId, ConnektClient.peerId)
 
         do {
             try await ch.send("hi")
@@ -182,13 +183,13 @@ final class ApiContractTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
 
-        Connekt.transports.clearLanCache()
-        Connekt.transports.connectLan("ws://127.0.0.1:1/ws")
+        ConnektClient.transports.clearLanCache()
+        ConnektClient.transports.connectLan("ws://127.0.0.1:1/ws")
         // A typed URL is a candidate until the Hub confirms the app ID.
-        XCTAssertEqual(Connekt.transports.cachedLanUrls(), [])
+        XCTAssertEqual(ConnektClient.transports.cachedLanUrls(), [])
 
-        Connekt.stop()
-        XCTAssertEqual(Connekt.state, .disconnected)
+        ConnektClient.stop()
+        XCTAssertEqual(ConnektClient.state, .disconnected)
 
         sub1.cancel()
         sub2.cancel()

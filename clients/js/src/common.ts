@@ -1,7 +1,4 @@
-/**
- * Shared zero-dependency core primitives reused across `@connekt/client` (PC Control SDK)
- * and `@connekt/client/peer` (Browser / H5 Peer SDK).
- */
+/** Shared values and stream helpers for @connekt/hub and @connekt/client. */
 
 export type PayloadEncoding = "utf8" | "base64";
 

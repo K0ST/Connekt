@@ -1199,9 +1199,11 @@ internal final class SessionManager: @unchecked Sendable {
             }
 
         case .streamOpen:
+            let sid = frame.streamId
+            // Replying to an invalid open could cancel our own writer with the same ID.
+            guard sid != 0, sid & 1 == 0 else { return }
             guard let route = try? frame.parseHeader(RouteHeader.self) else { return }
             let ch = route.ch ?? ""
-            let sid = frame.streamId
             let handler: (@Sendable (InboundStream) async -> Void)?
             lock.lock()
             handler = streamHandlers[ch]?.1
@@ -1261,29 +1263,13 @@ internal final class SessionManager: @unchecked Sendable {
                 return
             }
 
-            // Error close disambiguates direction by stream_id parity (ODD = client outbound,
-            // EVEN = hub inbound), with fallback to the opposite table for legacy hubs.
-            let preferOutbound = (sid & 1) == 1
-            let outbound: OutboundStream?
-            let inbound: InboundStream?
-            lock.lock()
-            guard started, scheduler.currentSessionEpoch == epoch else {
-                lock.unlock()
-                return
-            }
-            if preferOutbound {
-                outbound = outboundStreams.removeValue(forKey: sid)
-                inbound = outbound == nil ? inboundStreams.removeValue(forKey: sid) : nil
+            // The client opens odd IDs and the Hub opens even IDs.
+            if sid & 1 == 1 {
+                let stream = withSession(epoch) { outboundStreams.removeValue(forKey: sid) }
+                stream?.onRemoteTerminated(code: errCode, message: errMsg)
             } else {
-                inbound = inboundStreams.removeValue(forKey: sid)
-                outbound = inbound == nil ? outboundStreams.removeValue(forKey: sid) : nil
-            }
-            lock.unlock()
-
-            if let outbound {
-                outbound.onRemoteTerminated(code: errCode, message: errMsg)
-            } else if let inbound {
-                inbound.finish(error: ConnektError(errCode, errMsg))
+                let stream = withSession(epoch) { inboundStreams.removeValue(forKey: sid) }
+                stream?.finish(error: ConnektError(errCode, errMsg))
             }
 
         case .hello, .helloAck, .ping, .pong, .peerList, .ack:

@@ -64,7 +64,7 @@ import dev.mobra.connekt.demo.MiniAppScene
 import dev.mobra.connekt.demo.PongSnapshot
 import dev.mobra.connekt.demo.VideoStreamRole
 import dev.mobra.connekt.demo.VideoStreamState
-import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.Target
 import dev.mobra.connekt.protocol.ConnectionState
 import dev.mobra.connekt.protocol.PeerInfo
@@ -288,8 +288,8 @@ private fun rememberDocumentPicker(
         val requested = pendingTarget
         pendingTarget = null
         if (uri != null) {
-            val target = requested?.let { deliveryTarget(it, Connekt.peers.value) }
-            if (target == null || !Connekt.isConnected) {
+            val target = requested?.let { deliveryTarget(it, ConnektClient.peers.value) }
+            if (target == null || !ConnektClient.isConnected) {
                 onNotify("Target disconnected. Choose an online target.")
             } else {
                 onPicked(uri, target)
@@ -313,7 +313,7 @@ private fun FileDropScreen(
 ) {
     val c = ConnektTheme.colors
     val context = LocalContext.current
-    val otherPeers = peers.filter { it.peerId != Connekt.peerId }
+    val otherPeers = peers.filter { it.peerId != ConnektClient.peerId }
     var selectedTarget by rememberSaveable { mutableStateOf(Target.PC) }
 
     val canSend = deliveryTarget(selectedTarget, otherPeers) != null
@@ -548,7 +548,7 @@ private fun VideoStreamScreen(
 ) {
     val c = ConnektTheme.colors
     val ctx = LocalContext.current
-    val otherPeers = peers.filter { it.peerId != Connekt.peerId }
+    val otherPeers = peers.filter { it.peerId != ConnektClient.peerId }
     var selectedTarget by rememberSaveable { mutableStateOf(Target.PC) }
     val canSend = deliveryTarget(selectedTarget, otherPeers) != null
     val videoPicker = rememberDocumentPicker("video/*", onNotify) { uri, target ->

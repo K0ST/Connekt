@@ -105,7 +105,7 @@ export declare class BrowserWsAdapter implements PeerTransportAdapter {
   availableSendBytes(): number;
 }
 
-export interface ConnektPeerOptions {
+export interface ConnektClientOptions {
   appId?: string;
   url?: string;
   appName?: string;
@@ -122,9 +122,9 @@ export interface ConnektPeerOptions {
 
 export declare function resolveHubUrl(explicitUrl?: string, useCache?: boolean, appId?: string): string | null;
 
-export declare class ConnektPeerChannel {
+export declare class ConnektClientChannel {
   readonly name: string;
-  constructor(name: string, peerProvider: () => ConnektPeer);
+  constructor(name: string, clientProvider: () => ConnektClient);
   postTo(to: TargetInput, data: PayloadInput): boolean;
   sendTo(to: TargetInput, data: PayloadInput): Promise<void>;
   broadcast(data: PayloadInput): Promise<void>;
@@ -141,9 +141,10 @@ export declare class ConnektPeerChannel {
   onStream(handler: StreamHandler): Subscription;
 }
 
-export declare class ConnektPeer {
+export declare class ConnektClient {
   readonly peerId: string;
-  constructor(options?: ConnektPeerOptions);
+  constructor(options?: ConnektClientOptions);
+  static connect(options?: ConnektClientOptions): Promise<ConnektClient>;
   get isConnected(): boolean;
   get state(): ConnectionState;
   get peers(): PeerInfo[];
@@ -151,21 +152,21 @@ export declare class ConnektPeer {
   connect(url?: string): Promise<void>;
   disconnect(): void;
   switchHub(url: string): Promise<void>;
-  channel(name: string): ConnektPeerChannel;
+  channel(name: string): ConnektClientChannel;
   onAnyMessage(listener: MessageListener): Subscription;
   onStateChanged(listener: StateListener): Subscription;
   onPeersChanged(listener: PeersListener): Subscription;
 }
 
 export declare const Connekt: {
-  connect(options?: ConnektPeerOptions): Promise<ConnektPeer>;
+  connect(options?: ConnektClientOptions): Promise<ConnektClient>;
   disconnect(): void;
   readonly peerId: string;
   readonly isConnected: boolean;
   readonly state: ConnectionState;
   readonly peers: PeerInfo[];
   switchHub(url: string): Promise<void>;
-  channel(name: string): ConnektPeerChannel;
+  channel(name: string): ConnektClientChannel;
   onAnyMessage(listener: MessageListener): Subscription;
   onStateChanged(listener: StateListener): Subscription;
   onPeersChanged(listener: PeersListener): Subscription;

@@ -39,7 +39,9 @@ Try the demos with two browser tabs, then add an Android phone or iPhone. [Run t
 
 ## Build & Run
 
-Download the full [`connekt-hub` archive](https://github.com/K0ST/Connekt/releases/latest), extract it and run `./connekt-hub` (`.\connekt-hub.exe` on Windows). The `headless` build omits the web demos.
+The standalone download is for these demos. To add Connekt to your own app, [choose a Hub SDK and a Client SDK](/guide/getting-started#choose-your-sdks).
+
+Download the full [`connekt-hub` archive](https://github.com/K0ST/Connekt/releases/latest), extract it and run `./connekt-hub` (`.\connekt-hub.exe` on Windows). The `headless` build omits the demo pages.
 
 To **build from source** instead, install Rust and Node.js 22.13+ and run these commands from the repository root.
 
@@ -50,8 +52,8 @@ make server
 
 ### Open the two demo pages
 
-1. On the computer, open the [Web Debugger](http://127.0.0.1:9527/). This is your control panel.
-2. In a second tab, open the [Browser Companion](http://127.0.0.1:9527/m). It appears as a connected app in the debugger.
+1. Open the [Web Debugger](http://127.0.0.1:9527/) at `/` on your computer. This is the **Hub control panel**.
+2. Open the [Browser Companion](http://127.0.0.1:9527/m) at `/m` in a second tab. It joins as a **Web Client** and appears in the debugger's list of connected apps.
 3. Open **Apps** in the debugger and choose a demo.
 
 | Demo | Try it |
@@ -61,7 +63,9 @@ make server
 | **Ember Arena** | Start a match on the computer and play with friends on their phones. |
 | **Neon Pong** | Use each connected screen as a controller. |
 
-For a phone browser, join the same Wi-Fi network and open `http://<computer-ip>:9527/m` using the computer’s local IP address. If you started the Hub with `--app-id demo`, use `/m?app_id=demo`.
+For a phone browser, join the same Wi-Fi network and open `http://<computer-ip>:9527/m` using the computer’s local IP address.
+
+With `--app-id demo`, the Hub picks a free port. Open the `web_ui` address printed at startup for the debugger. Use that same port for the Browser Companion at `/m?app_id=demo`, including on a phone.
 
 The **Hub** tab lists connected apps. To answer `echo` and `device_info` requests from a phone, click **Enable demo replies** in the Web Debugger. The Browser Companion already answers these requests.
 

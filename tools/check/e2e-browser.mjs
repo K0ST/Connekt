@@ -7,13 +7,13 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
-import { spawnDaemon } from '../../clients/js/dist/sidecar.js';
+import { spawnDaemon } from '../../clients/js/hub/dist/sidecar.js';
 import { waitFor } from './device-lab.mjs';
 
 const chrome = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 assert(existsSync(chrome), 'Set CHROME to the Chrome or Chromium executable for the browser test.');
 
-const hub = await spawnDaemon({ binaryPath: 'server/target/release/connekt-hub',
+const hub = await spawnDaemon({ binaryPath: process.argv[2] ?? 'server/target/release/connekt-hub',
   listen: '127.0.0.1:0', noAdb: true, noUsbmux: true, noUdpDiscovery: true, noBonjour: true });
 const { client } = hub;
 const profiles = mkdtempSync(join(tmpdir(), 'connekt-chrome-'));

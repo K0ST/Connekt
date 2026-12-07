@@ -3,7 +3,7 @@
 import queue
 import sys
 
-from connekt import ConnektClient
+from connekt_hub._control import ControlConnection
 
 
 def verify(url, peer_id):
@@ -12,7 +12,7 @@ def verify(url, peer_id):
     def receive(stream):
         inbox.put((stream.src, stream.meta, b"".join(chunk.bytes for chunk in stream)))
 
-    with ConnektClient(url) as client:
+    with ControlConnection(url) as client:
         channel = client.channel("interop")
         channel.on_request(lambda request: request.bytes[::-1])
         channel.on_stream(receive)

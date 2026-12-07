@@ -5,12 +5,12 @@ use common::{
     connect_pipe, next_business, next_business_timeout, next_non_peerlist_timeout, route_header,
     ConnectOpts,
 };
-use connekt_core::error::{ConnektError, ErrorCode};
-use connekt_core::protocol::{
+use connekt_hub::error::{ConnektError, ErrorCode};
+use connekt_hub::protocol::{
     write_frame, Frame, FrameType, RouteHeader, TransportKind, DEFAULT_MAX_PAYLOAD_LEN,
     FLAG_HAS_SEQ, PEER_BROADCAST, PEER_PC,
 };
-use connekt_core::{ConnektHub, HubConfig};
+use connekt_hub::{ConnektHub, HubConfig};
 use std::time::{Duration, Instant};
 
 /// Bug 06: Oversized payloads (`DEFAULT_MAX_PAYLOAD_LEN + 1`) MUST be rejected synchronously with
@@ -456,7 +456,7 @@ async fn sustained_dual_pipe_ping_flood_never_starves_business_traffic_or_siblin
         loop {
             tokio::select! {
                 _ = stop_lan_r.cancelled() => break,
-                res = connekt_core::protocol::read_frame(&mut lan_r, DEFAULT_MAX_PAYLOAD_LEN) => {
+                res = connekt_hub::protocol::read_frame(&mut lan_r, DEFAULT_MAX_PAYLOAD_LEN) => {
                     match res {
                         Ok(Some(f)) if f.frame_type == FrameType::Pong => pongs += 1,
                         Ok(Some(_)) => {}
@@ -473,7 +473,7 @@ async fn sustained_dual_pipe_ping_flood_never_starves_business_traffic_or_siblin
         let mut biz = Vec::with_capacity(expected_count);
         let mut pongs = 0usize;
         while biz.len() < expected_count {
-            let f = connekt_core::protocol::read_frame(&mut usb_r, DEFAULT_MAX_PAYLOAD_LEN)
+            let f = connekt_hub::protocol::read_frame(&mut usb_r, DEFAULT_MAX_PAYLOAD_LEN)
                 .await
                 .unwrap()
                 .expect("usb stream open");
@@ -508,7 +508,7 @@ async fn sustained_dual_pipe_ping_flood_never_starves_business_traffic_or_siblin
 /// event delivery once the subscriber drains its backlog.
 #[tokio::test]
 async fn hub_event_broadcast_enforces_payload_byte_budget_without_affecting_message_handlers() {
-    use connekt_core::HubEvent;
+    use connekt_hub::HubEvent;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::sync::broadcast::error::TryRecvError;
@@ -613,7 +613,7 @@ async fn hub_event_broadcast_enforces_payload_byte_budget_without_affecting_mess
 
 #[tokio::test]
 async fn multicast_and_broadcast_only_report_targets_that_accepted_the_frame() {
-    use connekt_core::HubEvent;
+    use connekt_hub::HubEvent;
 
     let hub = ConnektHub::builder()
         .with_config(HubConfig {

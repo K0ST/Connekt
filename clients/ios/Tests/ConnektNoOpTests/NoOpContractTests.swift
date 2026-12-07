@@ -1,9 +1,9 @@
 import Foundation
 import XCTest
-import ConnektNoOp
+import ConnektClientNoOp
 
 /// Category 1 (No-Op Parity): Verifies compile-time and runtime contract parity between
-/// `ConnektNoOp` and `Connekt` across every public type, property, config knob, and method overload.
+/// `ConnektClientNoOp` and `ConnektClient` across every public type, property, config knob, and method overload.
 final class NoOpContractTests: XCTestCase {
     private struct DemoPayload: Codable, Equatable {
         let ok: Bool
@@ -137,33 +137,34 @@ final class NoOpContractTests: XCTestCase {
         explicitConfig.sessionResumeTimeoutMs = 5_000
         explicitConfig.replayMaxBytes = 512 * 1024
         explicitConfig.ackStallTimeoutMs = 500
-        _ = Connekt.start(config: explicitConfig)
+        let client = ConnektClient.start(config: explicitConfig)
+        XCTAssertTrue(client === ConnektClient.start())
 
-        Connekt.start { cfg in
+        ConnektClient.start { cfg in
             cfg.enableLan = true
             cfg.lanAutoSwitch = .onUsbDisconnect
             cfg.sessionResumeTimeoutMs = 10_000
             cfg.replayMaxBytes = 4 * 1024 * 1024
             cfg.ackStallTimeoutMs = 800
         }
-        XCTAssertEqual(Connekt.peerId, "noop")
-        XCTAssertFalse(Connekt.isConnected)
-        XCTAssertEqual(Connekt.state, .disconnected)
-        XCTAssertTrue(Connekt.peers.isEmpty)
+        XCTAssertEqual(ConnektClient.peerId, "noop")
+        XCTAssertFalse(ConnektClient.isConnected)
+        XCTAssertEqual(ConnektClient.state, .disconnected)
+        XCTAssertTrue(ConnektClient.peers.isEmpty)
 
         var observedStates: [ConnectionState] = []
-        for await state in Connekt.stateStream {
+        for await state in ConnektClient.stateStream {
             observedStates.append(state)
         }
         XCTAssertEqual(observedStates, [.disconnected])
 
         var observedPeers: [[PeerInfo]] = []
-        for await peers in Connekt.peersStream {
+        for await peers in ConnektClient.peersStream {
             observedPeers.append(peers)
         }
         XCTAssertEqual(observedPeers, [[]])
 
-        let ch = Connekt.channel("chat")
+        let ch = ConnektClient.channel("chat")
         XCTAssertEqual(ch.name, "chat")
         XCTAssertFalse(ch.post("hi"))
         XCTAssertFalse(ch.post(Data("hi".utf8)))
@@ -187,9 +188,9 @@ final class NoOpContractTests: XCTestCase {
             stream.cancel(reason: "done")
             _ = try? await stream.readTo(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("noop.bin"))
         }
-        let sub4 = Connekt.onStateChanged { _ in }
-        let sub5 = Connekt.onPeersChanged { _ in }
-        let sub6 = Connekt.onAnyMessage { _ in }
+        let sub4 = ConnektClient.onStateChanged { _ in }
+        let sub5 = ConnektClient.onPeersChanged { _ in }
+        let sub6 = ConnektClient.onAnyMessage { _ in }
 
         let sendChecks: [() async throws -> Void] = [
             { try await ch.send("hi") },
@@ -208,7 +209,7 @@ final class NoOpContractTests: XCTestCase {
         for op in sendChecks {
             do {
                 try await op()
-                XCTFail("Expected peerOffline from ConnektNoOp")
+                XCTFail("Expected peerOffline from ConnektClientNoOp")
             } catch let err as ConnektError {
                 XCTAssertEqual(err.code, .peerOffline)
             } catch {
@@ -231,7 +232,7 @@ final class NoOpContractTests: XCTestCase {
         for op in requestChecks {
             do {
                 _ = try await op()
-                XCTFail("Expected peerOffline from ConnektNoOp")
+                XCTFail("Expected peerOffline from ConnektClientNoOp")
             } catch let err as ConnektError {
                 XCTAssertEqual(err.code, .peerOffline)
             } catch {
@@ -256,7 +257,7 @@ final class NoOpContractTests: XCTestCase {
                 _ = try await s.writeFrom(fileURL: URL(fileURLWithPath: "/dev/null"))
                 s.close()
                 s.abort(reason: "abort")
-                XCTFail("Expected peerOffline from ConnektNoOp")
+                XCTFail("Expected peerOffline from ConnektClientNoOp")
             } catch let err as ConnektError {
                 XCTAssertEqual(err.code, .peerOffline)
             } catch {
@@ -264,10 +265,10 @@ final class NoOpContractTests: XCTestCase {
             }
         }
 
-        Connekt.transports.connectLan("ws://127.0.0.1:9527/ws")
-        XCTAssertTrue(Connekt.transports.cachedLanUrls().isEmpty)
-        Connekt.transports.disconnectLan()
-        Connekt.transports.clearLanCache()
+        ConnektClient.transports.connectLan("ws://127.0.0.1:9527/ws")
+        XCTAssertTrue(ConnektClient.transports.cachedLanUrls().isEmpty)
+        ConnektClient.transports.disconnectLan()
+        ConnektClient.transports.clearLanCache()
 
         sub1.cancel()
         sub2.cancel()
@@ -275,6 +276,6 @@ final class NoOpContractTests: XCTestCase {
         sub4.cancel()
         sub5.cancel()
         sub6.cancel()
-        Connekt.stop()
+        ConnektClient.stop()
     }
 }

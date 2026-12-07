@@ -1,6 +1,6 @@
 # Wire Protocol (CK v1)
 
-Binary wire protocol shared by Rust (`connekt-core`), Android, iOS, and Browser (`@connekt/client/peer`).
+Binary wire protocol shared by Rust (`connekt-hub`), Android, iOS, and Browser (`@connekt/client`).
 
 **One version (`0x01`), two framing modes**: unsequenced (Browser/H5) and sequenced `reliable_failover` (Android/iOS, negotiated in `HELLO` / `HELLO_ACK` `caps` using `FLAG_HAS_SEQ = 0x02` and `ACK = 0x06`).
 
@@ -63,7 +63,7 @@ Over WebSocket, each Binary message carries **one exact frame** (`19 + (8 if seq
 
 ### 3.2 App isolation lifecycle (`app_id`)
 
-1. **Port derivation**:
+1. **Port selection**. The standalone Hub uses the defaults below. The Node.js and Python Hub SDKs request a free port and listen only on this computer unless you enable Wi-Fi.
    - Default group (`""`): listens `0.0.0.0:9527`, ADB `19527`, `usbmux` `19530..=19539`.
    - Named group (`!= ""`): listens `0.0.0.0:0` when `--listen` omitted; USB ports use FNV-1a over trimmed UTF-8 `app_id`: `base = 20000 + (hash % 4000) * 11` (ADB = `base`, `usbmux` = `base+1..=base+10`). Different IDs can hash to the same port (e.g. `"app.208"` and `"app.352"`), so port equality never proves group match.
 2. **Discovery**: UDP probes/beacons and Bonjour TXT carry `app_id`; named Hubs answer only exact matches.
@@ -92,9 +92,9 @@ Over WebSocket, each Binary message carries **one exact frame** (`19 + (8 if seq
   "manufacturer": "Google",
   "os_version": "15",
   "transport": "adb",
-  "sdk_version": "0.2.0",
+  "sdk_version": "0.3.0",
   "session_id": "sess-7f3a9c12",
-  "caps": ["reliable_failover", "strict_stream_ids"],
+  "caps": ["reliable_failover"],
   "last_rx_seq": 12
 }
 ```
@@ -104,7 +104,7 @@ Over WebSocket, each Binary message carries **one exact frame** (`19 + (8 if seq
 {
   "app_id": "demo",
   "hub_id": "hub-9f2a4c01e7b3d812a5c6d7e8f9012345",
-  "hub_version": "0.2.0",
+  "hub_version": "0.3.0",
   "accepted_peer_id": "a1b2c3d4/com.demo.shop",
   "heartbeat_interval_ms": 10000,
   "lan_urls": ["ws://192.168.1.10:9527/ws"],
@@ -114,7 +114,7 @@ Over WebSocket, each Binary message carries **one exact frame** (`19 + (8 if seq
 }
 ```
 
-*`hub_id` is a random per-instance 128-bit ID (`hub-<32 hex>`); reliable connections return `caps: ["reliable_failover"]` and always enforce odd client stream IDs.*
+Each Hub instance has a random 128-bit `hub_id` (`hub-<32 hex>`). The only capability negotiated through `caps` is `reliable_failover`.
 
 #### `PEER_LIST` (`0x05`)
 Same `PeerInfo` fields as [HTTP `/api/v1/peers`](./control-api.md#get-api-v1-peers), pushed on topology changes. Suspended reliable peers keep an entry with `"transports": []` until resume or grace expiry.
@@ -135,15 +135,14 @@ Same `PeerInfo` fields as [HTTP `/api/v1/peers`](./control-api.md#get-api-v1-pee
 
 ##### Stream IDs and direction
 
-- **Clients**: nonzero **odd** `u32` (`1, 3, 5, ...`).
-- **Hub (including forwarded streams)**: **even** `u32` in `0x40000000..=0x7ffffffe`.
+The same rules apply to every connection, with or without reliable failover.
 
-| `stream_id` | Reliable device (`reliable_failover`) | Strict unsequenced / Control | Legacy unsequenced / Control |
-| :--- | :--- | :--- | :--- |
-| `0` | Rejected (`INVALID_REQUEST`) | Rejected | Rejected |
-| `1` (odd) | Accepted | Accepted | Accepted |
-| `2` (even `< 0x40000000`) | **Rejected (`INVALID_REQUEST`)** | **Rejected** | Accepted |
-| `0x40000000..=0x7ffffffe` | Rejected (`INVALID_REQUEST`) | Rejected | Rejected |
+| Who opens the stream | Required `stream_id` |
+| :--- | :--- |
+| Device, browser or [Control WebSocket](/control-api) client | A nonzero **odd** `u32`, such as `1`, `3` or `5` |
+| Hub, including streams it forwards | An **even** `u32` in `0x40000000..=0x7ffffffe` |
+
+Use the ID from the open frame for all chunks and the close frame on that connection. When forwarding a stream, the Hub assigns a new even ID for the receiving connection.
 
 ## 4. Reliable failover & interoperability
 

@@ -1,8 +1,8 @@
 /**
- * Zero-dependency H5 / Browser Peer SDK (`@connekt/client/peer`).
+ * Browser Client SDK (`@connekt/client`).
  *
- * Mirrors the Android and iOS Peer SDKs 1:1 over the standard `CK v1` binary WebSocket protocol
- * (`/ws`), so any phone/tablet/desktop browser can join PC Hub as a full Peer node without
+ * Mirrors the Android and iOS Client SDKs 1:1 over the standard `CK v1` binary WebSocket protocol
+ * (`/ws`), so any phone/tablet/desktop browser can join PC Hub as a Client without
  * installing a native app:
  * - Use `sendTo`, `postTo`, and `requestTo` for explicit destinations. Shortcuts always target the PC.
  * - Listeners registered before `connect()` are preserved automatically across reconnects.
@@ -120,10 +120,10 @@ export interface PeerTransportCallbacks {
 }
 
 /**
- * Internal transport adapter boundary allowing `@connekt/client/peer` to swap between:
+ * Internal transport adapter boundary allowing `@connekt/client` to swap between:
  * - Standard browser `WebSocket` (`CK v1` binary frames over LAN `/ws`),
  * - Hybrid native WebView bridge (`window.__CONNEKT_NATIVE__`), or
- * - Mini-program socket adapters, without changing any public Peer API.
+ * - Mini-program socket adapters using the same Client API.
  */
 export interface PeerTransportAdapter {
   readonly kind: TransportKind;
@@ -140,7 +140,7 @@ export interface PeerTransportAdapter {
 }
 
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
-const SDK_VERSION = "0.2.0";
+const SDK_VERSION = "0.3.0";
 const INBOUND_IDLE_TIMEOUT_MS = 30_000;
 
 /** Standard WebSocket adapter sending/receiving raw `CK v1` binary frames. */
@@ -240,7 +240,7 @@ export class BrowserWsAdapter implements PeerTransportAdapter {
   }
 }
 
-export interface ConnektPeerOptions {
+export interface ConnektClientOptions {
   appId?: string;
   /**
    * Explicit Hub WebSocket URL (e.g. `"ws://192.168.1.10:9527/ws"`).
@@ -250,7 +250,7 @@ export interface ConnektPeerOptions {
    * 3. `localStorage` cached Hub URL
    */
   url?: string;
-  /** Display name reported in HELLO (defaults to `document.title` or `"Web Peer"`). */
+  /** Display name reported in HELLO (defaults to `document.title` or `"Web Client"`). */
   appName?: string;
   /** Logical package/app identifier (defaults to `location.hostname` or `"web.page"`). */
   packageName?: string;
@@ -261,15 +261,14 @@ export interface ConnektPeerOptions {
   maxReconnectDelayMs?: number;
   handshakeTimeoutMs?: number;
   defaultRequestTimeoutMs?: number;
-  /** Optional custom transport adapter factory or instance (advanced / testing / WebView bridge). */
+  /** Optional custom transport for testing or a WebView bridge. */
   transportAdapter?: PeerTransportAdapter;
   /** Optional diagnostic hook invoked when a malformed inbound wire frame or header is dropped. */
   onProtocolError?: (err: ConnektError) => void;
 }
 
-// Keep the existing key so upgraded clients retain their browser's device identity.
-const STORAGE_DEVICE_ID_KEY = "connekt.peer.id";
-const STORAGE_LAST_HUB_KEY = "connekt.peer.last_hub_url";
+const STORAGE_DEVICE_ID_KEY = "connekt.client.device_id";
+const STORAGE_LAST_HUB_KEY = "connekt.client.last_hub_url";
 
 function storageKey(key: string, appId?: string): string {
   const id = appId?.trim();
@@ -294,7 +293,7 @@ function generateRandomId(): string {
   return Math.random().toString(36).slice(2, 14);
 }
 
-function detectClientEnvironment(options: ConnektPeerOptions): {
+function detectClientEnvironment(options: ConnektClientOptions): {
   appName: string;
   packageName: string;
   model: string;
@@ -344,7 +343,7 @@ function detectClientEnvironment(options: ConnektPeerOptions): {
   }
 
   return {
-    appName: options.appName?.trim() || docTitle || "Web Peer",
+    appName: options.appName?.trim() || docTitle || "Web Client",
     packageName: options.packageName?.trim() || host || "web.page",
     model,
     manufacturer,
@@ -392,28 +391,28 @@ function buildTargetFields(to: TargetInput): { dst: string; dsts?: string[] } {
   return { dst: "", dsts: Array.from(to) };
 }
 
-class PeerOutboundStream extends StreamWriter implements OutboundStream {
-  private readonly peer: ConnektPeer;
+class ClientOutboundStream extends StreamWriter implements OutboundStream {
+  readonly #client: ConnektClient;
 
-  constructor(peer: ConnektPeer, streamId: number, channel: string) {
+  constructor(client: ConnektClient, streamId: number, channel: string) {
     super(streamId, channel);
-    this.peer = peer;
+    this.#client = client;
   }
 
   protected canSend(bytes: number, chunks: number): boolean {
-    return this.peer._canSendBatch(bytes + chunks * FIXED_HEADER_LEN, chunks);
+    return this.#client._canSendBatch(bytes + chunks * FIXED_HEADER_LEN, chunks);
   }
 
   protected nextChunkSize(limit: number): number {
-    return this.peer._streamChunkSize(limit);
+    return this.#client._streamChunkSize(limit);
   }
 
   protected sendChunk(chunk: Uint8Array): void {
-    this.peer._sendStreamChunk(this.streamId, chunk);
+    this.#client._sendStreamChunk(this.streamId, chunk);
   }
 
   protected finish(ok: boolean, reason?: string): void {
-    this.peer._closeOutboundStream(this.streamId, this.channel, ok, ok ? undefined : "HANDLER_ERROR", reason);
+    this.#client._closeOutboundStream(this.streamId, this.channel, ok, ok ? undefined : "HANDLER_ERROR", reason);
   }
 
   writeFromBlob(blob: Blob, chunkSize = DEFAULT_STREAM_CHUNK_SIZE): Promise<number> {
@@ -431,10 +430,10 @@ class PeerOutboundStream extends StreamWriter implements OutboundStream {
   }
 }
 
-class PeerInboundStream extends StreamReader implements InboundStream {
-  constructor(peer: ConnektPeer, streamId: number, src: string, channel: string, meta: StreamMeta) {
+class ClientInboundStream extends StreamReader implements InboundStream {
+  constructor(client: ConnektClient, streamId: number, src: string, channel: string, meta: StreamMeta) {
     super(
-      (code, reason) => peer._terminateInboundStream(streamId, channel, code, reason),
+      (code, reason) => client._terminateInboundStream(streamId, channel, code, reason),
       streamId, src, channel, meta,
     );
   }
@@ -455,23 +454,23 @@ class PeerInboundStream extends StreamReader implements InboundStream {
  * Channel-scoped handle mirroring Android & iOS `ConnektChannel`.
  * Outbound methods default `to = Target.PC`.
  */
-export class ConnektPeerChannel {
+export class ConnektClientChannel {
   readonly name: string;
-  private readonly peerProvider: () => ConnektPeer;
+  readonly #clientProvider: () => ConnektClient;
 
-  constructor(name: string, peerProvider: () => ConnektPeer) {
+  constructor(name: string, clientProvider: () => ConnektClient) {
     this.name = name;
-    this.peerProvider = peerProvider;
+    this.#clientProvider = clientProvider;
   }
 
   /** Tries to send immediately. Returns false when the transport is busy or offline. */
   postTo(to: TargetInput, data: PayloadInput): boolean {
-    return this.peerProvider()._post(this.name, data, to);
+    return this.#clientProvider()._post(this.name, data, to);
   }
 
   /** Sends to one destination or a list of destinations, waiting for transport capacity. */
   sendTo(to: TargetInput, data: PayloadInput): Promise<void> {
-    return this.peerProvider()._send(this.name, data, to);
+    return this.#clientProvider()._send(this.name, data, to);
   }
 
   /** Sends to the PC and every other connected peer. */
@@ -481,7 +480,7 @@ export class ConnektPeerChannel {
 
   /** Requests one reply from the PC or a single peer. */
   requestTo(to: string, data: PayloadInput = Payload.EMPTY, timeoutMs?: number): Promise<Payload> {
-    return this.peerProvider()._request(this.name, data, to, timeoutMs);
+    return this.#clientProvider()._request(this.name, data, to, timeoutMs);
   }
 
   // JavaScript accepts extra arguments. Reject old destination-last calls before routing to the PC.
@@ -511,30 +510,30 @@ export class ConnektPeerChannel {
 
   /** Opens a 0-RTT unidirectional outbound stream. Defaults `to = Target.PC`. */
   openStream(to: TargetInput = Target.PC, meta: StreamMeta = {}): OutboundStream {
-    return this.peerProvider()._openStream(this.name, to, meta);
+    return this.#clientProvider()._openStream(this.name, to, meta);
   }
 
   /** Subscribes to incoming `DATA` messages on this channel. Safe before or after `connect()`. */
   onMessage(listener: MessageListener): Subscription {
-    return this.peerProvider()._onMessage(this.name, listener);
+    return this.#clientProvider()._onMessage(this.name, listener);
   }
 
   /** Registers a `REQ` handler on this channel. Safe before or after `connect()`. */
   onRequest(handler: RequestHandler): Subscription {
-    return this.peerProvider()._onRequest(this.name, handler);
+    return this.#clientProvider()._onRequest(this.name, handler);
   }
 
   /** Registers an incoming stream handler on this channel. Safe before or after `connect()`. */
   onStream(handler: StreamHandler): Subscription {
-    return this.peerProvider()._onStream(this.name, handler);
+    return this.#clientProvider()._onStream(this.name, handler);
   }
 }
 
-/** Independent multi-instance H5 Peer client (mirrors Android/iOS `ConnektClient`). */
-export class ConnektPeer {
+/** Independent web Client. Each instance has its own connection and handlers. */
+export class ConnektClient {
   readonly peerId = `web:${generateRandomId()}`;
   private deviceId?: string;
-  private options: ConnektPeerOptions;
+  private options: ConnektClientOptions;
   private adapter: PeerTransportAdapter | null = null;
   private activeUrl: string | null = null;
   private currentState: ConnectionState = { status: "disconnected" };
@@ -568,8 +567,8 @@ export class ConnektPeer {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
-  private readonly outboundStreams = new Map<number, PeerOutboundStream>();
-  private readonly inboundStreams = new Map<number, PeerInboundStream>();
+  private readonly outboundStreams = new Map<number, ClientOutboundStream>();
+  private readonly inboundStreams = new Map<number, ClientInboundStream>();
 
   private readonly messageListeners = new Map<string, Set<MessageListener>>();
   private readonly anyMessageListeners = new Set<MessageListener>();
@@ -578,7 +577,19 @@ export class ConnektPeer {
   private readonly stateListeners = new Set<StateListener>();
   private readonly peersListeners = new Set<PeersListener>();
 
-  constructor(options: ConnektPeerOptions = {}) {
+  /** Create an independent Client. A failed initial connection leaves no retry timer. */
+  static async connect(options: ConnektClientOptions = {}): Promise<ConnektClient> {
+    const client = new ConnektClient(options);
+    try {
+      await client.connect();
+      return client;
+    } catch (error) {
+      client.disconnect();
+      throw error;
+    }
+  }
+
+  constructor(options: ConnektClientOptions = {}) {
     this.options = { ...options };
   }
 
@@ -628,13 +639,13 @@ export class ConnektPeer {
     this.connectionGeneration += 1;
     this.clearReconnectTimer();
     this.clearHeartbeatTimer();
-    this.rejectHandshake(new ConnektError("PEER_OFFLINE", "ConnektPeer disconnected"));
+    this.rejectHandshake(new ConnektError("PEER_OFFLINE", "ConnektClient disconnected"));
 
     const adapter = this.adapter;
     this.adapter = null;
     adapter?.disconnect();
 
-    this.failInFlight("ConnektPeer disconnected");
+    this.failInFlight("ConnektClient disconnected");
     this.peersCache = [];
     this.setState({ status: "disconnected" });
     this.emitPeers();
@@ -648,7 +659,7 @@ export class ConnektPeer {
   }
 
   /** @internal */
-  _configure(options: ConnektPeerOptions): void {
+  _configure(options: ConnektClientOptions): void {
     const currentId = this.options.appId?.trim() ?? "";
     const appId = options.appId?.trim() ?? currentId;
     if (appId !== currentId) {
@@ -657,7 +668,7 @@ export class ConnektPeer {
       if (this.verifiedGeneration >= 0 || this.activeConnectAttempts > 0) {
         throw new ConnektError(
           "APP_ID_MISMATCH",
-          "Connekt is already bound to another appId. Use a separate ConnektPeer for each appId.",
+          "Connekt is already bound to another appId. Use a separate ConnektClient for each appId.",
         );
       }
       if (this.shouldRun) this.disconnect();
@@ -672,8 +683,8 @@ export class ConnektPeer {
     this.options = { ...this.options, ...options, appId };
   }
 
-  channel(name: string): ConnektPeerChannel {
-    return new ConnektPeerChannel(name, () => this);
+  channel(name: string): ConnektClientChannel {
+    return new ConnektClientChannel(name, () => this);
   }
 
   onAnyMessage(listener: MessageListener): Subscription {
@@ -714,7 +725,7 @@ export class ConnektPeer {
   /** @internal */
   async _send(channel: string, data: PayloadInput, to: TargetInput): Promise<void> {
     if (!this.isConnected || !this.adapter?.isOpen) {
-      throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
+      throw new ConnektError("PEER_OFFLINE", "ConnektClient is not connected");
     }
     const gen = this.connectionGeneration;
     const target = buildTargetFields(to);
@@ -732,7 +743,7 @@ export class ConnektPeer {
         }
         await new Promise((resolve) => setTimeout(resolve, 4));
       }
-      throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
+      throw new ConnektError("PEER_OFFLINE", "ConnektClient is not connected");
     };
     const current = (this.pendingSend ?? Promise.resolve()).then(send, send);
     this.pendingSend = current;
@@ -752,7 +763,7 @@ export class ConnektPeer {
   ): Promise<Payload> {
     validateTarget(to, true);
     if (!this.isConnected || !this.adapter?.isOpen) {
-      throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
+      throw new ConnektError("PEER_OFFLINE", "ConnektClient is not connected");
     }
     const effectiveTimeout = timeoutMs ?? this.options.defaultRequestTimeoutMs ?? 5_000;
     const reqId = this.allocReqId();
@@ -788,10 +799,10 @@ export class ConnektPeer {
   _openStream(channel: string, to: TargetInput, meta: StreamMeta): OutboundStream {
     const target = buildTargetFields(to);
     if (!this.isConnected || !this.adapter?.isOpen) {
-      throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
+      throw new ConnektError("PEER_OFFLINE", "ConnektClient is not connected");
     }
     const streamId = this.allocStreamId();
-    const stream = new PeerOutboundStream(this, streamId, channel);
+    const stream = new ClientOutboundStream(this, streamId, channel);
     this.outboundStreams.set(streamId, stream);
 
     const header: RouteHeader = {
@@ -826,7 +837,7 @@ export class ConnektPeer {
   /** @internal */
   _streamChunkSize(limit: number): number {
     if (!this.isConnected || !this.adapter?.isOpen) {
-      throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
+      throw new ConnektError("PEER_OFFLINE", "ConnektClient is not connected");
     }
     if (!this.adapter.canSend()) return 0;
     // A custom adapter may never have enough space for a full 64 KiB chunk.
@@ -853,7 +864,7 @@ export class ConnektPeer {
   /** @internal */
   _sendStreamChunk(streamId: number, payload: Uint8Array): void {
     if (!this.isConnected || !this.adapter?.isOpen) {
-      throw new ConnektError("PEER_OFFLINE", "ConnektPeer is not connected");
+      throw new ConnektError("PEER_OFFLINE", "ConnektClient is not connected");
     }
     this.sendWireFrame(
       makeFrame({
@@ -998,7 +1009,6 @@ export class ConnektPeer {
       os_version: env.osVersion,
       transport: adapter.kind,
       sdk_version: SDK_VERSION,
-      caps: ["strict_stream_ids"],
     };
 
     const handshakeTimeout = this.options.handshakeTimeoutMs ?? 5_000;
@@ -1113,7 +1123,7 @@ export class ConnektPeer {
   private reportProtocolError(context: string, err: unknown): void {
     const detail = err instanceof Error ? err.message : String(err);
     if (typeof console !== "undefined" && typeof console.warn === "function") {
-      console.warn(`[connekt/peer] ${context}: ${detail}`);
+      console.warn(`[connekt/client] ${context}: ${detail}`);
     }
     const hook = this.options.onProtocolError;
     if (typeof hook === "function") {
@@ -1121,7 +1131,7 @@ export class ConnektPeer {
         err instanceof ConnektError
           ? err
           : new ConnektError("INVALID_REQUEST", `${context}: ${detail}`);
-      invokeListener("[connekt/peer] onProtocolError", hook, protocolErr);
+      invokeListener("[connekt/client] onProtocolError", hook, protocolErr);
     }
   }
 
@@ -1204,12 +1214,12 @@ export class ConnektPeer {
           bytes: payload.bytes,
         };
         for (const l of Array.from(this.anyMessageListeners)) {
-          invokeListener("[connekt/peer] onAnyMessage", l, msg);
+          invokeListener("[connekt/client] onAnyMessage", l, msg);
         }
         const set = this.messageListeners.get(msg.channel);
         if (set) {
           for (const l of Array.from(set)) {
-            invokeListener(`[connekt/peer] onMessage(${msg.channel})`, l, msg);
+            invokeListener(`[connekt/client] onMessage(${msg.channel})`, l, msg);
           }
         }
         break;
@@ -1261,6 +1271,11 @@ export class ConnektPeer {
       }
 
       case FrameType.STREAM_OPEN: {
+        const sid = frame.streamId;
+        if (sid === 0 || sid % 2 !== 0) {
+          this.reportProtocolError("ignoring malformed STREAM_OPEN", `expected a nonzero even stream ID, got ${sid}`);
+          break;
+        }
         let route: RouteHeader;
         try {
           route = parseFrameHeader<RouteHeader>(frame);
@@ -1268,7 +1283,6 @@ export class ConnektPeer {
           this.reportProtocolError("ignoring malformed STREAM_OPEN header", err);
           break;
         }
-        const sid = frame.streamId;
         const ch = route.ch ?? "";
         const handler = this.streamHandlers.get(ch);
         if (!handler) {
@@ -1280,14 +1294,14 @@ export class ConnektPeer {
           );
           break;
         }
-        const stream = new PeerInboundStream(this, sid, route.src ?? "", ch, route.meta ?? {});
+        const stream = new ClientInboundStream(this, sid, route.src ?? "", ch, route.meta ?? {});
         this.inboundStreams.set(sid, stream);
         let result: void | Promise<void>;
         try {
           result = handler(stream);
         } catch (err) {
           if (typeof console !== "undefined" && typeof console.warn === "function") {
-            console.warn(`[connekt/peer] onStream(${ch}) handler threw:`, err);
+            console.warn(`[connekt/client] onStream(${ch}) handler threw:`, err);
           }
           if (!stream.isFinished) stream.cancel("stream handler threw");
           break;
@@ -1295,7 +1309,7 @@ export class ConnektPeer {
         void Promise.resolve(result)
           .catch((err) => {
             if (typeof console !== "undefined" && typeof console.warn === "function") {
-              console.warn(`[connekt/peer] onStream(${ch}) handler threw:`, err);
+              console.warn(`[connekt/client] onStream(${ch}) handler threw:`, err);
             }
             if (!stream.isFinished) stream.cancel("stream handler threw");
           })
@@ -1328,36 +1342,14 @@ export class ConnektPeer {
           }
         }
 
-        // Clean EOF (`!isErr`) can only close an inbound stream from the Hub/sender.
-        if (!isErr) {
+        // Hub streams have even IDs. Only an error can stop a local writer.
+        if (sid % 2 === 0) {
           const inbound = this.inboundStreams.get(sid);
           if (inbound) {
             this.inboundStreams.delete(sid);
-            inbound._pushClose(true, undefined, undefined);
+            inbound._pushClose(!isErr, errCode, errMsg);
           }
-          break;
-        }
-
-        const preferOutbound = (sid & 1) === 1;
-        if (preferOutbound) {
-          const outbound = this.outboundStreams.get(sid);
-          if (outbound) {
-            this.outboundStreams.delete(sid);
-            outbound._onRemoteClose(errCode ?? "STREAM_CANCELLED", errMsg ?? "Stream closed by remote");
-            break;
-          }
-          const inbound = this.inboundStreams.get(sid);
-          if (inbound) {
-            this.inboundStreams.delete(sid);
-            inbound._pushClose(false, errCode, errMsg);
-          }
-        } else {
-          const inbound = this.inboundStreams.get(sid);
-          if (inbound) {
-            this.inboundStreams.delete(sid);
-            inbound._pushClose(false, errCode, errMsg);
-            break;
-          }
+        } else if (isErr) {
           const outbound = this.outboundStreams.get(sid);
           if (outbound) {
             this.outboundStreams.delete(sid);
@@ -1423,7 +1415,7 @@ export class ConnektPeer {
 
   private sendWireFrame(frame: Frame): void {
     if (!this.adapter?.isOpen) {
-      throw new ConnektError("PEER_OFFLINE", "ConnektPeer transport is not open");
+      throw new ConnektError("PEER_OFFLINE", "ConnektClient transport is not open");
     }
     this.adapter.sendFrame(encodeFrame(frame));
   }
@@ -1489,14 +1481,14 @@ export class ConnektPeer {
   private setState(next: ConnectionState): void {
     this.currentState = next;
     for (const listener of Array.from(this.stateListeners)) {
-      invokeListener("[connekt/peer] onStateChanged", listener, next);
+      invokeListener("[connekt/client] onStateChanged", listener, next);
     }
   }
 
   private emitPeers(): void {
     const snapshot = [...this.peersCache];
     for (const listener of Array.from(this.peersListeners)) {
-      invokeListener("[connekt/peer] onPeersChanged", listener, snapshot);
+      invokeListener("[connekt/client] onPeersChanged", listener, snapshot);
     }
   }
 
@@ -1516,65 +1508,58 @@ export class ConnektPeer {
   }
 }
 
-let defaultPeer: ConnektPeer | null = null;
+let defaultClient: ConnektClient | null = null;
 
-function getOrCreateDefaultPeer(): ConnektPeer {
-  if (!defaultPeer) {
-    defaultPeer = new ConnektPeer();
-  }
-  return defaultPeer;
+function getDefaultClient(): ConnektClient {
+  return defaultClient ??= new ConnektClient();
 }
 
-/**
- * Zero-boilerplate global singleton facade mirroring Android & iOS `Connekt`.
- * Listeners registered via `Connekt.channel(...).onMessage(...)` before `Connekt.connect()`
- * are automatically preserved on the lazy singleton instance.
- */
+/** Shared Web Client. Handlers can be registered before connecting. */
 export const Connekt = {
-  async connect(options: ConnektPeerOptions = {}): Promise<ConnektPeer> {
-    const peer = getOrCreateDefaultPeer();
-    peer._configure(options);
-    await peer.connect(options.url);
-    return peer;
+  async connect(options: ConnektClientOptions = {}): Promise<ConnektClient> {
+    const client = getDefaultClient();
+    client._configure(options);
+    await client.connect(options.url);
+    return client;
   },
 
   disconnect(): void {
-    defaultPeer?.disconnect();
+    defaultClient?.disconnect();
   },
 
   get peerId(): string {
-    return getOrCreateDefaultPeer().peerId;
+    return getDefaultClient().peerId;
   },
 
   get isConnected(): boolean {
-    return defaultPeer?.isConnected ?? false;
+    return defaultClient?.isConnected ?? false;
   },
 
   get state(): ConnectionState {
-    return defaultPeer?.state ?? { status: "disconnected" };
+    return defaultClient?.state ?? { status: "disconnected" };
   },
 
   get peers(): PeerInfo[] {
-    return defaultPeer?.peers ?? [];
+    return defaultClient?.peers ?? [];
   },
 
   switchHub(url: string): Promise<void> {
-    return getOrCreateDefaultPeer().switchHub(url);
+    return getDefaultClient().switchHub(url);
   },
 
-  channel(name: string): ConnektPeerChannel {
-    return new ConnektPeerChannel(name, getOrCreateDefaultPeer);
+  channel(name: string): ConnektClientChannel {
+    return new ConnektClientChannel(name, getDefaultClient);
   },
 
   onAnyMessage(listener: MessageListener): Subscription {
-    return getOrCreateDefaultPeer().onAnyMessage(listener);
+    return getDefaultClient().onAnyMessage(listener);
   },
 
   onStateChanged(listener: StateListener): Subscription {
-    return getOrCreateDefaultPeer().onStateChanged(listener);
+    return getDefaultClient().onStateChanged(listener);
   },
 
   onPeersChanged(listener: PeersListener): Subscription {
-    return getOrCreateDefaultPeer().onPeersChanged(listener);
+    return getDefaultClient().onPeersChanged(listener);
   },
 };

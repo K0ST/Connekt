@@ -1,10 +1,10 @@
-use connekt_core::protocol::{
+use connekt_hub::protocol::{
     read_frame, write_frame, Frame, FrameType, HelloAckHeader, HelloHeader, RouteHeader,
     DEFAULT_MAX_PAYLOAD_LEN, PEER_PC,
 };
-use connekt_core::transport::into_tcp_frame_connection;
-use connekt_core::{ConnektHub, ConnectionMeta, TransportKind};
-use connekt_hub::{serve, ControlServerConfig, DaemonState};
+use connekt_hub::transport::into_tcp_frame_connection;
+use connekt_hub::{ConnektHub, ConnectionMeta, TransportKind};
+use connekt_runtime::{serve, ControlServerConfig, DaemonState};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use bytes::Bytes;
@@ -362,7 +362,7 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
     assert!(orphan_resp.is_error());
     assert_eq!(
         orphan_resp.parse_header::<RouteHeader>().unwrap().err_code,
-        Some(connekt_core::ErrorCode::NoHandler)
+        Some(connekt_hub::ErrorCode::NoHandler)
     );
 }
 
@@ -387,7 +387,8 @@ async fn ws_control_subscription_filtering_bidirectional_rpc_and_errors() {
         .send(WsMsg::Text(
             json!({
                 "action": "subscribe",
-                "channels": ["network", "mock"]
+                "channels": ["network", "mock"],
+                "request_channels": ["mock"]
             })
             .to_string()
             .into(),
@@ -847,7 +848,7 @@ async fn multicast_send_fans_out_only_to_selected_subset_from_pc_and_peer() {
 
 #[tokio::test]
 async fn ws_control_binary_streaming_multicast_and_early_reject() {
-    use connekt_core::ErrorCode;
+    use connekt_hub::ErrorCode;
     use tokio_tungstenite::tungstenite::Message;
 
     let daemon = TestDaemon::start().await;
@@ -1048,13 +1049,13 @@ async fn ws_control_binary_streaming_multicast_and_early_reject() {
 }
 
 #[tokio::test]
-async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
+async fn runtime_serves_mobile_page_and_browser_client_module() {
     let daemon = TestDaemon::start().await;
     let client = reqwest::Client::new();
 
-    // Pure Browser Peer SDK is always served (even in headless builds).
+    // Browser Client SDK is always served (even in headless builds).
     let sdk = client
-        .get(daemon.http_url("/sdk/connekt-peer.js"))
+        .get(daemon.http_url("/sdk/connekt-client.js"))
         .send()
         .await
         .unwrap();
@@ -1066,7 +1067,8 @@ async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
         .unwrap_or("");
     assert!(ct.contains("javascript"), "unexpected content-type: {ct}");
     let sdk_body = sdk.text().await.unwrap();
-    assert!(sdk_body.contains("ConnektPeer"));
+    assert!(sdk_body.contains("export class ConnektClient {"));
+    assert!(sdk_body.contains("export const Connekt ="));
 
     // Legacy polluted path `/sdk/connekt-renderers.js` must never exist.
     let legacy_renderers = client
@@ -1092,7 +1094,7 @@ async fn daemon_serves_mobile_h5_peer_and_browser_sdk_module() {
     {
         assert_eq!(mobile.status(), 200);
         let mobile_body = mobile.text().await.unwrap();
-        assert!(mobile_body.contains("/sdk/connekt-peer.js"));
+        assert!(mobile_body.contains("/sdk/connekt-client.js"));
         assert!(mobile_body.contains("/demo/renderers.js"));
         assert!(mobile_body.contains("/demo/file-drop.js"));
         assert_eq!(file_drop.status(), 200);
@@ -1274,7 +1276,6 @@ async fn ws_control_enforces_strict_stream_id_parity() {
             .send(WsMsg::Text(
                 json!({
                     "action": "stream_open",
-                    "strict_stream_ids": true,
                     "stream_id": bad_sid,
                     "dst": "p_r1/app",
                     "ch": "r1_out"
@@ -1544,6 +1545,16 @@ async fn stale_control_reply_cannot_complete_reused_device_request_id() {
         .await
         .unwrap();
     control_event(&mut ws, "peer_list").await;
+    ws.send(WsMsg::Text(
+        json!({"action": "subscribe", "request_channels": ["echo"]})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    // The error reply confirms that the preceding subscription was processed.
+    ws.send(WsMsg::Text("bad-json".into())).await.unwrap();
+    control_event(&mut ws, "error").await;
     let mut old = connect_mock_peer(&daemon.hub, "phone", "app").await;
     write_frame(&mut old, &inbound_request_frame())
         .await
@@ -1582,7 +1593,7 @@ async fn requests_survive_a_saturated_observer_budget() {
         .unwrap();
     control_event(&mut ws, "peer_list").await;
     ws.send(WsMsg::Text(
-        json!({"action":"subscribe","channels":["echo"]})
+        json!({"action":"subscribe","channels":["echo"],"request_channels":["echo"]})
             .to_string()
             .into(),
     ))
@@ -1625,7 +1636,7 @@ async fn requests_survive_a_saturated_observer_budget() {
 #[tokio::test]
 async fn missed_events_trigger_a_new_peer_snapshot() {
     let hub = ConnektHub::builder()
-        .with_config(connekt_core::HubConfig {
+        .with_config(connekt_hub::HubConfig {
             event_channel_capacity: 1,
             ..Default::default()
         })
@@ -1660,9 +1671,9 @@ async fn missed_events_trigger_a_new_peer_snapshot() {
 }
 
 #[tokio::test]
-async fn legacy_even_ids_can_start_mid_sequence_in_both_directions() {
+async fn device_and_control_can_reuse_the_same_odd_id_in_both_directions() {
     let daemon = TestDaemon::start().await;
-    let mut peer = connect_mock_peer(&daemon.hub, "p/legacy", "app").await;
+    let mut peer = connect_mock_peer(&daemon.hub, "p/bidirectional", "app").await;
     let (mut ws, _) = tokio_tungstenite::connect_async(daemon.ws_url())
         .await
         .unwrap();
@@ -1674,12 +1685,12 @@ async fn legacy_even_ids_can_start_mid_sequence_in_both_directions() {
     ))
     .await
     .unwrap();
-    // Both clients have already sent several files before reconnecting. Neither
-    // side declares strict ID support, and both reuse the same low even ID.
-    for id in [2u32, 4, 72, 73] {
+    // The two senders may independently pick the same ID. Each receiver
+    // should see a Hub-assigned ID and only the intended payload.
+    for id in [1u32, 3, 73, u32::MAX] {
         ws.send(WsMsg::Text(
             json!({
-                "action":"stream_open", "stream_id": id, "dst": "p/legacy", "ch": "down"
+                "action":"stream_open", "stream_id": id, "dst": "p/bidirectional", "ch": "down"
             })
             .to_string()
             .into(),
@@ -1822,7 +1833,7 @@ async fn disconnected_control_drops_outstanding_device_requests() {
 
 async fn stalled_phone(wait_ms: u64) -> (TestDaemon, tokio::io::DuplexStream) {
     let hub = ConnektHub::builder()
-        .with_config(connekt_core::HubConfig {
+        .with_config(connekt_hub::HubConfig {
             bulk_queue_capacity: 1,
             slow_consumer_timeout: Duration::from_millis(wait_ms),
             ..Default::default()
@@ -1835,7 +1846,7 @@ async fn stalled_phone(wait_ms: u64) -> (TestDaemon, tokio::io::DuplexStream) {
     let (client, server) = tokio::io::duplex(4096);
     daemon
         .hub
-        .accept_connection(connekt_core::transport::into_stream_frame_connection(
+        .accept_connection(connekt_hub::transport::into_stream_frame_connection(
             server,
             ConnectionMeta {
                 transport: TransportKind::Adb,

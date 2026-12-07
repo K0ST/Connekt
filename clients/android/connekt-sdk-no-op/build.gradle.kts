@@ -34,8 +34,8 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
 
-val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("dev.mobra.connekt").get()
-val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.2.0").get()
+val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("dev.mobra").get()
+val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.3.0").get()
 val stagingDir = providers.gradleProperty("connektStagingDir").orNull
 val hasSigningCredentials =
     providers.gradleProperty("signingInMemoryKey").isPresent ||
@@ -55,11 +55,11 @@ mavenPublishing {
         signAllPublications()
     }
 
-    coordinates(sdkGroup, "connekt-sdk-no-op", sdkVersion)
+    coordinates(sdkGroup, "connekt-client-no-op", sdkVersion)
 
     pom {
-        name.set("Connekt Android SDK (No-Op)")
-        description.set("Zero-overhead release-build No-Op stub matching the Connekt Android SDK API.")
+        name.set("Connekt Android Client SDK (No-Op)")
+        description.set("Zero-overhead release-build No-Op stub matching the Connekt Android Client SDK API.")
         inceptionYear.set("2026")
         url.set("https://github.com/K0ST/Connekt")
         licenses {

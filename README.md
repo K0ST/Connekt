@@ -36,45 +36,52 @@ Add Connekt to your desktop tool and the apps it talks to. Your tool can start t
 
 ## Quick start
 
-[Add Connekt to your project](https://connekt.mobra.dev/guide/getting-started) to send your first message from a mobile app to your desktop tool.
+Try Connekt 0.3.0 on one computer. Your desktop app creates a **Hub** and a browser tab joins as a **Client**. You can also [use a plain HTML file or a phone](https://connekt.mobra.dev/guide/getting-started).
 
-To try the **browser demo** on one computer, use Node.js 22.6+ and a browser.
+### Desktop app
 
-1. Download and extract the full [`connekt-hub` archive](https://github.com/K0ST/Connekt/releases/latest) for your system. Run `./connekt-hub` (`.\connekt-hub.exe` on Windows) and leave it running.
-2. Open [http://127.0.0.1:9527/m](http://127.0.0.1:9527/m) in one browser tab. This page automatically replies to `echo` requests.
-3. In a second terminal, run `npm install @connekt/client`. Save this as `ping.mjs` in the same folder.
+Run `npm install @connekt/hub` in a Node.js 22.6+ project. Save this as `hub.mjs`, run `node hub.mjs` and leave the terminal open.
+
+```js
+import { ConnektHub } from "@connekt/hub";
+
+const hub = await ConnektHub.create();
+hub.channel("echo").onRequest(request => request.payload);
+console.log("Local Web Client URL", hub.url);
+process.once("SIGINT", () => hub.close());
+```
+
+npm installs the matching Hub on macOS (Apple silicon and Intel), Windows x64 and Linux x64 with compatible glibc. The first call starts the installed Hub offline.
+
+### Browser tab
+
+Run `npm install @connekt/client` in your web project. Run this code in the browser and paste the WebSocket address printed by the desktop app. The browser console should show `ping`.
 
 ```js
 import { ConnektClient } from "@connekt/client";
 
-const client = await ConnektClient.connect();
+const url = prompt("Paste the Hub URL");
+const client = await ConnektClient.connect({ url });
 try {
-  const tabs = (await client.refreshPeers()).filter(
-    (p) => p.platform === "web" && p.transports.length > 0
-  );
-  if (tabs.length !== 1) {
-    throw new Error("Open exactly one Hub /m tab.");
-  }
-
-  const echo = client.channel("echo");
-  const reply = await echo.requestTo(tabs[0].peer_id, "ping");
+  const reply = await client.channel("echo").request("ping");
   console.log(reply.text);
 } finally {
-  client.close();
+  client.disconnect();
 }
 ```
 
-Run `node ping.mjs`. The terminal should print **`ping`**, the reply from the browser.
+Press Ctrl+C in the desktop terminal to stop the Hub.
 
 ## SDKs
 
-| Platform | Package | Guide |
-| :--- | :--- | :--- |
-| **Android (Kotlin)** | `dev.mobra.connekt:connekt-sdk:0.2.0` (`connekt-sdk-no-op`) | [Android](https://connekt.mobra.dev/sdks/android) · [No-Op](https://connekt.mobra.dev/guide/no-op) |
-| **iOS & macOS (Swift)** | `Connekt` / `ConnektNoOp` (SwiftPM `0.2.0`) | [iOS & macOS](https://connekt.mobra.dev/sdks/ios) · [No-Op](https://connekt.mobra.dev/guide/no-op) |
-| **TypeScript & Web** | `@connekt/client` (`.`, `/peer`, `/sidecar`, `/protocol`) | [TypeScript & Web](https://connekt.mobra.dev/sdks/typescript) |
-| **Python 3.9+** | `connekt` (stdlib only) | [Python](https://connekt.mobra.dev/sdks/python) |
-| **Rust Core** | `connekt-core` | [Rust](https://connekt.mobra.dev/sdks/rust) |
+| Role | Platform | Package | Guide |
+| --- | --- | --- | --- |
+| Hub | Node.js / Electron | `@connekt/hub` | [Node.js](docs/sdks/typescript.md) |
+| Hub | Python 3.9+ | `connekt-hub` | [Python](docs/sdks/python.md) |
+| Hub | Rust | `connekt-hub` | [Rust](docs/sdks/rust.md) |
+| Client | Web | `@connekt/client` | [Browser](docs/sdks/web.md) |
+| Client | Android | `dev.mobra:connekt-client` / `connekt-client-no-op` | [Android](docs/sdks/android.md) |
+| Client | iOS / macOS | `ConnektClient` / `ConnektClientNoOp` | [Swift](docs/sdks/ios.md) |
 
 See [API Reference](https://connekt.mobra.dev/api) and [Architecture & Failover](https://connekt.mobra.dev/guide/architecture) for details.
 

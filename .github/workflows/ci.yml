@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  server-and-pc-clients:
-    name: Rust Server, Web Demo Syntax, JS & Python Clients
+  hub-and-web-client:
+    name: Hub SDKs, Web Client and Demo
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,18 +72,31 @@ jobs:
       - name: Build browser SDK and verify the embedded copy
         run: |
           node tools/release/build-js.mjs
+          python3 -B tools/release/check_versions.py
+          python3 -B tools/release/test_npm_packages.py
+          python3 -B tools/release/test_release.py
           node tools/check/sync-demo-api.mjs
-          git diff --exit-code -- server/connekt-hub/assets/connekt-peer.js
+          git ls-files --error-unmatch -- server/connekt-hub/assets/connekt-client.js
+          git diff --exit-code -- server/connekt-hub/assets/connekt-client.js
+
+      - name: Verify the documentation, local links and SDK examples
+        run: |
+          npm --prefix docs ci
+          make docs-build
 
       - name: Run Rust server workspace tests (full + headless)
         run: |
           cargo test --manifest-path server/Cargo.toml --workspace
-          cargo test --manifest-path server/Cargo.toml -p connekt-hub --no-default-features
+          cargo test --manifest-path server/Cargo.toml -p connekt-runtime --no-default-features
 
-      - name: Build connekt-hub binary for client tests
-        run: cargo build --manifest-path server/Cargo.toml -p connekt-hub
+      - name: Verify an npm install with the Linux Hub and restore the full Hub for client tests
+        run: |
+          cargo build --manifest-path server/Cargo.toml -p connekt-runtime --no-default-features
+          python3 tools/release/npm_packages.py pack "$RUNNER_TEMP/npm-hub" --headless server/target/debug/connekt-hub
+          cargo build --manifest-path server/Cargo.toml -p connekt-runtime
+          python3 tools/release/verify-npm.py "$RUNNER_TEMP/npm-hub" --full-hub server/target/debug/connekt-hub
 
-      - name: Run JS/TS Client SDK tests
+      - name: Run Node.js Hub and Web Client tests
         working-directory: clients/js
         run: npm test
 
@@ -94,7 +107,7 @@ jobs:
           node --check tools/check/device-matrix.mjs
           node --test tools/check/test_device_lab.mjs
 
-      - name: Run Python Client SDK tests
+      - name: Run Python Hub SDK tests
         working-directory: clients/python
         env:
           PYTHONPATH: .
@@ -137,10 +150,11 @@ jobs:
             :demo-app:assembleAppADebug \
             :demo-app:assembleAppBDebug \
             :demo-app:assembleAppARelease \
+            :demo-app:assembleAppBRelease \
             --no-daemon
 
   swift-ios-sdk:
-    name: Apple Swift Package (Connekt & ConnektNoOp)
+    name: Apple Swift Package (ConnektClient & ConnektClientNoOp)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -165,12 +179,18 @@ jobs:
       - name: Build browser SDK and verify the embedded copy
         run: |
           node tools/release/build-js.mjs
-          git diff --exit-code -- server/connekt-hub/assets/connekt-peer.js
+          git ls-files --error-unmatch -- server/connekt-hub/assets/connekt-client.js
+          git diff --exit-code -- server/connekt-hub/assets/connekt-client.js
 
       - name: Build connekt-hub binary for Swift E2E tests
-        run: cargo build --manifest-path server/Cargo.toml -p connekt-hub
+        run: cargo build --manifest-path server/Cargo.toml -p connekt-runtime
 
-      - name: Run Swift Package tests (Connekt & ConnektNoOp)
+      - name: Run Swift Package tests (ConnektClient & ConnektClientNoOp)
         run: |
           swift test --package-path .
           swift test --package-path clients/ios
+
+      - name: Build the iOS Demo and test the shipped Web Demo in Chrome
+        run: |
+          make ios-sim
+          node tools/check/e2e-browser.mjs server/target/debug/connekt-hub

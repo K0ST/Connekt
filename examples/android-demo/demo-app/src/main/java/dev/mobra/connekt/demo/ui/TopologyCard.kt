@@ -46,7 +46,7 @@ import dev.mobra.connekt.demo.BuildConfig
 import dev.mobra.connekt.demo.DemoApp
 import dev.mobra.connekt.demo.LogDirection
 import dev.mobra.connekt.demo.TrafficPulse
-import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.Target
 import dev.mobra.connekt.protocol.ConnectionState
 import dev.mobra.connekt.protocol.PeerInfo
@@ -97,8 +97,8 @@ fun TopologyCard(
     var seenPeers by remember { mutableStateOf<Map<String, TopoPeerNode>>(emptyMap()) }
     var initializedPeers by remember { mutableStateOf(false) }
 
-    val selfPeer = peers.firstOrNull { it.peerId == Connekt.peerId }
-    val otherPeers = peers.filter { it.peerId != Connekt.peerId }
+    val selfPeer = peers.firstOrNull { it.peerId == ConnektClient.peerId }
+    val otherPeers = peers.filter { it.peerId != ConnektClient.peerId }
 
     val liveOtherNodes = otherPeers.map { p ->
         val pLinks = p.transports.ifEmpty { listOf(p.activeTransport) }
@@ -171,7 +171,7 @@ fun TopologyCard(
     val peerNodes = buildList {
         add(
             TopoPeerNode(
-                peerId = Connekt.peerId,
+                peerId = ConnektClient.peerId,
                 title = app.myName.value,
                 platform = "android",
                 device = shortDeviceLabel(selfPeer?.model.orEmpty().ifBlank { android.os.Build.MODEL }),

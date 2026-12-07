@@ -622,7 +622,7 @@
             <span id="hubTargetDot" class="dot" style="background:var(--success)"></span>
             <div style="flex:1; min-width:0">
               <div id="hubTargetName" class="target-name">No device selected</div>
-              <div id="hubTargetSub" class="target-sub">Connect a device via USB, LAN, or Web Peer</div>
+              <div id="hubTargetSub" class="target-sub">Connect a phone or open the Web Client</div>
             </div>
             <span id="hubSubBadge" class="tag info" hidden>SUB</span>
           </div>
@@ -648,7 +648,7 @@
               <textarea id="hubReqPayload" rows="2">hello from PC Hub!</textarea>
             </div>
             <button id="hubReqBtn" class="btn btn-primary btn-block"><svg class="i"><use href="#i-arrow-left-right"/></svg><span id="hubReqBtnLbl">Send Request</span></button>
-            <div id="hubReqHint" class="card-desc" hidden>RPC requires a single phone target. Click a peer node in the topology.</div>
+            <div id="hubReqHint" class="card-desc" hidden>Select one app or browser tab to request a reply.</div>
           </div>
 
           <div id="hubPanelSend" class="stack" style="flex-shrink:0" hidden>
@@ -1095,7 +1095,7 @@
             </div>
             <div class="flow-box rx">
               <div id="evReceiverRole" class="flow-role">Receiver</div>
-              <div id="evFlowReceiver" class="flow-name">All peers</div>
+              <div id="evFlowReceiver" class="flow-name">All Clients</div>
             </div>
           </div>
 
@@ -1137,7 +1137,7 @@
       <div class="page-head">
         <div>
           <div class="page-title">SDK API Reference</div>
-          <div class="page-desc">Consistent channel-based API across Android, iOS, TypeScript, Python, and Rust.</div>
+          <div class="page-desc">Mobile and web apps connect as Clients. Node.js, Python and Rust apps host the Hub.</div>
         </div>
         <div class="page-actions">
           <div id="apiLangSeg" class="seg mono" style="width:auto; max-width:100%">
@@ -1173,7 +1173,7 @@
       <div class="card logs-card">
         <div class="table-wrap">
           <table>
-            <thead><tr><th style="width:110px">Time</th><th style="width:90px">Kind</th><th style="width:140px">Channel</th><th style="width:160px">Peer</th><th>Summary</th></tr></thead>
+            <thead><tr><th style="width:110px">Time</th><th style="width:90px">Kind</th><th style="width:140px">Channel</th><th style="width:160px">Client</th><th>Summary</th></tr></thead>
             <tbody id="logsBody"><tr class="empty-row"><td colspan="5">No traffic yet</td></tr></tbody>
           </table>
         </div>
@@ -1192,7 +1192,7 @@
         <button id="qrCloseBtn" class="icon-btn" title="Close"><svg class="i"><use href="#i-x"/></svg></button>
       </div>
       <div id="qrModeChips" class="chips" style="margin-bottom:4px">
-        <button class="chip on" data-qr-mode="h5">Instant H5 (No App)</button>
+        <button class="chip on" data-qr-mode="h5">Web Client</button>
         <button class="chip" data-qr-mode="ws">Native App (WS)</button>
       </div>
       <div id="qrIpChips" class="chips" hidden></div>
@@ -1399,7 +1399,7 @@
     function sendRequest(dst, ch, payload, opts = {}) {
       return new Promise((resolve, reject) => {
         if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-          reject(new Error('Not connected to daemon'));
+          reject(new Error('Not connected to the Hub'));
           return;
         }
         const callId = `c${callSeq++}`;
@@ -1532,7 +1532,7 @@
       if (!hasPeers) {
         $('hubTargetDot').style.background = 'var(--danger)';
         $('hubTargetName').textContent = 'No devices connected';
-        $('hubTargetSub').textContent = 'Connect an Android/iOS device via USB or LAN, or scan QR for Web Peer';
+        $('hubTargetSub').textContent = 'Connect a phone via USB or Wi-Fi, or scan the QR code to open the Web Client';
       } else if (!isAll && !p) {
         $('hubTargetDot').style.background = 'var(--danger)';
         $('hubTargetName').textContent = 'Selected device offline';
@@ -1701,7 +1701,7 @@
       </g>`;
 
       const emptyMsg = peers.length === 0
-        ? `<text x="430" y="224" text-anchor="middle" font-family="var(--font-sans)" font-size="13" fill="var(--text-3)">Waiting for devices over USB, LAN, or Web Peer...</text>`
+        ? `<text x="430" y="224" text-anchor="middle" font-family="var(--font-sans)" font-size="13" fill="var(--text-3)">Waiting for a phone or browser to connect...</text>`
         : '';
 
       svg.innerHTML = dots + linksSvg + pulseSvg + hubNode + nodesSvg + emptyMsg;
@@ -1792,7 +1792,7 @@
           const chunks = Math.max(1, Math.ceil(total / step));
           const t0 = performance.now();
           $('fdActiveTitle').textContent = `Sending ${file.name} -> ${targetLabel}`;
-          wsSend({ action: 'stream_open', strict_stream_ids: true, stream_id: sid, dst: wireDst, ch: 'file_drop', meta: { filename: file.name, mime: file.type || 'application/octet-stream', size: String(total), source: 'pc-web' } });
+          wsSend({ action: 'stream_open', stream_id: sid, dst: wireDst, ch: 'file_drop', meta: { filename: file.name, mime: file.type || 'application/octet-stream', size: String(total), source: 'pc-web' } });
           let sent = 0;
           try {
             for (let i = 0; i < chunks; i++) {
@@ -1925,7 +1925,7 @@
       $('vsActiveRate').textContent = 'Starting...';
       $('vsActiveFill').style.width = '0%';
 
-      wsSend({ action: 'stream_open', strict_stream_ids: true, stream_id: sid, dst: wireDst, ch: 'video_stream', meta: { mode: 'live_frames', format: 'jpeg', filename: file.name, source: 'pc-web' } });
+      wsSend({ action: 'stream_open', stream_id: sid, dst: wireDst, ch: 'video_stream', meta: { mode: 'live_frames', format: 'jpeg', filename: file.name, source: 'pc-web' } });
       pushLog('STREAM', 'video_stream', targetLabel, `Live streaming ${file.name}`);
 
       const capCanvas = document.createElement('canvas');
@@ -4025,43 +4025,40 @@
     const API_DOCS = [
       {
         title: '1. Connection & Lifecycle',
-        sub: 'Initialize SDK, authenticate with optional token, observe online peers, and enable LAN failover',
+        sub: 'Create a Hub in a desktop app or connect a Client from a phone or browser',
         methods: {
           kotlin: [
-            ['Connekt.init(context) { ... }', 'Initialize SDK once in Application.onCreate() with ADB & LAN config.'],
-            ['Connekt.state / Connekt.peers', 'StateFlows of live link status and every connected peer.'],
-            ['Connekt.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for USB failover.'],
+            ['ConnektClient.init(context) { ... }', 'Android connects automatically. Call init in Application.onCreate() to customize the connection.'],
+            ['ConnektClient.state / ConnektClient.peers', 'Follow the connection status and list of connected apps.'],
+            ['ConnektClient.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for USB failover.'],
           ],
           swift: [
-            ['Connekt.start()', 'Start USB-only usbmux peer by default (zero Local Network prompt).'],
-            ['Connekt.stateStream / Connekt.peersStream', 'Watch connection status and device changes.'],
-            ['Connekt.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for seamless USB-unplug failover.'],
+            ['ConnektClient.start()', 'Connect over USB without requesting local network access.'],
+            ['ConnektClient.stateStream / ConnektClient.peersStream', 'Watch connection status and device changes.'],
+            ['ConnektClient.transports.connectLan(wsUrl)', 'Attach optional LAN WebSocket link for seamless USB-unplug failover.'],
           ],
           ts: [
-            ['await ConnektClient.connect({ baseUrl, token })', 'Connect to a running connekt-hub with optional Bearer/?token= auth.'],
-            ['await client.connect(timeoutMs?)', 'Wait for initial peer_list with an optional per-call timeout override.'],
-            ['await spawnDaemon({ binaryPath, token })', 'Spawn managed connekt-hub via @connekt/client/sidecar on an ephemeral port.'],
-            ['Connekt.connect({ url, onProtocolError })', 'Browser H5 Peer (@connekt/client/peer) with malformed-frame diagnostics.'],
-            ['client.peers / await client.refreshPeers()', 'Read live PeerInfo[] cache (p.app_name) or fetch snapshot via REST.'],
+            ['await ConnektHub.create()', 'Create a Hub in the Node.js app with @connekt/hub.'],
+            ['hub.clients / await hub.waitForClient()', 'List online Clients or wait for a matching app or tab.'],
+            ['await ConnektClient.connect({ url })', 'Join the Hub from a browser with @connekt/client.'],
+            ['await hub.close()', 'Close the Hub when the app exits.'],
           ],
           python: [
-            ['with ConnektClient(base_url, token=...) as client:', 'Connect to connekt-hub with optional Bearer/?token= auth and close cleanly.'],
-            ['client.connect(timeout=5.0)', 'Wait for initial peer_list; raises cleanly on close, error, or timeout.'],
-            ['with spawn_daemon(binary_path=..., token=...) as d:', 'Spawn managed connekt-hub on an ephemeral port and expose d.client.'],
-            ['client.peers / client.refresh_peers()', 'Live PeerInfo list property or REST refresh; on_peers_changed(cb) for updates.'],
+            ['with ConnektHub.create() as hub:', 'Create a Hub for this Python application.'],
+            ['hub.clients / hub.wait_for_client()', 'List online Clients or wait for a matching app or tab.'],
           ],
           rust: [
-            ['ConnektHub::builder().with_adb(...).with_usbmux(...).start().await?', 'Start an embedded Hub for Android and iOS over USB.'],
+            ['ConnektHub::create().await?', 'Start an embedded Hub for Android and iOS over USB.'],
             ['hub.list_peers().await', 'Includes reconnecting devices. Check transports before choosing a device.'],
-            ['hub.subscribe_events() / hub.shutdown_and_wait(...)', 'Observe PeerOnline/Updated/Offline events and drain cleanly on shutdown.'],
+            ['hub.subscribe_events() / hub.close().await', 'Observe PeerOnline/Updated/Offline events and drain cleanly on shutdown.'],
           ],
         },
         code: {
-          kotlin: `import dev.mobra.connekt.Connekt\nimport dev.mobra.connekt.Payload\nimport dev.mobra.connekt.Target\n\n// Application.onCreate()\nConnekt.init(this) {\n    enableAdb = true\n    adbReversePort = 19527\n    appName = "Luna"\n}\n\nval peers = Connekt.peers.value`,
-          swift: `import Connekt\n\nConnekt.start()\nlet peers = Connekt.peers`,
-          ts: `import { ConnektClient, Target } from "@connekt/client";\n\nconst client = await ConnektClient.connect();\ntry {\n  console.log(client.peers.map(p => p.app_name));\n  // Run the following examples here.\n} finally {\n  client.close();\n}`,
-          python: `from connekt import ConnektClient, Target\n\nwith ConnektClient() as client:\n    print([p.app_name for p in client.peers])\n    # Run the following examples inside this block.`,
-          rust: `use connekt_core::{AdbConfig, ConnektHub, UsbmuxConfig};\n\nlet hub = ConnektHub::builder()\n    .with_adb(AdbConfig::default())\n    .with_usbmux(UsbmuxConfig::default())\n    .start()\n    .await?;\nprintln!("Known devices: {}", hub.list_peers().await.len());`,
+          kotlin: `import dev.mobra.connekt.ConnektClient\nimport dev.mobra.connekt.Payload\nimport dev.mobra.connekt.Target\n\n// Application.onCreate()\nConnektClient.init(this) {\n    appName = "Luna"\n}\n\nval peers = ConnektClient.peers.value`,
+          swift: `import ConnektClient\n\nConnektClient.start()\nlet peers = ConnektClient.peers`,
+          ts: `import { ConnektHub, Target } from "@connekt/hub";\n\nconst hub = await ConnektHub.create();\ntry {\n  const client = await hub.waitForClient();\n  console.log(client.appName);\n  // Run the following examples here.\n} finally {\n  await hub.close();\n}`,
+          python: `from connekt_hub import ConnektHub, Target\n\nwith ConnektHub.create() as hub:\n    client = hub.wait_for_client()\n    print(client.app_name)\n    # Run the following examples inside this block.`,
+          rust: `use connekt_hub::ConnektHub;\n\nlet hub = ConnektHub::create().await?;\nprintln!("Known devices: {}", hub.list_peers().await.len());`,
         },
       },
       {
@@ -4070,42 +4067,42 @@
         methods: {
           kotlin: [
             ['channel(ch).send(data)', 'Send to the PC.'],
-            ['channel(ch).sendTo(to, data)', 'Send to one device or a list of device IDs.'],
+            ['channel(ch).sendTo(to, data)', 'Send to one Client or a list of Client IDs.'],
             ['channel(ch).broadcast(data)', 'Send to everyone.'],
             ['channel(ch).post(data) / postTo(to, data)', 'Return immediately. False means the message was not queued.'],
             ['channel(ch).onMessage { msg -> ... }', 'Subscribe to a named channel; call sub.cancel() to unsubscribe.'],
           ],
           swift: [
             ['try await channel(ch).send(data)', 'Send to the PC.'],
-            ['try await channel(ch).sendTo(to, data)', 'Send to one device or a list of device IDs.'],
+            ['try await channel(ch).sendTo(to, data)', 'Send to one Client or a list of Client IDs.'],
             ['try await channel(ch).broadcast(data)', 'Send to everyone.'],
             ['channel(ch).post(data) / postTo(to, data)', 'Return immediately. False means the message was not queued.'],
             ['channel(ch).onMessage { msg in ... }', 'Subscribe to incoming channel messages; returns cancellable Subscription.'],
           ],
           ts: [
-            ['await client.channel(ch).sendTo(to, data)', 'Send to one device or a list of device IDs.'],
-            ['await client.channel(ch).broadcast(data)', 'Send to all devices. Returns the number queued.'],
-            ['client.channel(ch).onMessage(cb)', 'Subscribe to incoming messages (isolated per listener); returns Subscription.'],
+            ['await hub.channel(ch).sendTo(to, data)', 'Send to one Client or a list of Client IDs.'],
+            ['await hub.channel(ch).broadcast(data)', 'Send to all devices. Returns the number queued.'],
+            ['hub.channel(ch).onMessage(cb)', 'Subscribe to incoming messages (isolated per listener); returns Subscription.'],
             ['sub.cancel()', 'Unsubscribe immediately and release the listener.'],
           ],
           python: [
-            ['client.channel(ch).send_to(to, data)', 'Send to one device or a list of device IDs.'],
-            ['client.channel(ch).broadcast(data)', 'Send to all devices. Returns the number queued.'],
-            ['client.channel(ch).on_message(cb)', 'Subscribe to incoming messages; returns cancellable Subscription.'],
+            ['hub.channel(ch).send_to(to, data)', 'Send to one Client or a list of Client IDs.'],
+            ['hub.channel(ch).broadcast(data)', 'Send to all devices. Returns the number queued.'],
+            ['hub.channel(ch).on_message(cb)', 'Subscribe to incoming messages; returns cancellable Subscription.'],
             ['sub.cancel()', 'Cancel subscription cleanly.'],
           ],
           rust: [
-            ['hub.channel(ch).send_to(to, data).await?', 'Send to one device or a list of device IDs.'],
+            ['hub.channel(ch).send_to(to, data).await?', 'Send to one Client or a list of Client IDs.'],
             ['hub.channel(ch).broadcast(data).await?', 'Send to all devices. Returns the number queued.'],
             ['hub.channel(ch).on_message(handler).await', 'Add a message listener. Listeners run in order on each channel.'],
             ['hub.clear_message_handlers(ch).await', 'Remove all message listeners for this channel.'],
           ],
         },
         code: {
-          kotlin: `// Subscribe & broadcast\nval sub = Connekt.channel("chat").onMessage { msg ->\n    println("\${msg.src}: \${msg.text}")\n}\n\nConnekt.channel("chat").broadcast("hello")\n// Call sub.cancel() when you stop listening.`,
-          swift: `// Subscribe & broadcast\nlet sub = Connekt.channel("chat").onMessage { msg in\n    print(msg.src, msg.text)\n}\n\ntry await Connekt.channel("chat").broadcast("hello")\n// Call sub.cancel() when you stop listening.`,
-          ts: `const chat = client.channel("chat");\nconst sub = chat.onMessage(msg => console.log(msg.src, msg.text));\nawait chat.broadcast("hello");\n// Call sub.cancel() when you stop listening.`,
-          python: `chat = client.channel("chat")\nsub = chat.on_message(lambda m: print(m.src, m.text))\nchat.broadcast("hello")\n# Call sub.cancel() when you stop listening.`,
+          kotlin: `// Subscribe & broadcast\nval sub = ConnektClient.channel("chat").onMessage { msg ->\n    println("\${msg.src}: \${msg.text}")\n}\n\nConnektClient.channel("chat").broadcast("hello")\n// Call sub.cancel() when you stop listening.`,
+          swift: `// Subscribe & broadcast\nlet sub = ConnektClient.channel("chat").onMessage { msg in\n    print(msg.src, msg.text)\n}\n\ntry await ConnektClient.channel("chat").broadcast("hello")\n// Call sub.cancel() when you stop listening.`,
+          ts: `const chat = hub.channel("chat");\nconst sub = chat.onMessage(msg => console.log(msg.src, msg.text));\nawait chat.broadcast("hello");\n// Call sub.cancel() when you stop listening.`,
+          python: `chat = hub.channel("chat")\nsub = chat.on_message(lambda m: print(m.src, m.text))\nchat.broadcast("hello")\n# Call sub.cancel() when you stop listening.`,
           rust: `hub.channel("chat").on_message(|msg| {\n    println!("{}: {:?}", msg.src, msg.payload);\n}).await;\nhub.channel("chat").broadcast("hello").await?;`,
         },
       },
@@ -4121,35 +4118,35 @@
           swift: [
             ['try await channel(ch).request(data)', 'Ask the PC for a reply.'],
             ['try await channel(ch).requestTo(to, data, timeoutMs: 5_000)', 'Ask one device for a reply.'],
-            ['channel(ch).onRequest { req in ... }', 'Register RPC handler callable from PC Hub or any other peer.'],
+            ['channel(ch).onRequest { req in ... }', 'Reply to a request from the Hub or another Client.'],
           ],
           ts: [
-            ['await client.channel(ch).requestTo(to, data, timeoutMs?)', 'Await Payload reply with .text, .bytes, and .json() helpers.'],
-            ['client.channel(ch).onRequest(async (req) => ...)', 'Serve PC-side RPC handlers callable from any connected peer.'],
+            ['await hub.channel(ch).requestTo(to, data, timeoutMs?)', 'Await Payload reply with .text, .bytes, and .json() helpers.'],
+            ['hub.channel(ch).onRequest(async (req) => ...)', 'Reply to a request from a connected Client.'],
           ],
           python: [
-            ['client.channel(ch).request_to(to, data, timeout_ms=3000)', 'Synchronous RPC returning Payload (.text / .bytes / .json()).'],
-            ['client.channel(ch).on_request(handler)', 'Register PC-side RPC handler callable from any connected peer.'],
+            ['hub.channel(ch).request_to(to, data, timeout_ms=3000)', 'Synchronous RPC returning Payload (.text / .bytes / .json()).'],
+            ['hub.channel(ch).on_request(handler)', 'Reply to a request from a connected Client.'],
           ],
           rust: [
             ['hub.channel(ch).request_to(peer_id, bytes, Duration::from_secs(3)).await?', 'Multiplexed RPC returning Bytes with automatic req_id correlation.'],
-            ['hub.channel(ch).on_request(handler).await', 'Handle incoming peer RPC calls directly in Rust.'],
+            ['hub.channel(ch).on_request(handler).await', 'Reply to requests in Rust.'],
           ],
         },
         code: {
-          kotlin: `// Enable demo replies on the PC before calling echo.\nConnekt.channel("echo").onRequest { req ->\n    Payload.of("echo:\${req.text}")\n}\n\nval reply = Connekt.channel("echo")\n    .requestTo(Target.PC, "ping", timeoutMs = 3000)\nprintln(reply.text)`,
-          swift: `// Enable demo replies on the PC before calling echo.\nConnekt.channel("echo").onRequest { req in\n    Payload.of("echo:\\(req.text)")\n}\n\nlet reply = try await Connekt.channel("echo")\n    .requestTo(Target.pc, "ping", timeoutMs: 3000)\nprint(reply.text)`,
-          ts: `const peer = client.peers.find(p => p.transports.length);\nif (!peer) throw new Error("Connect a device first");\nconst reply = await client.channel("echo").requestTo(peer.peer_id, "ping", 3000);\nconsole.log(reply.text);`,
-          python: `peer = next((p for p in client.peers if p.transports), None)\nif peer is None:\n    raise RuntimeError("Connect a device first")\nreply = client.channel("echo").request_to(peer.peer_id, "ping", timeout_ms=3000)\nprint(reply.text)`,
+          kotlin: `// Enable demo replies on the PC before calling echo.\nConnektClient.channel("echo").onRequest { req ->\n    Payload.of("echo:\${req.text}")\n}\n\nval reply = ConnektClient.channel("echo")\n    .requestTo(Target.PC, "ping", timeoutMs = 3000)\nprintln(reply.text)`,
+          swift: `// Enable demo replies on the PC before calling echo.\nConnektClient.channel("echo").onRequest { req in\n    Payload.of("echo:\\(req.text)")\n}\n\nlet reply = try await ConnektClient.channel("echo")\n    .requestTo(Target.pc, "ping", timeoutMs: 3000)\nprint(reply.text)`,
+          ts: `const reply = await client.channel("echo").request("ping", 3000);\nconsole.log(reply.text);`,
+          python: `reply = client.channel("echo").request("ping", timeout_ms=3000)\nprint(reply.text)`,
           rust: `use std::time::Duration;\n\nlet peer = hub.list_peers().await.into_iter()\n    .find(|p| !p.transports.is_empty())\n    .ok_or("Connect a device first")?;\nlet reply = hub.channel("echo")\n    .request_to(&peer.peer_id, "ping", Duration::from_secs(3))\n    .await?;\nprintln!("{reply:?}");`,
         },
       },
       {
         title: '4. Binary Streaming',
-        sub: 'Zero-JSON 64 KiB raw binary chunks with metadata, bounded buffers, atomic tryWrite, and early reject',
+        sub: 'Send files in chunks and reject unwanted transfers before reading them',
         methods: {
           kotlin: [
-            ['channel(ch).openStream(to, meta)', 'Open zero-JSON binary stream to one peer, list, or Target.ALL.'],
+            ['channel(ch).openStream(to, meta)', 'Send a stream to one Client, a list of Clients or Target.ALL.'],
             ['channel(ch).onStream { stream -> stream.chunks.collect { ... } }', 'Inspect stream.meta once on OPEN, then collect stream.chunks.'],
             ['stream.reject(reason) / stream.cancel(reason)', 'Early-reject by metadata or abort active transfer cleanly.'],
           ],
@@ -4159,13 +4156,13 @@
             ['stream.reject(reason:) / stream.cancel(reason:)', 'Reject unwanted streams or abort active reads with .streamCancelled.'],
           ],
           ts: [
-            ['const out = client.channel(ch).openStream(to, meta?)', 'Open a writer. If tryWrite returns false, it queued no bytes.'],
-            ['client.channel(ch).onStream(async (stream) => ...)', 'Async-iterate chunks with 16 MiB / 4096-chunk bounded receive buffer.'],
+            ['const out = hub.channel(ch).openStream(to, meta?)', 'Open a writer. If tryWrite returns false, it queued no bytes.'],
+            ['hub.channel(ch).onStream(async (stream) => ...)', 'Async-iterate chunks with 16 MiB / 4096-chunk bounded receive buffer.'],
             ['stream.reject(reason) / stream.cancel(reason)', 'Abort incoming stream early based on metadata or consumer stop.'],
           ],
           python: [
-            ['with client.channel(ch).open_stream(to, meta) as s:', 'Context-managed writer that sends EOF cleanly on exit.'],
-            ['client.channel(ch).on_stream(handler)', 'Iterate raw chunk Payloads lazily (isolated 16 MiB / 256-chunk buffer per stream).'],
+            ['with hub.channel(ch).open_stream(to, meta) as s:', 'Context-managed writer that sends EOF cleanly on exit.'],
+            ['hub.channel(ch).on_stream(handler)', 'Iterate raw chunk Payloads lazily (isolated 16 MiB / 256-chunk buffer per stream).'],
             ['stream.reject(reason) / stream.cancel(reason)', 'Reject or cancel incoming stream without blocking other streams or RPCs.'],
           ],
           rust: [
@@ -4175,16 +4172,16 @@
           ],
         },
         code: {
-          kotlin: `val meta = mapOf("filename" to "hello.txt", "size" to "5")\nval out = Connekt.channel("file_drop")\n    .openStream(to = Target.ALL, meta = meta)\ntry {\n    out.write("hello")\n    out.close()\n} catch (error: Throwable) {\n    out.abort()\n    throw error\n}`,
-          swift: `let meta = ["filename": "hello.txt", "size": "5"]\nlet out = try await Connekt.channel("file_drop")\n    .openStream(to: Target.all, meta: meta)\ndo {\n    try await out.write("hello")\n    out.close()\n} catch {\n    out.abort()\n    throw error\n}`,
-          ts: `const out = client.channel("file_drop").openStream(Target.ALL, {\n  filename: "hello.txt", size: "5"\n});\ntry {\n  await out.write("hello");\n  out.close();\n} catch (error) {\n  out.abort("Upload failed");\n  throw error;\n}`,
-          python: `meta = {"filename": "hello.txt", "size": "5"}\nwith client.channel("file_drop").open_stream(Target.ALL, meta) as out:\n    out.write(b"hello")`,
-          rust: `let meta = connekt_core::StreamMeta::from([\n    ("filename".into(), "hello.txt".into()),\n    ("size".into(), "5".into()),\n]);\nlet out = hub.channel("file_drop").open_stream("*", meta).await?;\nout.write("hello").await?;\nout.close().await?;`,
+          kotlin: `val meta = mapOf("filename" to "hello.txt", "size" to "5")\nval out = ConnektClient.channel("file_drop")\n    .openStream(to = Target.ALL, meta = meta)\ntry {\n    out.write("hello")\n    out.close()\n} catch (error: Throwable) {\n    out.abort()\n    throw error\n}`,
+          swift: `let meta = ["filename": "hello.txt", "size": "5"]\nlet out = try await ConnektClient.channel("file_drop")\n    .openStream(to: Target.all, meta: meta)\ndo {\n    try await out.write("hello")\n    out.close()\n} catch {\n    out.abort()\n    throw error\n}`,
+          ts: `const out = hub.channel("file_drop").openStream(Target.ALL, {\n  filename: "hello.txt", size: "5"\n});\ntry {\n  await out.write("hello");\n  out.close();\n} catch (error) {\n  out.abort("Upload failed");\n  throw error;\n}`,
+          python: `meta = {"filename": "hello.txt", "size": "5"}\nwith hub.channel("file_drop").open_stream(Target.ALL, meta) as out:\n    out.write(b"hello")`,
+          rust: `let meta = connekt_hub::StreamMeta::from([\n    ("filename".into(), "hello.txt".into()),\n    ("size".into(), "5".into()),\n]);\nlet out = hub.channel("file_drop").open_stream("*", meta).await?;\nout.write("hello").await?;\nout.close().await?;`,
         },
       },
       {
         title: '5. Routing & Targets',
-        sub: 'Unicast, selective multicast, and broadcast with one uniform API',
+        sub: 'Send to one Client, selected Clients or everyone',
         methods: {
           kotlin: [
             ['Target.PC / Target.ALL', 'Use send(data) for the PC and broadcast(data) for everyone.'],
@@ -4195,23 +4192,23 @@
             ['sendTo([peerA, peerB], data)', 'Send one message to the selected devices.'],
           ],
           ts: [
-            ['peerId / Target.ALL', 'Use sendTo(id, data) for one device or broadcast(data) for everyone.'],
-            ['[peerA, peerB]', 'Selective multicast fan-out to a chosen subset of peers.'],
+            ['client.id / Target.ALL', 'Use sendTo(id, data) for one Client or broadcast(data) for everyone.'],
+            ['[peerA, peerB]', 'Send to selected Clients.'],
           ],
           python: [
-            ['peer_id / Target.ALL', 'Use send_to(id, data) for one device or broadcast(data) for everyone.'],
-            ['[peer_a, peer_b]', 'Selective multicast fan-out to a subset of peers.'],
+            ['client.id / Target.ALL', 'Use send_to(id, data) for one Client or broadcast(data) for everyone.'],
+            ['[peer_a, peer_b]', 'Send to selected Clients.'],
           ],
           rust: [
             ['peer_id / "*"', 'Send to one device or broadcast to all.'],
-            ['vec![peer_a, peer_b]', 'Send to a list of device IDs.'],
+            ['vec![peer_a, peer_b]', 'Send to a list of Client IDs.'],
           ],
         },
         code: {
-          kotlin: `val chat = Connekt.channel("chat")\nval ids = Connekt.peers.value.filter {\n    it.peerId != Connekt.peerId && it.transports.isNotEmpty()\n}.map { it.peerId }\nif (ids.size >= 2) {\n    chat.sendTo(ids[0], "one")\n    chat.sendTo(listOf(ids[0], ids[1]), "two")\n}\nchat.broadcast("all")`,
-          swift: `let chat = Connekt.channel("chat")\nlet ids = Connekt.peers.filter {\n    $0.peerId != Connekt.peerId && !$0.transports.isEmpty\n}.map { $0.peerId }\nif ids.count >= 2 {\n    try await chat.sendTo(ids[0], "one")\n    try await chat.sendTo([ids[0], ids[1]], "two")\n}\ntry await chat.broadcast("all")`,
-          ts: `const ids = client.peers.filter(p => p.transports.length).map(p => p.peer_id);\nif (ids.length < 2) throw new Error("Connect two devices first");\nawait client.channel("chat").sendTo(ids[0], "one");\nawait client.channel("chat").sendTo(ids.slice(0, 2), "two");\nawait client.channel("chat").broadcast("all");`,
-          python: `ids = [p.peer_id for p in client.peers if p.transports]\nif len(ids) < 2:\n    raise RuntimeError("Connect two devices first")\nclient.channel("chat").send_to(ids[0], "one")\nclient.channel("chat").send_to(ids[:2], "two")\nclient.channel("chat").broadcast("all")`,
+          kotlin: `val chat = ConnektClient.channel("chat")\nval ids = ConnektClient.peers.value.filter {\n    it.peerId != ConnektClient.peerId && it.transports.isNotEmpty()\n}.map { it.peerId }\nif (ids.size >= 2) {\n    chat.sendTo(ids[0], "one")\n    chat.sendTo(listOf(ids[0], ids[1]), "two")\n}\nchat.broadcast("all")`,
+          swift: `let chat = ConnektClient.channel("chat")\nlet ids = ConnektClient.peers.filter {\n    $0.peerId != ConnektClient.peerId && !$0.transports.isEmpty\n}.map { $0.peerId }\nif ids.count >= 2 {\n    try await chat.sendTo(ids[0], "one")\n    try await chat.sendTo([ids[0], ids[1]], "two")\n}\ntry await chat.broadcast("all")`,
+          ts: `const ids = hub.clients.map(c => c.id);\nif (ids.length < 2) throw new Error("Connect two devices first");\nawait hub.channel("chat").sendTo(ids[0], "one");\nawait hub.channel("chat").sendTo(ids.slice(0, 2), "two");\nawait hub.channel("chat").broadcast("all");`,
+          python: `ids = [c.id for c in hub.clients]\nif len(ids) < 2:\n    raise RuntimeError("Connect two devices first")\nhub.channel("chat").send_to(ids[0], "one")\nhub.channel("chat").send_to(ids[:2], "two")\nhub.channel("chat").broadcast("all")`,
           rust: `let ids: Vec<String> = hub.list_peers().await.into_iter()\n    .filter(|p| !p.transports.is_empty())\n    .map(|p| p.peer_id).take(2).collect();\nif ids.len() == 2 {\n    let chat = hub.channel("chat");\n    chat.send_to(&ids[0], "one").await?;\n    chat.send_to(ids, "two").await?;\n    chat.broadcast("all").await?;\n}`,
         },
       },
@@ -4222,7 +4219,7 @@
     function highlightSyntax(src) {
       const safe = esc(src);
       return safe.replace(
-        /(\/\/[^\n]*|#[^\n]*)|(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|\b(val|var|fun|const|let|await|async|try|in|import|from|with|as|def|lambda|mut|use|move|return|true|false)\b|\b(Connekt|ConnektClient|ConnektHub|ConnektPeer|AdbConfig|UsbmuxConfig|Target|Payload|Bytes|Duration|PeerInfo|Subscription)\b|(\.[a-zA-Z_][a-zA-Z0-9_]*)\b/g,
+        /(\/\/[^\n]*|#[^\n]*)|(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;)|\b(val|var|fun|const|let|await|async|try|in|import|from|with|as|def|lambda|mut|use|move|return|true|false)\b|\b(Connekt|ConnektClient|ConnektHub|ConnectedClient|AdbConfig|UsbmuxConfig|Target|Payload|Bytes|Duration|PeerInfo|Subscription)\b|(\.[a-zA-Z_][a-zA-Z0-9_]*)\b/g,
         (m, cm, str, kw, ty, fn) => {
           if (cm) return `<span class="tok-cm">${cm}</span>`;
           if (str) return `<span class="tok-str">${str}</span>`;
@@ -4546,7 +4543,7 @@
         b.classList.toggle('on', b.dataset.qrMode === state.qrMode);
       });
       $('qrModeDesc').textContent = state.qrMode === 'h5'
-        ? 'Scan with iPhone or Android camera to join as an H5 Peer (no app install)'
+        ? 'Scan with your phone camera to open the Web Client'
         : 'Scan with native Connekt Android / iOS app to pair WebSocket';
       if (!urls.length) {
         $('qrIpChips').hidden = true;
@@ -4660,7 +4657,7 @@
           code: 'FILE',
           pill: 'Open via Hub',
           title: 'Direct file:// access is blocked by browser Origin security',
-          detail: 'Start connekt-hub and open http://127.0.0.1:9527/ instead (file:// sends Origin: null -> HTTP 403).',
+          detail: 'Start the demo Hub on your computer and open http://127.0.0.1:9527/.',
           fatal: true,
           canRetry: false,
         });
@@ -5098,11 +5095,11 @@
               demoReplies = false;
               syncReceivers();
             }
-            const errText = `[${msg.err_code || 'ERR'}] ${msg.err_msg || 'Daemon error'}`;
-            pushLog('ERR', '-', 'daemon', errText);
+            const errText = `[${msg.err_code || 'ERR'}] ${msg.err_msg || 'Hub error'}`;
+            pushLog('ERR', '-', 'Hub', errText);
             toast(errText);
             if (state.tab === 'hub') {
-              pushHubFeed({ kind: 'ERR', ch: '-', peer: 'daemon', text: errText, err: true });
+              pushHubFeed({ kind: 'ERR', ch: '-', peer: 'Hub', text: errText, err: true });
             }
             break;
           }

@@ -1871,7 +1871,7 @@ impl HubInner {
     }
 }
 
-/// Builder for configuring and starting an [`ConnektHub`].
+/// Builder for configuring and starting a [`ConnektHub`].
 pub struct ConnektHubBuilder {
     app_id: String,
     config: HubConfig,
@@ -2020,6 +2020,18 @@ pub struct ConnektHub {
 }
 
 impl ConnektHub {
+    /// Starts the Hub inside this app with USB support for Android and iOS.
+    ///
+    /// Device discovery runs in the background. No LAN listener is opened.
+    /// Use [`Self::builder`] to add Wi-Fi or configure a product ID.
+    pub async fn create() -> Result<Self> {
+        Self::builder()
+            .with_adb(AdbConfig::default())
+            .with_usbmux(UsbmuxConfig::default())
+            .start()
+            .await
+    }
+
     pub fn builder() -> ConnektHubBuilder {
         ConnektHubBuilder::new()
     }
@@ -2826,6 +2838,12 @@ impl ConnektHub {
             .await
     }
 
+    /// Stops this Hub and gives USB connections up to two seconds to clean up.
+    /// Closing a cloned handle stops the same Hub. Repeated calls are safe.
+    pub async fn close(&self) {
+        self.shutdown_and_wait(Duration::from_secs(2)).await;
+    }
+
     /// Gracefully shuts down the hub, all transports, and all active peer sessions.
     pub fn shutdown(&self) {
         self.inner.shutdown.cancel();
@@ -3218,10 +3236,6 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     };
 
     let peer_id = hello.peer_id.clone();
-    let strict_stream_ids = hello
-        .caps
-        .iter()
-        .any(|cap| cap == crate::protocol::CAP_STRICT_STREAM_IDS);
     let transport_kind = conn.meta.transport.clone();
     let link_id = inner.alloc_link_id();
 
@@ -3264,11 +3278,7 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
         accepted_peer_id: peer_id.clone(),
         heartbeat_interval_ms: inner.config.heartbeat_interval.as_millis() as u64,
         lan_urls,
-        caps: if strict_stream_ids {
-            vec![crate::protocol::CAP_STRICT_STREAM_IDS.to_owned()]
-        } else {
-            Vec::new()
-        },
+        caps: Vec::new(),
         last_rx_seq: 0,
         resumed: false,
     };
@@ -3479,7 +3489,6 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
 
         handle_inbound_frame(
             &inner,
-            strict_stream_ids,
             link_id,
             &transport_kind,
             &out_tx,
@@ -4624,7 +4633,6 @@ async fn handle_reliable_connection(
                 for ordered_frame in ready_frames {
                     handle_inbound_frame(
                         &inner,
-                        true,
                         session.session_epoch,
                         &transport_kind,
                         &session.tx,
@@ -4778,7 +4786,6 @@ async fn deliver_pc_message(
 
 async fn handle_inbound_frame(
     inner: &Arc<HubInner>,
-    strict_stream_ids: bool,
     link_id: u64,
     transport_kind: &TransportKind,
     link_tx: &LinkTx,
@@ -5209,10 +5216,7 @@ async fn handle_inbound_frame(
             }
         }
         FrameType::StreamOpen => {
-            handle_stream_open(
-                inner, src_peer_id, link_id, transport_kind, link_tx, frame, strict_stream_ids,
-            )
-            .await;
+            handle_stream_open(inner, src_peer_id, link_id, transport_kind, link_tx, frame).await;
         }
         FrameType::StreamChunk => {
             handle_stream_chunk(inner, src_peer_id, frame).await;
@@ -5372,7 +5376,6 @@ async fn handle_stream_open(
     transport_kind: &TransportKind,
     link_tx: &LinkTx,
     frame: Frame,
-    strict_stream_ids: bool,
 ) {
     let upstream_stream_id = frame.stream_id;
     let route: RouteHeader = match frame.parse_header() {
@@ -5382,13 +5385,13 @@ async fn handle_stream_open(
             return;
         }
     };
-    if !crate::protocol::valid_client_stream_id(upstream_stream_id, strict_stream_ids) {
+    if !crate::protocol::valid_client_stream_id(upstream_stream_id) {
         let close = build_close_frame(
             upstream_stream_id,
             &route.ch,
             Some((
                 ErrorCode::InvalidRequest,
-                "client STREAM_OPEN requires an odd ID or legacy sequential ID".to_string(),
+                "client STREAM_OPEN requires a nonzero odd ID".to_string(),
             )),
         );
         let _ = link_tx.try_send_high(close);
@@ -5842,8 +5845,7 @@ async fn handle_stream_close(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
         None
     };
 
-    // An EOF can only terminate a sender's stream. Error closes are
-    // unambiguous even for legacy clients using sequential IDs.
+    // Only a sender can finish a stream normally. Either end can report an error.
     if !is_error {
         if crate::protocol::is_hub_stream_id(frame.stream_id) {
             return;

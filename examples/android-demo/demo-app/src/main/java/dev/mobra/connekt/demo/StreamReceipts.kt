@@ -1,6 +1,6 @@
 package dev.mobra.connekt.demo
 
-import dev.mobra.connekt.Connekt
+import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.OutboundStream
@@ -64,7 +64,7 @@ internal object StreamReceipts {
     private val pending = ConcurrentHashMap<String, Pending>()
 
     fun listen() {
-        Connekt.channel(CHANNEL).onMessage { msg ->
+        ConnektClient.channel(CHANNEL).onMessage { msg ->
             val receipt = runCatching { JSONObject(msg.text) }.getOrNull() ?: return@onMessage
             val transfer = pending[receipt.optString(ID)] ?: return@onMessage
             if (msg.src == transfer.peer) transfer.reply.complete(receipt)
@@ -85,7 +85,7 @@ internal object StreamReceipts {
         if (id == null) return
         // Queue pressure can drop post(). Wait for the write with a bounded deadline.
         withTimeoutOrNull(TIMEOUT_MS) {
-            Connekt.channel(CHANNEL).sendTo(record.src, receipt(id, record, error).toString())
+            ConnektClient.channel(CHANNEL).sendTo(record.src, receipt(id, record, error).toString())
         } ?: throw ConnektException(ErrorCode.TIMEOUT, "Sending stream receipt timed out")
     }
 
@@ -100,7 +100,7 @@ internal object StreamReceipts {
         val transfer = if (dst == Target.ALL) null else Pending(dst)
         if (transfer != null) pending[id] = transfer
         try {
-            val out = Connekt.channel(channel).openStream(
+            val out = ConnektClient.channel(channel).openStream(
                 to = dst,
                 meta = if (transfer == null) meta else meta + (ID to id),
             )

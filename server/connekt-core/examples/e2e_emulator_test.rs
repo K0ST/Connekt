@@ -1,4 +1,4 @@
-use connekt_core::{AdbConfig, ConnektHub, TransportKind};
+use connekt_hub::{AdbConfig, ConnektHub, TransportKind};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 

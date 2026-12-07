@@ -141,3 +141,16 @@
   background: var(--vp-c-bg-soft);
   color: var(--vp-c-text-2);
 }
+
+/* Keep both SDK menus visible beside the search button on smaller screens. */
+@media (min-width: 768px) and (max-width: 1120px) {
+  .VPNavBar .VPNavBarSearch { padding-left: 12px; }
+  .VPNavBar .DocSearch-Button-Keys,
+  .VPNavBar .DocSearch-Button-Placeholder { display: none; }
+  .VPNavBar .DocSearch-Button { width: 40px; padding: 0; justify-content: center; }
+  .VPNavBar .DocSearch-Search-Icon { margin-right: 0; }
+  .VPNavBar .VPNavBarMenuLink,
+  .VPNavBar .VPNavBarMenuGroup > .button { padding-inline: 7px; }
+}
+
+.ck-preview-note { margin-bottom: 20px; color: var(--vp-c-text-2); font-size: 14px; line-height: 1.55; }

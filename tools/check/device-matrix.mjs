@@ -6,8 +6,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { spawnDaemon } from '../../clients/js/dist/sidecar.js';
-import { ConnektPeer } from '../../clients/js/dist/peer.js';
+import { spawnDaemon } from '../../clients/js/hub/dist/sidecar.js';
+import { ConnektClient } from '../../clients/js/dist/client.js';
 import {
   adb, androidDevices, appPort, bridgePort, command, iPhoneFile, isActive, mapping, packages,
   selectAndroid, selectPhones, usbSwitch, verifyReceipts, waitFor,
@@ -296,7 +296,7 @@ async function checkOutage({ client }, switches, serials) {
 }
 
 async function checkMixed({ client, ready }, switches, serials) {
-  const web = new ConnektPeer({ autoReconnect: false, persistIdentity: false, packageName: 'matrix.web' });
+  const web = new ConnektClient({ autoReconnect: false, persistIdentity: false, packageName: 'matrix.web' });
   web.channel('echo').onRequest(req => 'web-echo:' + req.text);
   try {
     await web.connect(ready.device_ws_url);

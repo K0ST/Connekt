@@ -1,6 +1,6 @@
 use crate::DaemonState;
-use connekt_core::protocol::DEFAULT_MAX_PAYLOAD_LEN;
-use connekt_core::{ConnektError, ErrorCode, IntoTargets, PeerInfo, Targets};
+use connekt_hub::protocol::DEFAULT_MAX_PAYLOAD_LEN;
+use connekt_hub::{ConnektError, ErrorCode, IntoTargets, PeerInfo, Targets};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;

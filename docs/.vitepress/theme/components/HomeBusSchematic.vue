@@ -5,14 +5,14 @@ import { withBase } from 'vitepress'
 const platforms = [
   { name: 'Android', icon: 'si-android', x: 134, y: 129, route: 'M260 217 230 200H195L134 165V147', mobile: true },
   { name: 'iOS', icon: 'si-apple', x: 563, y: 108, route: 'M438 219 470 201V170L563 117', mobile: true },
-  { name: 'Desktop', icon: 'ck-terminal', x: 127, y: 364, route: 'M267 317 217 345H164L127 366' },
+  { name: 'macOS', icon: 'ck-monitor', x: 127, y: 364, route: 'M267 317 217 345H164L127 366' },
   { name: 'Web', icon: 'lu-globe', x: 559, y: 363, route: 'M438 319 463 333H506L559 363' },
 ]
 </script>
 
 <template>
   <svg class="ck-schematic" viewBox="0 0 700 492" role="img"
-    aria-label="Android, iOS, desktop and web apps connected through one Hub. The phones switch between USB and Wi-Fi.">
+    aria-label="Android, iOS, macOS and web Clients connected to a desktop Hub. The phones switch between USB and Wi-Fi.">
     <defs>
       <linearGradient id="ck-metal" x2=".24" y2="1">
         <stop stop-color="var(--tile-light)" /><stop offset="1" stop-color="var(--tile)" />
@@ -55,9 +55,10 @@ const platforms = [
       <path id="ck-side" d="M-137.5 0V22Q-137.5 28-127 34L-21 94Q0 106 21 94L127 34Q137.5 28 137.5 22V0Z" />
       <path id="ck-rim" d="M-137.5 0Q-137.5 6-127 12L-21 72Q0 84 21 72L127 12Q137.5 6 137.5 0" />
       <path id="ck-plus" d="M-5 0H5M0-5V5" stroke="currentColor" />
-      <symbol id="ck-terminal" viewBox="0 0 24 24">
-        <rect x="1" y="3.5" width="22" height="17" rx="3" />
-        <path d="m6 9 3 3-3 3m6 0h5" fill="none" stroke="var(--tile-light)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+      <symbol id="ck-monitor" viewBox="0 0 24 24">
+        <rect x="1" y="2.5" width="22" height="15.5" rx="2.5" />
+        <rect x="3" y="4.5" width="18" height="11" rx="1" fill="var(--tile-light)" />
+        <path d="M10 17h4v3h4v1.5H6V20h4z" />
       </symbol>
     </defs>
 

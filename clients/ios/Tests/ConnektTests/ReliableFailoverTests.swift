@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import Connekt
+@testable import ConnektClient
 
 /// Category 4: Reliable session replay, out-of-order reassembly, same-kind/cross-kind transport
 /// replacement (02-iOS), stale cursor & Hub restart handling (03-iOS), and OOO byte caps (M2-iOS).
@@ -1252,7 +1252,7 @@ final class ReliableFailoverTests: XCTestCase {
         sm.handleLinkOpened(usb)
         let helloFrame = try XCTUnwrap(usb.frames.first(where: { $0.type == .hello }))
         let hello = try helloFrame.parseHeader(HelloHeader.self)
-        XCTAssertEqual(hello.sdkVersion, "0.2.0", "E4: HELLO sdkVersion must match root VERSION")
+        XCTAssertEqual(hello.sdkVersion, "0.3.0", "E4: HELLO sdkVersion must match root VERSION")
         XCTAssertEqual(hello.caps, [ProtocolConstants.capReliableFailover])
 
         sm.handleFrame(usb, try makeReliableHelloAck(peerId: sm.peerId, resumed: false, hubId: "hub-1"))
@@ -1564,6 +1564,56 @@ final class ReliableFailoverTests: XCTestCase {
         sm.handleFrame(wifi, Frame(type: .resp, reqId: live.reqId, seq: 2, payload: Data("ok".utf8)))
         let reply = try await waiting.value
         XCTAssertEqual(reply.text, "ok")
+    }
+
+    func testInvalidHubStreamIdsCannotOpenReadersOrCancelTheClientWriter() async throws {
+        let sm = makeTestSessionManager()
+        defer { sm.stop() }
+        let link = FaultyMockLink(linkId: 1, kind: .usbmux)
+        sm.handleLinkOpened(link)
+        sm.handleFrame(link, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
+        let writer = try await sm.openStream(channel: "upload", to: Target.pc, meta: [:])
+        XCTAssertEqual(writer.streamId & 1, 1)
+        let downloaded = expectation(description: "valid Hub stream finished")
+        _ = sm.onStream(channel: "download") { stream in
+            XCTAssertEqual(stream.streamId, 2)
+            do {
+                var data = Data()
+                for try await chunk in stream.chunks { data.append(chunk.bytes) }
+                XCTAssertEqual(data, Data("valid".utf8))
+                downloaded.fulfill()
+            } catch {
+                XCTFail("Download failed: \(error)")
+            }
+        }
+        var sequence: UInt64 = 0
+        func receive(_ frame: Frame) {
+            sequence += 1
+            sm.handleFrame(link, frame.withSeq(sequence))
+        }
+        func open(_ id: UInt32, _ channel: String) throws {
+            let header = RouteHeader(src: Target.pc, ch: channel)
+            receive(try Frame.withJsonHeader(type: .streamOpen, headerObj: header, streamId: id))
+        }
+
+        try open(2, "download")
+        for id in [0, writer.streamId] {
+            try open(id, "download")
+            receive(Frame(type: .streamChunk, streamId: id, payload: Data("invalid".utf8)))
+            // Even an unhandled channel must not cause a reverse error for this ID.
+            try open(id, "missing")
+        }
+        receive(Frame(type: .streamChunk, streamId: 2, payload: Data("valid".utf8)))
+        receive(Frame(type: .streamClose, streamId: 2))
+        await fulfillment(of: [downloaded], timeout: 2)
+
+        try await writer.write("upload")
+        writer.close()
+        try await waitUntil { link.frames.contains { $0.type == .streamClose && !$0.isError } }
+        let frames = link.frames.filter(\.isReliableBusinessFrame)
+        XCTAssertEqual(frames.map(\.type), [.streamOpen, .streamChunk, .streamClose])
+        XCTAssertTrue(frames.allSatisfy { $0.streamId == writer.streamId && !$0.isError })
+        XCTAssertEqual(frames.first { $0.type == .streamChunk }?.payload, Data("upload".utf8))
     }
 
     func testStopDuringPartialDownloadPreservesFileAndRestartIgnoresOldEof() async throws {
