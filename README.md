@@ -14,58 +14,34 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> &nbsp;&middot;&nbsp;
+  <a href="https://connekt.mobra.dev/guide/getting-started"><strong>Get started</strong></a> &nbsp;&middot;&nbsp;
   <a href="#sdks">SDKs</a> &nbsp;&middot;&nbsp;
   <a href="#interactive-demos">Demos</a> &nbsp;&middot;&nbsp;
   <a href="https://connekt.mobra.dev/">Documentation</a>
 </p>
 
-Add Connekt to your desktop tool and the apps it talks to. Your tool can start the Hub automatically or embed it directly in Rust. Each app or browser tab gets its own address. Android and iOS use USB by default. [Enable Wi-Fi](https://connekt.mobra.dev/guide/architecture#what-happens-when-you-unplug) to stay connected when you unplug.
+Your desktop tool creates a **Hub**. Each app or browser tab connects as a **Client** with its own address. Even on one phone, you can ask one app for its state while another keeps sending logs.
+
+Android and iOS use USB by default. Enable Wi-Fi on both ends to [stay connected when you unplug](#connecting-phones). Browsers connect over a WebSocket.
 
 <p align="center">
   <a href="docs/assets/hero-light.svg#gh-light-mode-only"><img alt="Connekt Architecture Concept Diagram" src="docs/assets/hero-light.svg" width="100%" /></a>
   <a href="docs/assets/hero-dark.svg#gh-dark-mode-only"><img alt="Connekt Architecture Concept Diagram" src="docs/assets/hero-dark.svg" width="100%" /></a>
 </p>
 
-## Quick start
+## What you can build
 
-Try Connekt 0.3.0 on one computer. Your desktop app creates a **Hub** and a browser tab joins as a **Client**. You can also [use a plain HTML file or a phone](https://connekt.mobra.dev/guide/getting-started).
+| Your tool | What it does | How it works |
+| --- | --- | --- |
+| Debug panel | Show phone logs on your computer and change a setting on several screens. | Send a message to one app or broadcast it to everyone. |
+| Test runner | Ask two versions of an app for their current settings and compare the replies. | Send a request to each Client and wait for its reply. |
+| File viewer | Copy a recording from a phone or show a live preview in a browser. | Read a stream one chunk at a time. |
 
-### Desktop app
-
-Run `npm install @connekt/hub` in a Node.js 22.6+ project. Save this as `hub.mjs`, run `node hub.mjs` and leave the terminal open.
-
-```js
-import { ConnektHub } from "@connekt/hub";
-
-const hub = await ConnektHub.create();
-hub.channel("echo").onRequest(request => request.payload);
-console.log("Local Web Client URL", hub.url);
-process.once("SIGINT", () => hub.close());
-```
-
-npm installs the matching Hub on macOS (Apple silicon and Intel), Windows x64 and Linux x64 with compatible glibc. The first call starts the installed Hub offline.
-
-### Browser tab
-
-Run `npm install @connekt/client` in your web project. Run this code in the browser and paste the WebSocket address printed by the desktop app. The browser console should show `ping`.
-
-```js
-import { ConnektClient } from "@connekt/client";
-
-const url = prompt("Paste the Hub URL");
-const client = await ConnektClient.connect({ url });
-try {
-  const reply = await client.channel("echo").request("ping");
-  console.log(reply.text);
-} finally {
-  client.disconnect();
-}
-```
-
-Press Ctrl+C in the desktop terminal to stop the Hub.
+Use a request when you need confirmation. Sending a message alone cannot tell you whether the app applied the change. [Delivery and error handling](https://connekt.mobra.dev/api#what-success-failure-mean)
 
 ## SDKs
+
+Choose a **Hub SDK** for the app that starts and stops the Hub. Use a **Client SDK** for each app that connects to it. In Electron, the main process creates the Hub and passes `hub.url` to each renderer.
 
 | Role | Platform guide | Name | Package&nbsp;registry |
 | --- | --- | --- | --- |
@@ -76,25 +52,41 @@ Press Ctrl+C in the desktop terminal to stop the Hub.
 | Client | [Android](docs/sdks/android.md) | `dev.mobra:connekt-client`<br>`dev.mobra:connekt-client-no-op` | [![Maven Central dev.mobra:connekt-client](https://img.shields.io/maven-central/v/dev.mobra/connekt-client?style=flat-square&label=Maven%20Central&color=2EA043)](https://central.sonatype.com/artifact/dev.mobra/connekt-client) |
 | Client | [iOS / macOS](docs/sdks/ios.md) | `ConnektClient`<br>`ConnektClientNoOp` | [![Listed on Swift Package Index](https://img.shields.io/badge/Swift%20Package%20Index-listed-F05138?style=flat-square)](https://swiftpackageindex.com/K0ST/Connekt) |
 
-See [API Reference](https://connekt.mobra.dev/api) and [Architecture & Failover](https://connekt.mobra.dev/guide/architecture) for details.
+Node.js and Python install a Hub for macOS (Apple silicon or Intel), Windows x64 or Linux x64 with a compatible glibc. Rust runs the Hub inside your program. [Enable Web Clients in Rust](https://connekt.mobra.dev/sdks/rust#enable-wi-fi-and-web-clients) if you need a browser connection.
+
+## Connecting phones
+
+- **Android 5.0+** — Enable USB debugging, approve the computer and open your debug build. If the phone is missing, check that `adb devices` shows it as `device`.
+- **iOS 15+** — Unlock the phone, trust the computer and call `ConnektClient.start()` when the app launches. Swift apps on macOS 13+ use a WebSocket address.
+- **Switching to Wi-Fi** — Enable Wi-Fi on both the Hub and the mobile Client. Check that both links reach the same Hub before unplugging. The app keeps its address and prefers USB again when you reconnect. [What happens if both connections drop](https://connekt.mobra.dev/guide/architecture#if-the-connection-drops)
+
+<!-- Add featured tools here when the example collection is ready. -->
 
 ## Interactive demos
 
-[Run the demos](https://connekt.mobra.dev/guide/demos#build-run) to try file transfers, live video and multiplayer games. Explore the source for [Web](examples/web-demo/), [Android](examples/android-demo/) or [iOS](examples/ios-demo/).
+Try File Drop with two browser tabs on a trusted network.
+
+1. Download the **full** [demo archive](https://github.com/K0ST/Connekt/releases/latest) for your computer, extract it and run `./connekt-hub` (`.\connekt-hub.exe` on Windows).
+2. Open the [control panel](http://127.0.0.1:9527/) and the [Browser Companion](http://127.0.0.1:9527/m) in separate tabs.
+3. Choose **Apps → File Drop** in the control panel, select the Browser Companion and drop a file onto the page.
+
+The demo includes both pages and accepts local network connections by default. The Node.js and Python Hub SDKs serve the Web Client module without the demo pages.
+
+[Build and run the demos](https://connekt.mobra.dev/guide/demos#build-run) · [Web source](examples/web-demo/) · [Android source](examples/android-demo/) · [iOS source](examples/ios-demo/)
 
 ### Connected devices and theme sync
 
 https://github.com/user-attachments/assets/ff080564-e881-4c55-bb3f-dbbb7f3fc7f6
 
-### Live Video Broadcast
+### Live video broadcast
 
 https://github.com/user-attachments/assets/3bcab3e1-6ef8-46b9-afda-bf26bb35c6d4
 
-### Ember Arena (4-Player Real-Time Sync)
+### Ember Arena with four players
 
 https://github.com/user-attachments/assets/e61a7d17-290c-45a5-91a8-f825af0a686d
 
-### Native Mobile Showcase
+### Inside the iOS demo
 
 <table>
   <tr>
@@ -118,8 +110,28 @@ https://github.com/user-attachments/assets/e61a7d17-290c-45a5-91a8-f825af0a686d
   </tr>
 </table>
 
-## Development
+## Security
 
-Run `make help` for shortcuts and `make check` for the automated test suite. Before tagging a release, see [Release Checks](docs/guide/release-checks.md) and [Releasing](docs/releasing.md).
+Use Connekt on trusted devices and networks. Keep the Hub off the public internet. An app ID separates projects. It cannot verify who is connecting.
 
-[Security](.github/SECURITY.md) · [MIT License](LICENSE) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+If you use Connekt for debugging, [disable connections in release builds](https://connekt.mobra.dev/guide/no-op) with the Android or Swift no-op package. Your app can keep the same calls.
+
+Follow the [security policy](.github/SECURITY.md) to report a vulnerability. Keep sensitive details out of public issues.
+
+## Documentation
+
+- [Getting started](https://connekt.mobra.dev/guide/getting-started) — Receive a log from a phone or browser on your computer.
+- [API reference](https://connekt.mobra.dev/api) — Choose a recipient, send a request or handle a file.
+- [Control API](https://connekt.mobra.dev/control-api) and [wire protocol](https://connekt.mobra.dev/protocol) — Integrate other tools with a Hub or inspect how data travels.
+
+## Contributing
+
+[Report a bug](https://github.com/K0ST/Connekt/issues/new) with the SDK version, operating systems, connection type and a small example that reproduces it.
+
+For code changes, run `make help` to find the relevant commands. Run `make check` for the automated tests without phones. Swift tests run on macOS. In your pull request, describe what changed and what you tested.
+
+[Device and release checks](docs/guide/release-checks.md) · [Release guide](docs/releasing.md)
+
+## License
+
+Connekt is available under the [MIT License](LICENSE). See [Third-party notices](THIRD_PARTY_NOTICES.md) for the licenses of bundled assets, including icons and fonts.
