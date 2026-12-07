@@ -1,9 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/connekt-logo-on-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/brand/connekt-logo-on-light.png" />
-    <img alt="Connekt" src="docs/assets/brand/connekt-logo-on-light.png" height="56" />
-  </picture>
+  <a href="docs/assets/brand/connekt-logo-on-light.png#gh-light-mode-only"><img alt="Connekt" src="docs/assets/brand/connekt-logo-on-light.png" height="56" /></a>
+  <a href="docs/assets/brand/connekt-logo-on-dark.png#gh-dark-mode-only"><img alt="Connekt" src="docs/assets/brand/connekt-logo-on-dark.png" height="56" /></a>
 </p>
 
 <p align="center">
@@ -11,9 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/K0ST/Connekt/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/K0ST/Connekt/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
   <a href="https://github.com/K0ST/Connekt/releases/latest"><img src="https://img.shields.io/github/v/release/K0ST/Connekt?style=flat-square&label=release&color=FF5A1F" alt="Latest Release" /></a>
-  <a href="https://connekt.mobra.dev"><img src="https://img.shields.io/badge/docs-connekt.mobra.dev-1D4ED8?style=flat-square" alt="Documentation Website" /></a>
+  <a href="https://github.com/K0ST/Connekt/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/K0ST/Connekt/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/K0ST/Connekt?style=flat-square&color=161619" alt="MIT License" /></a>
 </p>
 
@@ -27,11 +23,8 @@
 Add Connekt to your desktop tool and the apps it talks to. Your tool can start the Hub automatically or embed it directly in Rust. Each app or browser tab gets its own address. Android and iOS use USB by default. [Enable Wi-Fi](https://connekt.mobra.dev/guide/architecture#what-happens-when-you-unplug) to stay connected when you unplug.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-    <img alt="Connekt Architecture Concept Diagram" src="docs/assets/hero-light.svg" width="100%" />
-  </picture>
+  <a href="docs/assets/hero-light.svg#gh-light-mode-only"><img alt="Connekt Architecture Concept Diagram" src="docs/assets/hero-light.svg" width="100%" /></a>
+  <a href="docs/assets/hero-dark.svg#gh-dark-mode-only"><img alt="Connekt Architecture Concept Diagram" src="docs/assets/hero-dark.svg" width="100%" /></a>
 </p>
 
 ## Quick start
@@ -74,14 +67,14 @@ Press Ctrl+C in the desktop terminal to stop the Hub.
 
 ## SDKs
 
-| Role | Platform | Package | Guide |
+| Role | Platform guide | Name | Package&nbsp;registry |
 | --- | --- | --- | --- |
-| Hub | Node.js / Electron | `@connekt/hub` | [Node.js](docs/sdks/typescript.md) |
-| Hub | Python 3.9+ | `connekt-hub` | [Python](docs/sdks/python.md) |
-| Hub | Rust | `connekt-hub` | [Rust](docs/sdks/rust.md) |
-| Client | Web | `@connekt/client` | [Browser](docs/sdks/web.md) |
-| Client | Android | `dev.mobra:connekt-client` / `connekt-client-no-op` | [Android](docs/sdks/android.md) |
-| Client | iOS / macOS | `ConnektClient` / `ConnektClientNoOp` | [Swift](docs/sdks/ios.md) |
+| Hub | [Node.js / Electron](docs/sdks/typescript.md) | `@connekt/hub` | [![npm @connekt/hub](https://img.shields.io/npm/v/%40connekt%2Fhub?style=flat-square&label=npm%20Hub&color=CB3837)](https://www.npmjs.com/package/@connekt/hub) |
+| Hub | [Python 3.9+](docs/sdks/python.md) | `connekt-hub` | [![PyPI connekt-hub](https://img.shields.io/pypi/v/connekt-hub?style=flat-square&label=PyPI&color=3776AB)](https://pypi.org/project/connekt-hub/) |
+| Hub | [Rust](docs/sdks/rust.md) | `connekt-hub` | [![crates.io connekt-hub](https://img.shields.io/crates/v/connekt-hub?style=flat-square&label=crates.io&color=B7410E)](https://crates.io/crates/connekt-hub) |
+| Client | [Web](docs/sdks/web.md) | `@connekt/client` | [![npm @connekt/client](https://img.shields.io/npm/v/%40connekt%2Fclient?style=flat-square&label=npm%20Client&color=CB3837)](https://www.npmjs.com/package/@connekt/client) |
+| Client | [Android](docs/sdks/android.md) | `dev.mobra:connekt-client`<br>`dev.mobra:connekt-client-no-op` | [![Maven Central dev.mobra:connekt-client](https://img.shields.io/maven-central/v/dev.mobra/connekt-client?style=flat-square&label=Maven%20Central&color=2EA043)](https://central.sonatype.com/artifact/dev.mobra/connekt-client) |
+| Client | [iOS / macOS](docs/sdks/ios.md) | `ConnektClient`<br>`ConnektClientNoOp` | [![Listed on Swift Package Index](https://img.shields.io/badge/Swift%20Package%20Index-listed-F05138?style=flat-square)](https://swiftpackageindex.com/K0ST/Connekt) |
 
 See [API Reference](https://connekt.mobra.dev/api) and [Architecture & Failover](https://connekt.mobra.dev/guide/architecture) for details.
 
@@ -106,11 +99,8 @@ https://github.com/user-attachments/assets/e61a7d17-290c-45a5-91a8-f825af0a686d
 <table>
   <tr>
     <td align="center" width="25%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/ios-hub-dark.png" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/ios-hub-light.png" />
-        <img alt="Connekt iOS — Live Topology" src="docs/assets/screenshots/ios-hub-light.png" width="100%" />
-      </picture>
+      <a href="docs/assets/screenshots/ios-hub-light.png#gh-light-mode-only"><img alt="Connekt iOS — Live Topology" src="docs/assets/screenshots/ios-hub-light.png" width="100%" /></a>
+      <a href="docs/assets/screenshots/ios-hub-dark.png#gh-dark-mode-only"><img alt="Connekt iOS — Live Topology" src="docs/assets/screenshots/ios-hub-dark.png" width="100%" /></a>
       <br /><sub><b>Live Topology</b><br />Auto Dark / Light</sub>
     </td>
     <td align="center" width="25%">
