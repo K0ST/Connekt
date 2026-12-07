@@ -196,7 +196,7 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
         rl.off("line", onLine);
         rl.close();
         child.off("error", onError);
-        child.off("exit", onExit);
+        child.off("close", onClose);
       };
 
       const fail = (err: Error) => {
@@ -221,7 +221,7 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
         fail(new ConnektError("INTERNAL_ERROR", `failed to spawn '${binary}': ${err.message}`));
       };
 
-      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
         const detail = stderrBuf.trim();
         const reason = code !== null ? `code=${code}` : `signal=${signal ?? "unknown"}`;
         fail(
@@ -263,7 +263,9 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
       }, Math.max(1, deadline - Date.now()));
 
       child.once("error", onError);
-      child.once("exit", onExit);
+      // "exit" can precede the last stderr data. "close" waits for both pipes
+      // to drain, still bounded by the startup deadline above.
+      child.once("close", onClose);
       rl.on("line", onLine);
     });
   } catch (err) {

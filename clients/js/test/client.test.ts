@@ -329,11 +329,11 @@ test("spawnDaemon cleanly rejects on missing binary, early exit, and startup tim
     },
   );
 
-  // 2. Child that exits immediately with stderr must reject with INTERNAL_ERROR + stderr details.
+  // 2. Keep stderr open past the launcher's exit to reproduce delayed pipe delivery.
   const exitScript = path.join(os.tmpdir(), `connekt-exit-${process.pid}-${Date.now()}.sh`);
   fs.writeFileSync(
     exitScript,
-    "#!/bin/sh\necho 'boom-early' >&2\nexit 2\n",
+    "#!/bin/sh\necho 'boom-early' >&2\n(sleep 0.05; echo 'last diagnostic' >&2) &\nexit 2\n",
     { mode: 0o755 },
   );
   try {
@@ -344,8 +344,9 @@ test("spawnDaemon cleanly rejects on missing binary, early exit, and startup tim
       (err: unknown) => {
         assert.ok(err instanceof ConnektError);
         assert.equal(err.code, "INTERNAL_ERROR");
-        assert.match(err.message, /exited early/i);
+        assert.match(err.message, /exited early \(code=2\)/i);
         assert.match(err.message, /boom-early/);
+        assert.match(err.message, /last diagnostic/);
         return true;
       },
     );
