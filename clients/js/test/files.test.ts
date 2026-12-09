@@ -367,19 +367,43 @@ test("one group recipient can cancel while the other saves the whole file", { ti
   const source = join(dir, "photo");
   const data = randomBytes(1024 * 1024 + 7);
   await writeFile(source, data);
-  const one = destination("one"), two = destination("two");
-  a.channel("photos").onFile(f => f.saveAs(one.handle));
+  const blockOne = Promise.withResolvers<void>();
+  t.after(() => blockOne.resolve());
+  const oneParts: Uint8Array[] = [];
+  let oneSaved = false;
+  let oneWritten = 0;
+  const oneHandle: WebFileDestination = {
+    name: "one",
+    async createWritable() {
+      return {
+        async write(chunk: Uint8Array) {
+          oneParts.push(chunk);
+          oneWritten += chunk.byteLength;
+          if (oneWritten >= 65536) await blockOne.promise;
+        },
+        async close() { oneSaved = true; },
+        async abort() { oneParts.length = 0; blockOne.resolve(); },
+      } as unknown as FileSystemWritableFileStream;
+    },
+  };
+  const two = destination("two");
+  a.channel("photos").onFile(f => f.saveAs(oneHandle));
   b.channel("photos").onFile(f => f.saveAs(two.handle));
   let cancelOne: (() => void) | undefined;
   const result = await hub.channel("photos").sendFileTo([a.peerId, b.peerId], source, {
     onProgress(p) {
       if (p.peerId !== a.peerId) return;
       if (p.stage === "queued") cancelOne = p.cancel;
-      if (p.bytes >= 65536) cancelOne?.();
+      if (p.bytes >= 65536 && cancelOne) {
+        const stop = cancelOne;
+        cancelOne = undefined;
+        stop();
+      }
     },
   });
+  blockOne.resolve();
   assert.deepEqual(result.map(r => r.status), ["cancelled", "saved"]);
-  assert.equal(one.content(), null);
+  assert.equal(oneSaved, false);
   assert.deepEqual(two.content(), data);
 });
 
