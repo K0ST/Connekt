@@ -26,7 +26,7 @@ internal final class ReliableSession: @unchecked Sendable {
 
     private let lock = NSLock()
     private var maxReplayBytes: Int
-    private let maxReorderBufferBytes: Int
+    private var maxReorderBufferBytes: Int
 
     // Outbound replay state
     private var nextSeq: UInt64 = 1
@@ -58,6 +58,12 @@ internal final class ReliableSession: @unchecked Sendable {
     func updateMaxReplayBytes(_ bytes: Int) {
         lock.withLock {
             maxReplayBytes = max(64 * 1024, bytes)
+        }
+    }
+
+    func updateMaxReorderBufferBytes(_ bytes: Int) {
+        lock.withLock {
+            maxReorderBufferBytes = max(1024, bytes)
         }
     }
 
@@ -123,6 +129,17 @@ internal final class ReliableSession: @unchecked Sendable {
         return replayEnd - replayIndex
     }
 
+    @discardableResult
+    func probeOldestUnacked() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard replayIndex >= replayEnd, head < unacked.count else { return 0 }
+        replayIndex = head
+        replayEnd = head + 1
+        lastAckProgressUptime = ProcessInfo.processInfo.systemUptime
+        return 1
+    }
+
     func popReplay() -> Frame? {
         lock.lock()
         defer { lock.unlock() }
@@ -146,6 +163,10 @@ internal final class ReliableSession: @unchecked Sendable {
             let available = maxReplayBytes - unackedBytesValue
             return bytes - headroom <= available
         }
+    }
+
+    var oldestUnacknowledgedFrame: Frame? {
+        lock.withLock { head < unacked.count ? unacked[head]?.frame : nil }
     }
 
     func stallDurationMs() -> Double? {

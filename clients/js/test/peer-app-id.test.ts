@@ -7,22 +7,22 @@ import { spawnDaemon, type ManagedDaemon } from "../src/sidecar.ts";
 const start = (appId: string) => spawnDaemon({
   appId,
   binaryPath: fileURLToPath(new URL("../../../server/target/debug/connekt-hub", import.meta.url)),
-  noAdb: true, noUsbmux: true, noUdpDiscovery: true, noBonjour: true,
+  transports: ["lan"], enableUdpDiscovery: false, enableBonjour: false,
 });
 
 test("The singleton keeps its first verified app ID and its existing handlers", async () => {
   const a = await start("alpha");
   const channel = Connekt.channel("same");
   const sub = channel.onRequest((req) => `alpha:${req.text}`);
-  const options = { autoReconnect: false, persistIdentity: false };
+  const options = { advanced: { autoReconnect: false, persistIdentity: false } };
   try {
     const b = await start("beta");
     const independent = new ConnektClient({ ...options, appId: "beta" });
     try {
       const url = a.ready.device_ws_url;
-      await assert.rejects(Connekt.connect({ ...options, url, appId: "typo" }));
-      const first = Connekt.connect({ ...options, url, appId: " alpha " });
-      const switchGroup = () => Connekt.connect({ url: b.ready.device_ws_url, appId: "beta" });
+      await assert.rejects(Connekt.connect({ ...options, lan: { url }, appId: "typo" }));
+      const first = Connekt.connect({ ...options, lan: { url }, appId: " alpha " });
+      const switchGroup = () => Connekt.connect({ lan: { url: b.ready.device_ws_url }, appId: "beta" });
       const mismatch = { code: "APP_ID_MISMATCH", message: /ConnektClient/ };
       await assert.rejects(switchGroup(), mismatch);
       await first;
@@ -33,7 +33,7 @@ test("The singleton keeps its first verified app ID and its existing handlers", 
       Connekt.disconnect();
       await assert.rejects(switchGroup(), mismatch);
       await assert.rejects(Connekt.connect({ appId: " " }), mismatch);
-      await Connekt.connect({ url });
+      await Connekt.connect({ lan: { url } });
       assert.equal((await a.client.channel("same").requestTo(Connekt.peerId, "again")).text, "alpha:again");
 
       await independent.connect(b.ready.device_ws_url);
@@ -58,7 +58,9 @@ async function twoHubs(t: TestContext, first: string, second: string) {
   });
   for (const id of [first, second]) hubs.push(await start(id));
   const newPeer = (appId: string) => {
-    const peer = new ConnektClient({ appId, packageName: "test.same", persistIdentity: false, autoReconnect: false });
+    const peer = new ConnektClient({
+      appId, packageName: "test.same", advanced: { persistIdentity: false, autoReconnect: false },
+    });
     peers.push(peer);
     return peer;
   };

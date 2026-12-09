@@ -2356,8 +2356,10 @@
         await Connekt.connect({
           appName: app.myName,
           appId: new URLSearchParams(location.search).get('app_id')?.trim() || undefined,
-          autoReconnect: true,
-          onProtocolError: (err) => addLog('ERR', `Protocol: ${err.message || String(err)}`),
+          advanced: {
+            autoReconnect: true,
+            onProtocolError: (err) => addLog('ERR', `Protocol: ${err.message || String(err)}`),
+          },
         });
         addLog('SYS', `Connected as ${app.myName} (${Connekt.peerId})`);
         Connekt.channel('peer_alias').postTo(Target.ALL, JSON.stringify({ peer_id: Connekt.peerId, name: app.myName }));

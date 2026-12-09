@@ -69,6 +69,7 @@ class WheelTest(unittest.TestCase):
                     self.assertIn(f"{info}/THIRD_PARTY_NOTICES.md", zf.namelist())
                     self.assertIn(f"{info}/LICENSE", zf.namelist())
                     self.assertIn("connekt_hub/__init__.py", zf.namelist())
+                    self.assertIn("connekt_hub/_files.py", zf.namelist())
                     self.assertIn(f"{executable},sha256=", zf.read(f"{info}/RECORD").decode())
 
     def test_incomplete_or_mislabeled_packages_fail(self):

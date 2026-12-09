@@ -11,10 +11,20 @@ internal final class OutboundScheduler: @unchecked Sendable {
     static let defaultBulkCapacity = 32
     static let defaultPriorityPayloadThreshold = 16 * 1024
     static let defaultHighPriorityBurstLimit = 8
+    static let maxWaitingEntries = 256
+    static let maxWaitingBytes = 16 * 1024 * 1024
 
     internal enum StampAndSelectResult {
         case send(Frame, FrameLink)
+        case replayFirst(Frame, FrameLink)
         case parkedInGrace
+        case offline(String)
+    }
+
+    internal enum MultipathDispatchResult {
+        case dispatched
+        case requeueBulk
+        case requeueAndDrain
         case offline(String)
     }
 
@@ -52,6 +62,10 @@ internal final class OutboundScheduler: @unchecked Sendable {
     private let stampAndSelectLink: (@Sendable (Frame, UInt64) -> StampAndSelectResult)?
     private let reliableSession: ReliableSession?
     private let isReliableMode: (@Sendable () -> Bool)?
+    private let isMultipathMode: (@Sendable () -> Bool)?
+    private let canSendMultipath: (@Sendable (Frame, Bool) -> Bool)?
+    private let drainMultipathControl: (@Sendable () -> Set<UInt32>)?
+    private let dispatchMultipathEntry: (@Sendable (Frame, UInt64, FrameLink?) -> MultipathDispatchResult)?
     private let isInGraceWindow: (@Sendable () -> Bool)?
     private let onLinkWriteFailed: (@Sendable (FrameLink, Error) -> Void)?
 
@@ -66,6 +80,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
     private var lastPeriodicAckFlushUptime: TimeInterval = 0
     private var highQueue: [Entry] = []
     private var bulkQueue: [Entry] = []
+    private var waitingBytes = 0
     private var highSpaceWaiters: [Entry] = []
     private var bulkSpaceWaiters: [Entry] = []
     private var peakHighQueueCountValue = 0
@@ -81,6 +96,10 @@ internal final class OutboundScheduler: @unchecked Sendable {
         stampAndSelectLink: (@Sendable (Frame, UInt64) -> StampAndSelectResult)? = nil,
         reliableSession: ReliableSession? = nil,
         isReliableMode: (@Sendable () -> Bool)? = nil,
+        isMultipathMode: (@Sendable () -> Bool)? = nil,
+        canSendMultipath: (@Sendable (Frame, Bool) -> Bool)? = nil,
+        drainMultipathControl: (@Sendable () -> Set<UInt32>)? = nil,
+        dispatchMultipathEntry: (@Sendable (Frame, UInt64, FrameLink?) -> MultipathDispatchResult)? = nil,
         isInGraceWindow: (@Sendable () -> Bool)? = nil,
         onLinkWriteFailed: (@Sendable (FrameLink, Error) -> Void)? = nil
     ) {
@@ -93,6 +112,10 @@ internal final class OutboundScheduler: @unchecked Sendable {
         self.stampAndSelectLink = stampAndSelectLink
         self.reliableSession = reliableSession
         self.isReliableMode = isReliableMode
+        self.isMultipathMode = isMultipathMode
+        self.canSendMultipath = canSendMultipath
+        self.drainMultipathControl = drainMultipathControl
+        self.dispatchMultipathEntry = dispatchMultipathEntry
         self.isInGraceWindow = isInGraceWindow
         self.onLinkWriteFailed = onLinkWriteFailed
     }
@@ -182,6 +205,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
         pendingEntries = highQueue + bulkQueue + highSpaceWaiters + bulkSpaceWaiters
         highQueue.removeAll()
         bulkQueue.removeAll()
+        waitingBytes = 0
         highSpaceWaiters.removeAll()
         bulkSpaceWaiters.removeAll()
         lock.unlock()
@@ -346,6 +370,17 @@ internal final class OutboundScheduler: @unchecked Sendable {
                     cont.resume(throwing: ConnektError(.peerOffline, "Hub session changed"))
                     return
                 }
+                let willWait = useHigh ? highQueue.count >= highCapacity : bulkQueue.count >= bulkCapacity
+                if willWait {
+                    let size = frame.payload.count + frame.header.count
+                    guard highSpaceWaiters.count + bulkSpaceWaiters.count < Self.maxWaitingEntries,
+                          size <= Self.maxWaitingBytes - waitingBytes else {
+                        lock.unlock()
+                        cont.resume(throwing: ConnektError(.queueFull, "Send queue is full"))
+                        return
+                    }
+                    waitingBytes += size
+                }
                 let entry = Entry(
                     entryId: entryId,
                     sessionEpoch: sessionEpochValue,
@@ -396,7 +431,9 @@ internal final class OutboundScheduler: @unchecked Sendable {
             self.lock.lock()
             if useHigh {
                 if let idx = self.highSpaceWaiters.firstIndex(where: { $0.entryId == entryId }) {
-                    removed = self.highSpaceWaiters.remove(at: idx)
+                    let waiter = self.highSpaceWaiters.remove(at: idx)
+                    self.waitingBytes -= waiter.frame.header.count + waiter.frame.payload.count
+                    removed = waiter
                 } else if let idx = self.highQueue.firstIndex(where: { $0.entryId == entryId }) {
                     removed = self.highQueue.remove(at: idx)
                     self.promoteNextWaiterLocked(useHigh: true)
@@ -410,7 +447,9 @@ internal final class OutboundScheduler: @unchecked Sendable {
                 }
             } else {
                 if let idx = self.bulkSpaceWaiters.firstIndex(where: { $0.entryId == entryId }) {
-                    removed = self.bulkSpaceWaiters.remove(at: idx)
+                    let waiter = self.bulkSpaceWaiters.remove(at: idx)
+                    self.waitingBytes -= waiter.frame.header.count + waiter.frame.payload.count
+                    removed = waiter
                 } else if let idx = self.bulkQueue.firstIndex(where: { $0.entryId == entryId }) {
                     removed = self.bulkQueue.remove(at: idx)
                     self.promoteNextWaiterLocked(useHigh: false)
@@ -434,14 +473,18 @@ internal final class OutboundScheduler: @unchecked Sendable {
     private func promoteNextWaiterLocked(useHigh: Bool) {
         if useHigh {
             while highQueue.count < highCapacity && !highSpaceWaiters.isEmpty {
-                highQueue.append(highSpaceWaiters.removeFirst())
+                let waiter = highSpaceWaiters.removeFirst()
+                waitingBytes -= waiter.frame.header.count + waiter.frame.payload.count
+                highQueue.append(waiter)
                 if highQueue.count > peakHighQueueCountValue {
                     peakHighQueueCountValue = highQueue.count
                 }
             }
         } else {
             while bulkQueue.count < bulkCapacity && !bulkSpaceWaiters.isEmpty {
-                bulkQueue.append(bulkSpaceWaiters.removeFirst())
+                let waiter = bulkSpaceWaiters.removeFirst()
+                waitingBytes -= waiter.frame.header.count + waiter.frame.payload.count
+                bulkQueue.append(waiter)
                 if bulkQueue.count > peakBulkQueueCountValue {
                     peakBulkQueueCountValue = bulkQueue.count
                 }
@@ -472,15 +515,25 @@ internal final class OutboundScheduler: @unchecked Sendable {
     }
 
     private func pumpLoop() async {
+        var blockedDomains = Set<UInt32>()
+        var lastGeneration: UInt64?
         while true {
             let gen = lock.withLock { wakeGeneration }
+            if lastGeneration != gen {
+                blockedDomains.removeAll(keepingCapacity: true)
+                lastGeneration = gen
+            }
             let reliableActive = (reliableSession != nil) && (isReliableMode?() ?? false)
+            let multipathActive = reliableActive && (isMultipathMode?() ?? false)
             let hasActiveLink = selectLink() != nil
             let inGrace = reliableActive && !hasActiveLink && (isInGraceWindow?() ?? false)
+            let replayBlocked = (multipathActive && hasActiveLink) ? (drainMultipathControl?() ?? []) : []
 
             let work = nextPumpWork(
                 expectedGeneration: gen,
                 reliableActive: reliableActive,
+                multipathActive: multipathActive,
+                blockedDomains: blockedDomains.union(replayBlocked),
                 hasActiveLink: hasActiveLink,
                 inGrace: inGrace
             )
@@ -535,6 +588,24 @@ internal final class OutboundScheduler: @unchecked Sendable {
                     continue
                 }
 
+                if multipathActive, let dispatch = dispatchMultipathEntry {
+                    switch dispatch(entry.frame, entry.sessionEpoch, entry.explicitLink) {
+                    case .dispatched:
+                        entry.completion?.resume()
+                    case .requeueBulk:
+                        blockedDomains.insert(frameDomain(entry.frame))
+                        lock.withLock { bulkQueue.insert(entry, at: 0) }
+                    case .requeueAndDrain:
+                        lock.withLock {
+                            bulkQueue.insert(entry, at: 0)
+                            wakeGeneration &+= 1
+                        }
+                    case .offline(let reason):
+                        entry.completion?.resume(throwing: ConnektError(.peerOffline, reason))
+                    }
+                    continue
+                }
+
                 if let explicit = entry.explicitLink {
                     do {
                         try await explicit.sendFrameAsync(entry.frame)
@@ -546,45 +617,7 @@ internal final class OutboundScheduler: @unchecked Sendable {
                 }
 
                 if reliableActive, let rs = reliableSession, entry.frame.isReliableBusinessFrame {
-                    let outcome: StampAndSelectResult
-                    if let atomicStampAndSelect = stampAndSelectLink {
-                        outcome = atomicStampAndSelect(entry.frame, entry.sessionEpoch)
-                    } else if entry.sessionEpoch != currentSessionEpoch {
-                        outcome = .offline("Hub session expired; reconnected with fresh session")
-                    } else {
-                        let stamped = rs.stampAndRecord(entry.frame)
-                        if let target = selectLink() {
-                            outcome = .send(stamped, target)
-                        } else if isInGraceWindow?() ?? false {
-                            rs.prepareReplay(remoteLastRxSeq: rs.ackedSeq)
-                            outcome = .parkedInGrace
-                        } else {
-                            outcome = .offline("ConnektClient is not connected")
-                        }
-                    }
-
-                    switch outcome {
-                    case .parkedInGrace:
-                        entry.completion?.resume()
-                    case .offline(let reason):
-                        entry.completion?.resume(throwing: ConnektError(.peerOffline, reason))
-                    case .send(let stamped, let target):
-                        do {
-                            try await target.sendFrameAsync(stamped)
-                            entry.completion?.resume()
-                        } catch {
-                            onLinkWriteFailed?(target, error)
-                            // Only treat write failure as safely retained for replay if we are STILL
-                            // in the exact same session epoch (i.e. no Hub restart/reset wiped `rs`).
-                            let stillAlive = (resolveLink(forEpoch: entry.sessionEpoch) != nil || (isInGraceWindow?() ?? false))
-                                && currentSessionEpoch == entry.sessionEpoch
-                            if stillAlive {
-                                entry.completion?.resume()
-                            } else {
-                                entry.completion?.resume(throwing: error)
-                            }
-                        }
-                    }
+                    await sendReliable(entry, session: rs)
                     continue
                 }
 
@@ -603,9 +636,71 @@ internal final class OutboundScheduler: @unchecked Sendable {
         }
     }
 
+    // A link can be replaced after dequeue. Keep the unnumbered entry local while
+    // replay drains, then revalidate the session and select the link again.
+    private func sendReliable(_ entry: Entry, session rs: ReliableSession) async {
+        while true {
+            let outcome: StampAndSelectResult
+            if let atomicStampAndSelect = stampAndSelectLink {
+                outcome = atomicStampAndSelect(entry.frame, entry.sessionEpoch)
+            } else if entry.sessionEpoch != currentSessionEpoch {
+                outcome = .offline("Hub session expired; reconnected with fresh session")
+            } else if let target = selectLink() {
+                if let replay = rs.popReplay() {
+                    outcome = .replayFirst(replay, target)
+                } else {
+                    outcome = .send(rs.stampAndRecord(entry.frame), target)
+                }
+            } else if isInGraceWindow?() ?? false {
+                _ = rs.stampAndRecord(entry.frame)
+                rs.prepareReplay(remoteLastRxSeq: rs.ackedSeq)
+                outcome = .parkedInGrace
+            } else {
+                outcome = .offline("ConnektClient is not connected")
+            }
+
+            switch outcome {
+            case .replayFirst(let replay, let target):
+                do {
+                    try await target.sendFrameAsync(replay)
+                } catch {
+                    onLinkWriteFailed?(target, error)
+                }
+                if let check = entry.shouldSend, !check() {
+                    entry.completion?.resume(throwing: CancellationError())
+                    return
+                }
+                continue
+            case .parkedInGrace:
+                entry.completion?.resume()
+            case .offline(let reason):
+                entry.completion?.resume(throwing: ConnektError(.peerOffline, reason))
+            case .send(let stamped, let target):
+                do {
+                    try await target.sendFrameAsync(stamped)
+                    entry.completion?.resume()
+                } catch {
+                    onLinkWriteFailed?(target, error)
+                    // Only treat write failure as safely retained for replay if we are STILL
+                    // in the exact same session epoch (i.e. no Hub restart/reset wiped `rs`).
+                    let stillAlive = (resolveLink(forEpoch: entry.sessionEpoch) != nil || (isInGraceWindow?() ?? false))
+                        && currentSessionEpoch == entry.sessionEpoch
+                    if stillAlive {
+                        entry.completion?.resume()
+                    } else {
+                        entry.completion?.resume(throwing: error)
+                    }
+                }
+            }
+            return
+        }
+    }
+
     private func nextPumpWork(
         expectedGeneration: UInt64,
         reliableActive: Bool,
+        multipathActive: Bool,
+        blockedDomains: Set<UInt32>,
         hasActiveLink: Bool,
         inGrace: Bool
     ) -> PumpWork {
@@ -617,17 +712,17 @@ internal final class OutboundScheduler: @unchecked Sendable {
             return .stop
         }
 
-        // While suspended inside a reliable reconnection grace window, keep queued entries parked.
-        // Re-check wakeGeneration before parking to prevent lost wakeups across lock boundaries.
+        // Link and grace are sampled outside this lock. A reconnect can leave a mixed
+        // snapshot (no link, no grace) that would skip replay and dequeue fresh data.
+        if wakeGeneration != expectedGeneration && (!hasActiveLink || !reliableActive) {
+            return .retry
+        }
         if inGrace {
-            if wakeGeneration != expectedGeneration {
-                return .retry
-            }
             pumping = false
             return .stop
         }
 
-        if reliableActive, hasActiveLink, let rs = reliableSession {
+        if reliableActive, !multipathActive, hasActiveLink, let rs = reliableSession {
             let epoch = sessionEpochValue
             let now = ProcessInfo.processInfo.systemUptime
             if immediateAckNeeded {
@@ -654,15 +749,29 @@ internal final class OutboundScheduler: @unchecked Sendable {
 
         func canSend(_ entry: Entry?, highPriority: Bool) -> Bool {
             guard let entry else { return false }
-            guard reliableActive, let reliableSession else { return true }
+            guard reliableActive else { return true }
+            if multipathActive {
+                if !highPriority && blockedDomains.contains(frameDomain(entry.frame)) { return false }
+                return canSendMultipath?(entry.frame, highPriority) ?? true
+            }
+            guard let reliableSession else { return true }
             return reliableSession.canSend(entry.frame, highPriority: highPriority)
         }
-        let canBulk = canSend(bulkQueue.first, highPriority: false)
+        // Only the oldest queued frame in each stream can be dispatched.
+        var seen = Set<UInt32>()
+        let bulkIndex: Int?
+        if multipathActive {
+            bulkIndex = bulkQueue.indices.first { i in
+                seen.insert(frameDomain(bulkQueue[i].frame)).inserted && canSend(bulkQueue[i], highPriority: false)
+            }
+        } else {
+            bulkIndex = canSend(bulkQueue.first, highPriority: false) ? 0 : nil
+        }
         let canHigh = canSend(highQueue.first, highPriority: true)
 
         // 1. Anti-starvation: after burstLimit consecutive high frames, yield 1 slot to waiting bulk.
-        if canBulk && highPriorityBurstLimit > 0 && highStreak >= highPriorityBurstLimit {
-            let entry = bulkQueue.removeFirst()
+        if let bulkIndex, highPriorityBurstLimit > 0 && highStreak >= highPriorityBurstLimit {
+            let entry = bulkQueue.remove(at: bulkIndex)
             highStreak = 0
             promoteNextWaiterLocked(useHigh: false)
             return .sendEntry(entry)
@@ -677,8 +786,8 @@ internal final class OutboundScheduler: @unchecked Sendable {
         }
 
         // 3. Bulk lane: drain immediately when high lane is empty.
-        if canBulk {
-            let entry = bulkQueue.removeFirst()
+        if let bulkIndex {
+            let entry = bulkQueue.remove(at: bulkIndex)
             highStreak = 0
             promoteNextWaiterLocked(useHigh: false)
             return .sendEntry(entry)

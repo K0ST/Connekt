@@ -704,3 +704,46 @@ final class QosSchedulingTests: XCTestCase {
         XCTAssertTrue(link.frames.contains(where: { $0.type == .data && $0.payload == Data("must-not-strand".utf8) }))
     }
 }
+
+extension QosSchedulingTests {
+    func testFinalMultipathWriterSendsWaitingStreamAmongOrdinaryMessages() async throws {
+        let link = GatedMockLink()
+        let writer = MultipathLinkWriter(link: link, onWriteFailed: { _, _ in }, onStreamDrained: {})
+        defer { link.releaseAllWrites(); writer.close() }
+        XCTAssertTrue(writer.enqueueLane0(Frame(type: .data)))
+        await link.waitUntilWriteStarted(count: 1)
+        for _ in 0..<32 { XCTAssertTrue(writer.enqueueLane0(Frame(type: .data))) }
+        XCTAssertTrue(writer.enqueueStream(Frame(type: .streamChunk, streamId: 2)))
+        link.releaseAllWrites()
+        let deadline = Date().addingTimeInterval(2)
+        while !link.frames.contains(where: { $0.type == .streamChunk }), Date() < deadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        let position = try XCTUnwrap(link.frames.firstIndex { $0.type == .streamChunk })
+        XCTAssertLessThanOrEqual(position, OutboundScheduler.defaultHighPriorityBurstLimit + 1)
+    }
+
+    func testWaiterByteBudgetRecoversAfterCancellation() async throws {
+        let link = GatedMockLink()
+        let scheduler = OutboundScheduler(highCapacity: 1, bulkCapacity: 1, selectLink: { link })
+        scheduler.start()
+        defer { link.releaseAllWrites(); scheduler.stop() }
+        let first = Task { try await scheduler.enqueueReliable(Frame(type: .streamChunk, streamId: 2), forceBulk: true) }
+        await link.waitUntilWriteStarted(count: 1)
+        let queued = Task { try await scheduler.enqueueReliable(Frame(type: .streamChunk, streamId: 2), forceBulk: true) }
+        let deadline = Date().addingTimeInterval(2)
+        while scheduler.currentBulkQueueCount != 1, Date() < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
+        let full = Frame(type: .streamChunk, streamId: 2, payload: Data(count: OutboundScheduler.maxWaitingBytes))
+        let waiting = Task { try await scheduler.enqueueReliable(full, forceBulk: true) }
+        while scheduler.currentBulkWaiterCount != 1, Date() < deadline { try await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertEqual(scheduler.currentBulkWaiterCount, 1)
+        do {
+            try await scheduler.enqueueReliable(Frame(type: .streamChunk, streamId: 2, payload: Data([1])), forceBulk: true)
+            XCTFail("Overfull waiting queue accepted another payload")
+        } catch let error as ConnektError { XCTAssertEqual(error.code, .queueFull) }
+        waiting.cancel(); _ = await waiting.result
+        link.releaseAllWrites()
+        try await first.value; try await queued.value
+        try await scheduler.enqueueReliable(full, forceBulk: true)
+    }
+}

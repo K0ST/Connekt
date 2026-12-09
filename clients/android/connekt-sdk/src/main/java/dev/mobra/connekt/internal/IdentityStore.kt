@@ -25,6 +25,7 @@ internal object IdentityStore {
     private const val KEY_CLIENT_ID = "client_id"
 
     @SuppressLint("HardwareIds")
+    @Synchronized
     fun load(context: Context, customAppName: String?): LocalIdentity {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -64,6 +65,15 @@ internal object IdentityStore {
             manufacturer = Build.MANUFACTURER ?: "",
             osVersion = Build.VERSION.RELEASE ?: Build.VERSION.SDK_INT.toString(),
         )
+    }
+
+    fun forInstance(identity: LocalIdentity, instanceName: String): LocalIdentity {
+        require(instanceName.matches(Regex("[A-Za-z0-9_-]{1,32}"))) {
+            "instanceName must contain 1-32 ASCII letters, digits, hyphens or underscores"
+        }
+        val named = "${identity.peerId}/instance:$instanceName"
+        require(named.toByteArray(Charsets.UTF_8).size <= 256) { "Named peer ID exceeds 256 bytes" }
+        return identity.copy(peerId = named)
     }
 
     private fun resolveProcessName(context: Context, pid: Int): String? {

@@ -24,7 +24,7 @@ const projects = [
         </a>
       </div>
       <div class="ck-figures">
-        <a :href="withBase('/guide/architecture#what-happens-when-you-unplug')" class="ck-feature">
+        <a :href="withBase('/guide/architecture#multipath-and-failover')" class="ck-feature">
           <svg class="ck-art" viewBox="0 0 376 210" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="ck-alloy" x2="0" y2="1">
@@ -83,11 +83,11 @@ const projects = [
               <circle cx="188" cy="121" r="1.8" fill="var(--wifi)" />
             </g>
           </svg>
-          <h3>Unplug and keep going</h3>
-          <p>Connect over USB and Wi-Fi before unplugging the cable.</p>
+          <h3>USB + Wi-Fi multipath</h3>
+          <p>Pair over USB or a wireless code, aggregate USB and Wi-Fi links with auto-resume, and connect Android over AOA without USB debugging.</p>
         </a>
 
-        <a :href="withBase('/api#ids-targeting')" class="ck-feature">
+        <a :href="withBase('/file-transfer')" class="ck-feature">
           <svg class="ck-art" viewBox="0 0 376 210" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="ck-button" x2=".2" y2="1">
@@ -132,8 +132,8 @@ const projects = [
               <path d="m186 164 13-13" stroke="#2b2b2e" stroke-width="1.5" />
             </g>
           </svg>
-          <h3>Reach one app or many</h3>
-          <p>Send a message to one app, a group, or everyone at once.</p>
+          <h3>Verified delivery to any app</h3>
+          <p>Deliver messages, live streams, and verified atomic file transfers with SHA-256 receipts to one app, a group, or everyone at once.</p>
         </a>
 
         <a :href="withBase('/control-api#separate-products')" class="ck-feature">
@@ -170,7 +170,7 @@ const projects = [
             </g>
           </svg>
           <h3>Keep projects separate</h3>
-          <p>Run multiple Hubs on one computer without mixing messages between projects.</p>
+          <p>Run multiple Hubs on one computer with isolated app IDs, encrypted wireless pairing, and zero cross-talk between projects.</p>
         </a>
       </div>
     </div>

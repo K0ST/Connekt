@@ -1,13 +1,19 @@
 package dev.mobra.connekt.session
 
+import dev.mobra.connekt.AdvancedConfig
 import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ConnektLogger
+import dev.mobra.connekt.ConnectionPolicy
 import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.InboundStream
-import dev.mobra.connekt.LanAutoSwitch
+import dev.mobra.connekt.LanConfig
+import dev.mobra.connekt.PairingConfig
+import dev.mobra.connekt.PairingMode
 import dev.mobra.connekt.Payload
 import dev.mobra.connekt.Target
+import dev.mobra.connekt.Transport
+import dev.mobra.connekt.TransportController
 import dev.mobra.connekt.internal.LanEndpointStore
 import dev.mobra.connekt.internal.LocalIdentity
 import dev.mobra.connekt.internal.ReliableSession
@@ -59,6 +65,7 @@ class SessionReliabilityRegressionTest {
         override val transport: TransportKind,
         private val blackholeAfterSeq: Int? = null,
         private val validateEncodeOnWrite: Boolean = false,
+        override val url: String? = null,
     ) : FrameConnection {
         private val closed = AtomicBoolean(false)
         private val seqWrites = AtomicInteger(0)
@@ -182,6 +189,534 @@ class SessionReliabilityRegressionTest {
         return Frame.withJsonHeader(FrameType.HELLO_ACK, json)
     }
 
+    private fun parallelAck(resumed: Boolean, hub: String = "hub-1", cursor: Long = 0L): Frame {
+        val ack = JSONObject(reliableAckFrame(cursor, resumed, hub).headerAsString())
+        ack.getJSONArray("caps").put("parallel_links_v1")
+        return Frame.withJsonHeader(FrameType.HELLO_ACK, ack.toString())
+    }
+
+    private fun policyAck(
+        policy: ConnectionPolicy,
+        resumed: Boolean = false,
+        wired: Boolean = false,
+    ) = reliableAckHeader(resumed = resumed).copy(
+        caps = listOf("reliable_failover", "connection_policy_v1", "parallel_links_v1"),
+        connection = policy,
+        wiredUsb = wired,
+    )
+
+    @Test
+    fun policyPrefersLanForNewTrafficAndReplaysOnUsbOnlyAfterLoss() = runBlocking {
+        val policy = ConnectionPolicy(listOf("usb", "lan"), listOf("lan"))
+        // A Hub preference can also apply to clients using the legacy LAN switch.
+        for (requested in listOf(null, listOf(Transport.USB, Transport.LAN))) {
+            val config = ConnektConfig(transports = requested, advanced = AdvancedConfig(logger = silentLogger))
+            val session = SessionManager(testIdentity(), config, emptyList())
+            session.start()
+            try {
+                val usb = FaultyConnection(TransportKind.ADB)
+                val lan = FaultyConnection(TransportKind.LAN)
+                assertTrue(session.onConnectionEstablished(usb.transport, usb, policyAck(policy, wired = true)))
+                assertTrue(session.onConnectionEstablished(lan.transport, lan, policyAck(policy, resumed = true)))
+                assertEquals("lan", session.connection.active)
+                assertEquals(listOf("adb"), session.connection.standby)
+                assertEquals("preferred_available", session.connection.reason)
+                assertEquals(TransportKind.LAN, (session.connectionState.value as ConnectionState.Connected).activeTransport)
+                session.send("pc", "policy", "payload".toByteArray())
+                val frame = lan.nextReliableBusinessToHub()
+                assertTrue(usb.outbound.none { it.isReliableBusinessFrame })
+                session.removeTransport(TransportKind.LAN)
+                assertEquals("active_lost", session.connection.reason)
+                assertEquals("adb", session.connection.active)
+                assertEquals(frame.seq, usb.nextReliableBusinessToHub().seq)
+                assertFalse(usb.isClosed)
+            } finally { session.stop() }
+            assertEquals("disconnected", session.connection.status)
+        }
+    }
+
+    @Test
+    fun multipathMessagesAndRequestsUsePreferredLanAndRecoverAfterItsReturn() = runBlocking {
+        val order = listOf("lan", "usb")
+        val config = ConnektConfig(transports = listOf(Transport.LAN, Transport.USB),
+            advanced = AdvancedConfig(maxReconnectDelayMs = 30, logger = silentLogger))
+        val lanQueue = LinkedBlockingQueue<FrameConnection>()
+        val session = SessionManager(testIdentity(), config, listOf(ScriptedTransport(TransportKind.LAN, lanQueue)))
+        val usb = FaultyConnection(TransportKind.ADB)
+        val policy = ConnectionPolicy(order, order)
+        val usbAck = policyAck(policy, wired = true)
+
+        suspend fun joinLan(cursor: Long): FaultyConnection {
+            val lan = FaultyConnection(TransportKind.LAN)
+            lanQueue.put(lan)
+            assertEquals(FrameType.HELLO, lan.pollToHub()!!.type)
+            val ack = JSONObject(parallelAck(true, cursor = cursor).headerAsString())
+            ack.getJSONArray("caps").put("connection_policy_v1").put("multipath_v1")
+            ack.put("connection", JSONObject().put("allow", order).put("prefer", order))
+            lan.pushFromHub(Frame.withJsonHeader(FrameType.HELLO_ACK, ack.toString()))
+            withTimeout(2_000) { while (session.connection.active != "lan") delay(5) }
+            return lan
+        }
+
+        session.start()
+        try {
+            assertTrue(session.onConnectionEstablished(usb.transport, usb,
+                usbAck.copy(caps = usbAck.caps + ProtocolConstants.CAP_MULTIPATH_V1)))
+            val lan = joinLan(0)
+            session.send("pc", "route", "first".toByteArray())
+            val first = lan.nextReliableBusinessToHub()
+            assertEquals(FrameType.DATA, first.type)
+            assertTrue(usb.outbound.none { it.isReliableBusinessFrame })
+            // Losing LAN replays the in-flight DATA on USB under the same sequence number.
+            lan.close()
+            withTimeout(2_000) { while (session.connection.active != "adb") delay(5) }
+            assertEquals(first.seq, usb.nextReliableBusinessToHub().seq)
+            session.send("pc", "route", "backup".toByteArray())
+            val backup = usb.nextReliableBusinessToHub()
+            assertEquals("backup", backup.payload.toString(Charsets.UTF_8))
+
+            val recovered = joinLan(backup.seq)
+            val reply = async(Dispatchers.IO) { session.request("pc", "route", "hello".toByteArray()) }
+            val request = recovered.nextReliableBusinessToHub()
+            assertEquals(FrameType.REQ, request.type)
+            assertEquals("hello", request.payload.toString(Charsets.UTF_8))
+            val route = RouteHeader("pc", testIdentity().peerId, "route").toJsonString()
+            recovered.pushFromHub(Frame.withJsonHeader(FrameType.RESP, route, "ok".toByteArray(), reqId = request.reqId).withSeq(1))
+            assertEquals("ok", reply.await().text)
+        } finally { session.stop() }
+    }
+
+    @Test
+    fun policyRejectsDowngradeUnverifiedUsbAndChangedSessionWithoutReplacingLiveConnection() = runBlocking {
+        val usbOnly = ConnectionPolicy(listOf("usb"))
+        val both = ConnectionPolicy(listOf("usb", "lan"))
+        val s = SessionManager(testIdentity(), ConnektConfig(transports = listOf(Transport.USB), advanced = AdvancedConfig(logger = silentLogger)), emptyList())
+        s.start()
+        try {
+            fun reject(ack: HelloAckHeader, reason: String) {
+                val bad = FaultyConnection(TransportKind.ADB)
+                assertFalse(s.onConnectionEstablished(bad.transport, bad, ack))
+                assertTrue(bad.isClosed)
+                assertEquals(reason, s.connection.reason)
+            }
+            reject(reliableAckHeader(), "POLICY_MISMATCH")
+            reject(policyAck(usbOnly), "USB_NOT_VERIFIED")
+            assertEquals(listOf("lan"), s.connection.blocked)
+            reject(policyAck(both, wired = true), "POLICY_MISMATCH")
+            reject(reliableAckHeader().copy(caps = emptyList(), connectionError = "NO_COMMON_TRANSPORT"), "NO_COMMON_TRANSPORT")
+            assertFalse(s.isConnected)
+            val usb = FaultyConnection(TransportKind.ADB)
+            assertTrue(s.onConnectionEstablished(usb.transport, usb, policyAck(usbOnly, wired = true)))
+            assertEquals(listOf("lan"), s.connection.blocked)
+            reject(policyAck(both, resumed = true, wired = true), "POLICY_MISMATCH")
+            reject(reliableAckHeader(resumed = true), "POLICY_MISMATCH")
+            assertFalse(s.connectSecondaryLan("ws://second/ws"))
+            s.send("pc", "policy", "still here".toByteArray())
+            assertEquals(1L, usb.nextReliableBusinessToHub().seq)
+        } finally { s.stop() }
+    }
+
+    @Test
+    fun policyChecksWireTypesRejectsUnknownNamesAndRequiresRealUsbBoolean() {
+        val json = JSONObject(reliableAckFrame().headerAsString())
+        json.getJSONArray("caps").put("connection_policy_v1")
+        json.put("connection", JSONObject("""{"allow":["usb"]}""")).put("wired_usb", "true")
+        fun parsed() = HelloAckHeader.fromJsonString(json.toString())
+        assertFalse(parsed().wiredUsb)
+        json.put("wired_usb", true)
+        assertTrue(parsed().wiredUsb)
+        assertEquals(ConnectionPolicy(listOf("usb")), parsed().connection)
+        for (bad in listOf("""{"allow":["USB"]}""", """{"allow":[1]}""", """{"allow":["lan"],"prefer":null}""",
+            """{"allow":["lan"],"other":true}""", """{"allow":[]}""")) {
+            json.put("connection", JSONObject(bad))
+            assertEquals("INVALID_CONNECTION_POLICY", parsed().connectionError)
+        }
+        json.put("connection", JSONObject.NULL)
+        assertEquals("INVALID_CONNECTION_POLICY", parsed().connectionError)
+        json.remove("connection")
+        for (code in listOf("NO_COMMON_TRANSPORT", "PAIRING_REQUIRED", "TLS_REQUIRED")) {
+            json.put("connection_error", code)
+            assertEquals(code, parsed().connectionError)
+        }
+        json.put("connection_error", "unexpected text from a peer")
+        assertEquals("INVALID_CONNECTION_POLICY", parsed().connectionError)
+    }
+
+    @Test
+    fun policyNarrowedByHubBlocksNewAndPendingLanUntilAFreshSession() = runBlocking {
+        val both = ConnectionPolicy(listOf("usb", "lan"), listOf("lan"))
+        val usbOnly = ConnectionPolicy(listOf("usb"))
+        val firstLan = FaultyConnection(TransportKind.LAN)
+        val nextLan = FaultyConnection(TransportKind.LAN)
+        val queue = LinkedBlockingQueue<FrameConnection>().apply { put(firstLan); put(nextLan) }
+        val config = ConnektConfig(
+            transports = listOf(Transport.LAN, Transport.USB),
+            advanced = AdvancedConfig(logger = silentLogger, maxReconnectDelayMs = 30),
+        )
+        val s = SessionManager(testIdentity(), config, listOf(ScriptedTransport(TransportKind.LAN, queue)))
+        s.start()
+        try {
+            val initial = JSONObject(firstLan.pollToHub()!!.headerAsString())
+            val usb = FaultyConnection(TransportKind.ADB)
+            assertTrue(s.onConnectionEstablished(usb.transport, usb, policyAck(usbOnly, wired = true)))
+            assertEquals(listOf("lan"), s.connection.blocked)
+            // The LAN socket sent its HELLO before the Hub narrowed our policy.
+            firstLan.pushFromHub(reliableAckFrame(resumed = true))
+            withTimeout(2_000) { while (!firstLan.isClosed) delay(5) }
+            assertEquals("POLICY_MISMATCH", s.connection.reason)
+            s.replaceTransport(ScriptedTransport(TransportKind.LAN, LinkedBlockingQueue()))
+            assertEquals("TRANSPORT_NOT_ALLOWED", s.connection.reason)
+            assertEquals("adb", s.connection.active)
+            assertFalse(s.connectSecondaryLan("ws://second/ws"))
+            assertEquals(null, nextLan.pollToHub(650))
+            s.removeTransport(TransportKind.ADB)
+            val next = JSONObject(nextLan.pollToHub()!!.headerAsString())
+            assertNotEquals(initial.getString("session_id"), next.getString("session_id"))
+            assertTrue(s.connection.blocked.isEmpty())
+        } finally { s.stop() }
+    }
+
+    @Test
+    fun policyRestrictsManualRegistrationAndReconnectDuringGrace() = runBlocking {
+        val policy = ConnectionPolicy(listOf("lan"))
+        val first = FaultyConnection(TransportKind.LAN)
+        val pending = LinkedBlockingQueue<FrameConnection>().apply { put(first) }
+        val blocked = LinkedBlockingQueue<FrameConnection>().apply { put(FaultyConnection(TransportKind.ADB)) }
+        val config = ConnektConfig(
+            transports = listOf(Transport.LAN),
+            advanced = AdvancedConfig(logger = silentLogger, sessionResumeTimeoutMs = 5_000),
+        )
+        val s = SessionManager(testIdentity(), config, listOf(ScriptedTransport(TransportKind.LAN, pending)))
+        val ack = JSONObject(reliableAckFrame().headerAsString())
+        ack.getJSONArray("caps").put("connection_policy_v1")
+        ack.put("connection", JSONObject("""{"allow":["lan"],"prefer":[]}"""))
+        s.start()
+        try {
+            val hello = JSONObject(first.pollToHub()!!.headerAsString())
+            assertTrue(hello.getJSONArray("caps").toString().contains("connection_policy_v1"))
+            assertEquals("lan", hello.getJSONObject("connection").getJSONArray("allow").getString(0))
+            first.pushFromHub(Frame.withJsonHeader(FrameType.HELLO_ACK, ack.toString()))
+            withTimeout(2_000) { s.connectionState.first { it is ConnectionState.Connected } }
+            s.send("pc", "file", "only LAN".toByteArray())
+            val sent = first.nextReliableBusinessToHub()
+            first.close()
+            withTimeout(2_000) { while (s.connection.status != "recovering") delay(5) }
+            assertEquals("all_links_lost", s.connection.reason)
+            s.replaceTransport(ScriptedTransport(TransportKind.ADB, blocked))
+            val wrong = FaultyConnection(TransportKind.ADB)
+            assertFalse(s.onConnectionEstablished(wrong.transport, wrong, policyAck(policy, true, true)))
+            assertEquals("recovering", s.connection.status)
+            val second = FaultyConnection(TransportKind.LAN)
+            pending.put(second)
+            val next = JSONObject(second.pollToHub()!!.headerAsString())
+            assertEquals(hello.getString("session_id"), next.getString("session_id"))
+            second.pushFromHub(Frame.withJsonHeader(FrameType.HELLO_ACK, ack.put("resumed", true).toString()))
+            assertEquals(sent.seq, second.nextReliableBusinessToHub().seq)
+            assertEquals("resumed", s.connection.reason)
+            assertEquals(1, blocked.size)
+            assertEquals(listOf("usb"), s.connection.blocked)
+        } finally { s.stop() }
+    }
+
+    private inner class LanPair(stallMs: Long = 10_000, graceMs: Long = 10_000) {
+        val a = FaultyConnection(TransportKind.LAN, url = "ws://first/ws")
+        val primaryQueue = LinkedBlockingQueue<FrameConnection>().apply { put(a) }
+        val secondaryQueue = LinkedBlockingQueue<FrameConnection>()
+        val backup = ScriptedTransport(TransportKind.LAN, secondaryQueue)
+        val url = "ws://second/ws"
+        val session = SessionManager(
+            testIdentity(),
+            ConnektConfig(
+                lan = LanConfig(url = "ws://first/ws"),
+                pairing = PairingConfig(mode = PairingMode.OPTIONAL),
+                advanced = AdvancedConfig(
+                    maxReconnectDelayMs = 100,
+                    ackStallTimeoutMs = stallMs,
+                    sessionResumeTimeoutMs = graceMs,
+                    logger = silentLogger,
+                ),
+            ),
+            listOf(ScriptedTransport(TransportKind.LAN, primaryQueue)),
+        )
+        lateinit var sessionId: String
+
+        suspend fun start(ack: Frame = parallelAck(false)) {
+            session.start()
+            val hello = JSONObject(a.pollToHub()!!.headerAsString())
+            assertTrue(hello.getJSONArray("caps").toString().contains("parallel_links_v1"))
+            assertFalse(hello.has("path_id"))
+            assertFalse(hello.has("join_hub_id"))
+            sessionId = hello.getString("session_id")
+            a.pushFromHub(ack)
+            withTimeout(2_000) { session.connectionState.first { it is ConnectionState.Connected } }
+        }
+
+        suspend fun join(ack: Frame = parallelAck(true), rejected: Boolean = false): FaultyConnection {
+            val b = FaultyConnection(TransportKind.LAN)
+            assertTrue(session.connectSecondaryLan(url, backup))
+            secondaryQueue.put(b)
+            val hello = JSONObject(b.pollToHub()!!.headerAsString())
+            assertEquals("secondary", hello.getString("path_id"))
+            assertEquals("hub-1", hello.getString("join_hub_id"))
+            assertEquals(sessionId, hello.getString("session_id"))
+            b.pushFromHub(ack)
+            withTimeout(2_000) {
+                if (rejected) while (!b.isClosed) delay(5)
+                else while (!session.isSecondaryLanConnected()) delay(5)
+            }
+            assertEquals(!rejected, session.isSecondaryLanConnected())
+            return b
+        }
+    }
+
+    @Test
+    fun secondLanIsBoundedKeepsOnePeerAndReplaysOnlyOnPrimaryLoss() = runBlocking {
+        val pair = LanPair()
+        val s = pair.session
+        try {
+            assertFalse(s.connectSecondaryLan(pair.url, pair.backup))
+            pair.start()
+            assertFalse(s.connectSecondaryLan("ws://FIRST:80/ws", pair.backup))
+            assertFalse(s.connectSecondaryLan("https://not-websocket/ws", pair.backup))
+            s.send("pc", "test", "first".toByteArray())
+            assertEquals(1L, pair.a.nextReliableBusinessToHub().seq)
+            val b = pair.join()
+            assertTrue(s.connectSecondaryLan(" ws://SECOND:80/ws ", pair.backup))
+            assertFalse(s.connectSecondaryLan("ws://third/ws", pair.backup))
+            assertEquals(ConnectionState.Connected(TransportKind.LAN, listOf(TransportKind.LAN)),
+                s.connectionState.value)
+            s.disconnectSecondaryLan()
+            assertTrue(b.isClosed)
+            assertFalse(pair.a.isClosed)
+            assertFalse(s.isSecondaryLanConnected())
+            s.send("pc", "test", "second".toByteArray())
+            assertEquals(2L, pair.a.nextReliableBusinessToHub().seq)
+            val b2 = pair.join()
+            s.send("pc", "test", "third".toByteArray())
+            assertEquals(3L, pair.a.nextReliableBusinessToHub().seq)
+            assertTrue(b2.outbound.none { it.hasSeq })
+            pair.a.close()
+            assertEquals(listOf(1L, 2L, 3L), List(3) { b2.nextReliableBusinessToHub().seq })
+            assertTrue(s.isConnected)
+
+            // A returning path is the new standby, even though it is the default slot.
+            val replacement = FaultyConnection(TransportKind.LAN)
+            pair.primaryQueue.put(replacement)
+            val hello = JSONObject(replacement.pollToHub()!!.headerAsString())
+            assertFalse(hello.has("path_id"))
+            assertEquals(pair.sessionId, hello.getString("session_id"))
+            replacement.pushFromHub(parallelAck(true, cursor = 3))
+            replacement.pushFromHub(Frame(FrameType.PING))
+            assertEquals(FrameType.PONG, replacement.pollToHub()!!.type)
+            s.send("pc", "test", "fourth".toByteArray())
+            assertEquals(4L, b2.nextReliableBusinessToHub().seq)
+            s.disconnectSecondaryLan()
+            assertEquals(4L, replacement.nextReliableBusinessToHub().seq)
+            assertTrue(s.isConnected)
+        } finally { s.stop() }
+    }
+
+    @Test
+    fun connectLanIgnoresLiveOrReservedUrlsBeforeReplacingTheOriginalTransport() = runBlocking {
+        val pair = LanPair()
+        val s = pair.session
+        val links = TransportController({ 500 }, s::replaceTransport, s::removeTransport)
+        try {
+            pair.start()
+            links.connectLan(" ws://FIRST:80/./ws ")
+            assertFalse(pair.a.isClosed)
+            assertTrue(s.connectSecondaryLan(pair.url, pair.backup))
+            links.connectLan("ws://SECOND:80/ws")
+            assertFalse(pair.a.isClosed)
+            val b = pair.join()
+            links.connectLan(pair.url)
+            links.connectLan("ws://first/ws")
+            assertFalse(pair.a.isClosed)
+            assertFalse(b.isClosed)
+            s.send("pc", "test", "still-primary".toByteArray())
+            assertEquals(1L, pair.a.nextReliableBusinessToHub().seq)
+            assertTrue(b.outbound.none { it.hasSeq })
+
+            // A custom transport still replaces the original even if its kind is LAN.
+            val replacement = FaultyConnection(TransportKind.LAN)
+            links.register(ScriptedTransport(TransportKind.LAN, LinkedBlockingQueue<FrameConnection>().apply {
+                put(replacement)
+            }))
+            assertTrue(pair.a.isClosed)
+            assertEquals(1L, b.nextReliableBusinessToHub().seq)
+            assertEquals(FrameType.HELLO, replacement.pollToHub()!!.type)
+            replacement.pushFromHub(parallelAck(true))
+            replacement.pushFromHub(Frame(FrameType.PING))
+            assertEquals(FrameType.PONG, replacement.pollToHub()!!.type)
+            s.disconnectSecondaryLan()
+            // A custom stream has no URL. The original configured URL is now free.
+            assertTrue(s.connectSecondaryLan("ws://first/ws", pair.backup))
+        } finally { s.stop() }
+    }
+
+    @Test
+    fun usbReturnKeepsHotStandbyLanAndSwitchesActiveTrafficBackToUsb() = runBlocking {
+        val usbQueue = LinkedBlockingQueue<FrameConnection>()
+        val lanQueue = LinkedBlockingQueue<FrameConnection>()
+        val s = SessionManager(
+            testIdentity(),
+            ConnektConfig(advanced = AdvancedConfig(maxReconnectDelayMs = 100, logger = silentLogger)),
+            listOf(ScriptedTransport(TransportKind.ADB, usbQueue)),
+            autoLanTransportFactory = { ScriptedTransport(TransportKind.LAN, lanQueue) },
+        )
+        try {
+            s.start()
+            val usb1 = FaultyConnection(TransportKind.ADB)
+            usbQueue.put(usb1)
+            assertEquals(FrameType.HELLO, usb1.pollToHub()!!.type)
+            usb1.pushFromHub(parallelAck(false))
+            val lan = FaultyConnection(TransportKind.LAN)
+            lanQueue.put(lan)
+            assertEquals(FrameType.HELLO, lan.pollToHub()!!.type)
+            lan.pushFromHub(parallelAck(true))
+            withTimeout(2_000) {
+                s.connectionState.first {
+                    it is ConnectionState.Connected && it.allTransports.size == 2
+                }
+            }
+            usb1.close()
+            withTimeout(2_000) {
+                s.connectionState.first { it == ConnectionState.Connected(TransportKind.LAN, listOf(TransportKind.LAN)) }
+            }
+            val usb2 = FaultyConnection(TransportKind.ADB)
+            usbQueue.put(usb2)
+            assertEquals(FrameType.HELLO, usb2.pollToHub()!!.type)
+            usb2.pushFromHub(parallelAck(true))
+            withTimeout(2_000) {
+                s.connectionState.first {
+                    it is ConnectionState.Connected && it.activeTransport == TransportKind.ADB && TransportKind.LAN in it.allTransports
+                }
+            }
+            assertFalse(lan.isClosed)
+            s.send("pc", "test", "back-on-usb".toByteArray())
+            assertEquals(1L, usb2.nextReliableBusinessToHub().seq)
+        } finally { s.stop() }
+    }
+
+    @Test
+    fun unrelatedOrUnnegotiatedLanNeverTakesOverEitherSlotOrAcknowledgesData() = runBlocking {
+        val unsupported = LanPair()
+        try {
+            unsupported.start(reliableAckFrame())
+            assertFalse(unsupported.session.connectSecondaryLan(unsupported.url, unsupported.backup))
+        } finally { unsupported.session.stop() }
+
+        val pair = LanPair()
+        val s = pair.session
+        try {
+            pair.start()
+            s.send("pc", "test", "pending".toByteArray())
+            assertEquals(1L, pair.a.nextReliableBusinessToHub().seq)
+            for (ack in listOf(
+                parallelAck(true, "different", 1), parallelAck(false, cursor = 1),
+                reliableAckFrame(1, resumed = true), legacyAckFrame(),
+            )) {
+                pair.join(ack, rejected = true)
+                assertFalse(pair.a.isClosed)
+                s.disconnectSecondaryLan()
+            }
+            val b = pair.join()
+            pair.a.close()
+            assertEquals(1L, b.nextReliableBusinessToHub().seq)
+            // A fresh/default HELLO must not reset an already-promoted secondary.
+            for (ack in listOf(parallelAck(false, cursor = 1), parallelAck(true, "different", 1))) {
+                val other = FaultyConnection(TransportKind.LAN)
+                assertFalse(s.onConnectionEstablished(TransportKind.LAN, other,
+                    HelloAckHeader.fromJsonString(ack.headerAsString())))
+                assertTrue(other.isClosed)
+                assertFalse(b.isClosed)
+            }
+            s.send("pc", "test", "safe".toByteArray())
+            assertEquals(2L, b.nextReliableBusinessToHub().seq)
+        } finally { s.stop() }
+    }
+
+    @Test
+    fun cancellingAnUnfinishedJoinDoesNotCloseItsReplacementOrLoseThePendingRequest() = runBlocking {
+        val pair = LanPair()
+        val s = pair.session
+        try {
+            pair.start()
+            val request = async(Dispatchers.IO) { s.request("pc", "cmd", "ping".toByteArray(), 5_000) }
+            val sent = pair.a.nextReliableBusinessToHub()
+            val delayed = FaultyConnection(TransportKind.LAN)
+            pair.secondaryQueue.put(delayed)
+            assertTrue(s.connectSecondaryLan(pair.url, pair.backup))
+            assertEquals(FrameType.HELLO, delayed.pollToHub()!!.type)
+            assertFalse(s.isSecondaryLanConnected())
+            assertFalse(s.connectSecondaryLan("ws://different/ws", pair.backup))
+            s.disconnectSecondaryLan()
+            val replacement = pair.join()
+            delayed.pushFromHub(parallelAck(true, cursor = sent.seq))
+            withTimeout(2_000) { while (!delayed.isClosed) delay(5) }
+            assertTrue(s.isSecondaryLanConnected())
+            pair.a.close()
+            val replay = replacement.nextReliableBusinessToHub()
+            assertEquals(sent.seq, replay.seq)
+            assertEquals(sent.reqId, replay.reqId)
+            val route = RouteHeader(src = "pc", dst = "devReg/app", ch = "cmd").toJsonString()
+            replacement.pushFromHub(
+                Frame.withJsonHeader(FrameType.RESP, route, "ok".toByteArray(), reqId = sent.reqId).withSeq(1),
+            )
+            assertEquals("ok", request.await().text)
+        } finally { s.stop() }
+    }
+
+    @Test
+    fun ackStallCanFailOverBetweenLanSocketsAndOnlyLastLossExpiresSession() = runBlocking {
+        val pair = LanPair(stallMs = 150, graceMs = 150)
+        val s = pair.session
+        try {
+            pair.start()
+            val generation = s.fileGeneration
+            val b = pair.join()
+            s.send("pc", "test", "no-ack".toByteArray())
+            assertEquals(1L, pair.a.nextReliableBusinessToHub().seq)
+            assertEquals(1L, b.nextReliableBusinessToHub().seq)
+            b.pushFromHub(Frame.ack(1L))
+            assertTrue(pair.a.isClosed)
+            delay(250)
+            assertTrue(s.isConnected)
+            assertEquals(generation, s.fileGeneration)
+            b.close()
+            withTimeout(2_000) { while (s.fileGeneration == generation) delay(10) }
+            assertFalse(s.isConnected)
+            assertFalse(s.connectSecondaryLan(pair.url, pair.backup))
+            val oldCandidate = FaultyConnection(TransportKind.LAN)
+            pair.secondaryQueue.put(oldCandidate)
+            assertEquals(null, oldCandidate.pollToHub(600))
+        } finally { s.stop() }
+    }
+
+    @Test
+    fun usbAheadOfTwoLanPathsThenOldestSurvivorTakesOver() = runBlocking {
+        val pair = LanPair()
+        val s = pair.session
+        try {
+            pair.start()
+            val usb = FaultyConnection(TransportKind.ADB)
+            assertTrue(s.onConnectionEstablished(TransportKind.ADB, usb,
+                HelloAckHeader.fromJsonString(parallelAck(true).headerAsString())))
+            val b = pair.join()
+            assertEquals(ConnectionState.Connected(TransportKind.ADB, listOf(TransportKind.ADB, TransportKind.LAN)),
+                s.connectionState.value)
+            s.send("pc", "test", "usb".toByteArray())
+            assertEquals(1L, usb.nextReliableBusinessToHub().seq)
+            s.removeTransport(TransportKind.ADB)
+            assertEquals(1L, pair.a.nextReliableBusinessToHub().seq)
+            assertTrue(b.outbound.none { it.hasSeq })
+            s.removeTransport(TransportKind.LAN)
+            assertTrue(pair.a.isClosed && b.isClosed)
+            assertFalse(s.isConnected)
+            assertFalse(s.isSecondaryLanConnected())
+        } finally { s.stop() }
+    }
+
     @Test
     fun helloRejectsOtherGroupsBeforeSavingLanHintsAndKeepsDefaultWireFormat() = runBlocking {
         for (appId in listOf("", "com.example.a")) {
@@ -190,7 +725,7 @@ class SessionReliabilityRegressionTest {
             val store = LanEndpointStore(persist = false, appId = appId)
             val session = SessionManager(
                 testIdentity(),
-                ConnektConfig(appId = " $appId ", logger = silentLogger),
+                ConnektConfig(appId = " $appId ", advanced = AdvancedConfig(logger = silentLogger)),
                 listOf(ScriptedTransport(TransportKind.LAN, queue)),
                 lanEndpointStore = store,
             )
@@ -219,7 +754,7 @@ class SessionReliabilityRegressionTest {
         val adbQueue = LinkedBlockingQueue<FrameConnection>()
         val session = SessionManager(
             testIdentity(),
-            ConnektConfig(appId = "com.example.a", enableLan = true, logger = silentLogger),
+            ConnektConfig(appId = "com.example.a", advanced = AdvancedConfig(logger = silentLogger)),
             listOf(
                 ScriptedTransport(TransportKind.LAN, queue),
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -234,7 +769,7 @@ class SessionReliabilityRegressionTest {
             for (kind in listOf(TransportKind.ADB, TransportKind.LAN)) {
                 val other = FaultyConnection(kind)
                 assertFalse(
-                    session.onConnectionEstablishedForTest(
+                    session.onConnectionEstablished(
                         kind, other, reliableAckHeader(resumed = true).copy(appId = "com.example.b"),
                     ),
                 )
@@ -286,12 +821,12 @@ class SessionReliabilityRegressionTest {
         val queue = LinkedBlockingQueue<FrameConnection>().apply { put(lan) }
         val session = SessionManager(
             testIdentity(),
-            ConnektConfig(enableLan = true, logger = silentLogger),
+            ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
             listOf(ScriptedTransport(TransportKind.LAN, queue)),
         )
         fun rejectUsb() {
             val usb = FaultyConnection(TransportKind.ADB)
-            assertFalse(session.onConnectionEstablishedForTest(TransportKind.ADB, usb, invalidAck))
+            assertFalse(session.onConnectionEstablished(TransportKind.ADB, usb, invalidAck))
             assertTrue(usb.isClosed)
         }
         session.start()
@@ -313,7 +848,7 @@ class SessionReliabilityRegressionTest {
 
             // A rejected last_rx_seq=1 must not discard the original unacknowledged message.
             val valid = FaultyConnection(TransportKind.ADB)
-            assertTrue(session.onConnectionEstablishedForTest(TransportKind.ADB, valid, reliableAckHeader(resumed = true)))
+            assertTrue(session.onConnectionEstablished(TransportKind.ADB, valid, reliableAckHeader(resumed = true)))
             val replay = List(2) { valid.nextReliableBusinessToHub() }
             assertEquals(listOf(1L, 2L), replay.map { it.seq })
             assertEquals(listOf("before", "after"), replay.map { String(it.payload) })
@@ -329,7 +864,7 @@ class SessionReliabilityRegressionTest {
         val usbQueue = LinkedBlockingQueue<FrameConnection>()
         val session = SessionManager(
             testIdentity(),
-            ConnektConfig(enableLan = true, handshakeTimeoutMs = 10_000L, logger = silentLogger),
+            ConnektConfig(advanced = AdvancedConfig(handshakeTimeoutMs = 10_000L, logger = silentLogger)),
             listOf(ScriptedTransport(TransportKind.LAN, wifiQueue), ScriptedTransport(TransportKind.ADB, usbQueue)),
         )
         session.start()
@@ -373,10 +908,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = false,
-                sessionResumeTimeoutMs = 5_000L,
-                logger = silentLogger,
+                advanced = AdvancedConfig(sessionResumeTimeoutMs = 5_000L, logger = silentLogger),
             ),
             listOf(ScriptedTransport(TransportKind.ADB, adbQueue)),
         )
@@ -397,7 +929,7 @@ class SessionReliabilityRegressionTest {
             // Replace ADB with a brand-new ADB connection BEFORE oldAdb has been removed.
             val newAdb = FaultyConnection(TransportKind.ADB)
             assertTrue(
-                session.onConnectionEstablishedForTest(
+                session.onConnectionEstablished(
                     TransportKind.ADB,
                     newAdb,
                     reliableAckHeader(lastRxSeq = 0L, resumed = true),
@@ -433,10 +965,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = false,
-                enableLan = true,
-                sessionResumeTimeoutMs = 5_000L,
-                logger = silentLogger,
+                advanced = AdvancedConfig(sessionResumeTimeoutMs = 5_000L, logger = silentLogger),
             ),
             listOf(ScriptedTransport(TransportKind.LAN, lanQueue1)),
         )
@@ -491,10 +1020,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-                logger = silentLogger,
+                advanced = AdvancedConfig(logger = silentLogger),
             ),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -523,7 +1049,7 @@ class SessionReliabilityRegressionTest {
             // Replace ONLY the standby LAN link while ADB remains primary.
             val lan2 = FaultyConnection(TransportKind.LAN)
             assertTrue(
-                session.onConnectionEstablishedForTest(
+                session.onConnectionEstablished(
                     TransportKind.LAN,
                     lan2,
                     reliableAckHeader(lastRxSeq = 0L, resumed = true),
@@ -553,10 +1079,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-                logger = silentLogger,
+                advanced = AdvancedConfig(logger = silentLogger),
             ),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -602,10 +1125,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-                logger = silentLogger,
+                advanced = AdvancedConfig(logger = silentLogger),
             ),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -692,7 +1212,7 @@ class SessionReliabilityRegressionTest {
         val wifi = FaultyConnection(TransportKind.LAN)
         val wifiQueue = LinkedBlockingQueue<FrameConnection>()
         val session = SessionManager(
-            testIdentity(), ConnektConfig(enableLan = true, logger = silentLogger),
+            testIdentity(), ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
             listOf(
                 ScriptedTransport(TransportKind.ADB, LinkedBlockingQueue<FrameConnection>().apply { put(usb) }),
                 ScriptedTransport(TransportKind.LAN, wifiQueue),
@@ -760,7 +1280,7 @@ class SessionReliabilityRegressionTest {
         val old = FaultyConnection(TransportKind.ADB)
         val queue = LinkedBlockingQueue<FrameConnection>().apply { put(old) }
         val session = SessionManager(
-            testIdentity(), ConnektConfig(logger = silentLogger),
+            testIdentity(), ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
             listOf(ScriptedTransport(TransportKind.ADB, queue)),
         )
         session.start()
@@ -820,10 +1340,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                sessionResumeTimeoutMs = 5_000L,
-                logger = silentLogger,
+                advanced = AdvancedConfig(sessionResumeTimeoutMs = 5_000L, logger = silentLogger),
             ),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -915,10 +1432,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                sessionResumeTimeoutMs = 5_000L,
-                logger = silentLogger,
+                advanced = AdvancedConfig(sessionResumeTimeoutMs = 5_000L, logger = silentLogger),
             ),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -975,7 +1489,7 @@ class SessionReliabilityRegressionTest {
 
             val session = SessionManager(
                 testIdentity(),
-                ConnektConfig(enableAdb = false, enableLan = true, logger = silentLogger),
+                ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
                 listOf(ScriptedTransport(TransportKind.LAN, lanQueue)),
             )
             session.start()
@@ -1005,7 +1519,7 @@ class SessionReliabilityRegressionTest {
 
             val session = SessionManager(
                 testIdentity(),
-                ConnektConfig(enableAdb = false, enableLan = true, logger = silentLogger),
+                ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
                 listOf(ScriptedTransport(TransportKind.LAN, oldQueue)),
             )
             session.start()
@@ -1079,10 +1593,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                sessionResumeTimeoutMs = 5_000L,
-                logger = silentLogger,
+                advanced = AdvancedConfig(sessionResumeTimeoutMs = 5_000L, logger = silentLogger),
             ),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -1145,10 +1656,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                sessionResumeTimeoutMs = 5_000L,
-                logger = silentLogger,
+                advanced = AdvancedConfig(sessionResumeTimeoutMs = 5_000L, logger = silentLogger),
             ),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -1226,11 +1734,11 @@ class SessionReliabilityRegressionTest {
             val session = SessionManager(
                 testIdentity(),
                 ConnektConfig(
-                    enableAdb = true,
-                    enableLan = false,
-                    sessionResumeTimeoutMs = 80L,
-                    maxReconnectDelayMs = 100L,
-                    logger = silentLogger,
+                    advanced = AdvancedConfig(
+                        sessionResumeTimeoutMs = 80L,
+                        maxReconnectDelayMs = 100L,
+                        logger = silentLogger,
+                    ),
                 ),
                 listOf(ScriptedTransport(TransportKind.ADB, adbQueue)),
             )
@@ -1274,11 +1782,11 @@ class SessionReliabilityRegressionTest {
             val session = SessionManager(
                 testIdentity(),
                 ConnektConfig(
-                    enableAdb = true,
-                    enableLan = false,
-                    sessionResumeTimeoutMs = 0L,
-                    maxReconnectDelayMs = 100L,
-                    logger = silentLogger,
+                    advanced = AdvancedConfig(
+                        sessionResumeTimeoutMs = 0L,
+                        maxReconnectDelayMs = 100L,
+                        logger = silentLogger,
+                    ),
                 ),
                 listOf(ScriptedTransport(TransportKind.ADB, adbQueue)),
             )
@@ -1328,12 +1836,11 @@ class SessionReliabilityRegressionTest {
             val session = SessionManager(
                 testIdentity(),
                 ConnektConfig(
-                    enableAdb = true,
-                    enableLan = true,
-                    lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-                    sessionResumeTimeoutMs = 5_000L,
-                    maxReconnectDelayMs = 100L,
-                    logger = silentLogger,
+                    advanced = AdvancedConfig(
+                        sessionResumeTimeoutMs = 5_000L,
+                        maxReconnectDelayMs = 100L,
+                        logger = silentLogger,
+                    ),
                 ),
                 listOf(
                     ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -1472,11 +1979,7 @@ class SessionReliabilityRegressionTest {
         val session = SessionManager(
             testIdentity(),
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-                sessionResumeTimeoutMs = 5_000L,
-                logger = silentLogger,
+                advanced = AdvancedConfig(sessionResumeTimeoutMs = 5_000L, logger = silentLogger),
             ),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
@@ -1628,7 +2131,7 @@ class SessionReliabilityRegressionTest {
             val adb = FaultyConnection(TransportKind.ADB)
             val queue = LinkedBlockingQueue<FrameConnection>().apply { put(lan) }
             val session = SessionManager(
-                testIdentity(), ConnektConfig(logger = silentLogger),
+                testIdentity(), ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
                 listOf(ScriptedTransport(TransportKind.LAN, queue)),
             )
             val release = CompletableDeferred<Unit>()
@@ -1656,7 +2159,7 @@ class SessionReliabilityRegressionTest {
                 }
                 // USB takes priority. Its handshake either resumes this Hub or starts a new session.
                 val ack = reliableAckHeader(resumed = resumed, hubId = if (resumed) "hub-1" else "hub-2")
-                assertTrue(session.onConnectionEstablishedForTest(
+                assertTrue(session.onConnectionEstablished(
                     TransportKind.ADB, adb, if (reliable) ack else ack.copy(caps = emptyList()),
                 ))
                 release.complete(Unit)
@@ -1684,7 +2187,7 @@ class SessionReliabilityRegressionTest {
         val conn = FaultyConnection(TransportKind.ADB)
         val queue = LinkedBlockingQueue<FrameConnection>().apply { put(conn) }
         val session = SessionManager(
-            testIdentity(), ConnektConfig(logger = silentLogger),
+            testIdentity(), ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
             listOf(ScriptedTransport(TransportKind.ADB, queue)),
         )
         val readers = LinkedBlockingQueue<InboundStream>()
@@ -1725,7 +2228,7 @@ class SessionReliabilityRegressionTest {
         val conn = FaultyConnection(TransportKind.ADB)
         val queue = LinkedBlockingQueue<FrameConnection>().apply { put(conn) }
         val session = SessionManager(
-            testIdentity(), ConnektConfig(logger = silentLogger, replayMaxBytes = 64 * 1024),
+            testIdentity(), ConnektConfig(advanced = AdvancedConfig(logger = silentLogger, replayMaxBytes = 64 * 1024)),
             listOf(ScriptedTransport(TransportKind.ADB, queue)),
         )
         session.start()
@@ -1755,7 +2258,7 @@ class SessionReliabilityRegressionTest {
         val conn = FaultyConnection(TransportKind.ADB)
         val queue = LinkedBlockingQueue<FrameConnection>().apply { put(conn) }
         val session = SessionManager(
-            testIdentity(), ConnektConfig(logger = silentLogger, replayMaxBytes = 64 * 1024),
+            testIdentity(), ConnektConfig(advanced = AdvancedConfig(logger = silentLogger, replayMaxBytes = 64 * 1024)),
             listOf(ScriptedTransport(TransportKind.ADB, queue)),
         )
         session.start()
@@ -1785,7 +2288,7 @@ class SessionReliabilityRegressionTest {
         val conn = FaultyConnection(TransportKind.ADB)
         val queue = LinkedBlockingQueue<FrameConnection>().apply { put(conn) }
         val session = SessionManager(
-            testIdentity(), ConnektConfig(logger = silentLogger),
+            testIdentity(), ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
             listOf(ScriptedTransport(TransportKind.ADB, queue)),
         )
         session.start()

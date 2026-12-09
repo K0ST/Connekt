@@ -9,6 +9,8 @@ import { crc32 } from 'node:zlib';
 export const packages = ['dev.mobra.connekt.demo.appa', 'dev.mobra.connekt.demo.appb'];
 export const appPort = 19527;
 export const bridgePort = 29527;
+const usbPrefixes = ['tcp:', 'localabstract:connekt.usb.'];
+export const usbEndpoints = port => usbPrefixes.map(prefix => prefix + port);
 
 export function command(program, ...args) {
   return execFileSync(program, args, { encoding: 'utf8', timeout: 20000 }).trim();
@@ -32,9 +34,10 @@ export function androidDevices(list, requested) {
 }
 
 export function mapping(list, port) {
+  const endpoint = typeof port === 'number' ? 'tcp:' + port : port;
   for (const line of list.trim().split('\n')) {
     const [source, target] = line.trim().split(/\s+/).slice(-2);
-    if (source === 'tcp:' + port) return target;
+    if (source === endpoint) return target;
   }
 }
 
@@ -50,9 +53,26 @@ export async function waitFor(label, read, timeout = 20000) {
 
 // Leave ADB and the other phone running. Drop accepted sockets and refuse
 // reconnects until the Hub and the phone both report Wi-Fi as the only link.
-export async function usbSwitch(serial, run = adb) {
+export async function usbSwitch(serial, run = adb, ports = { appPort, bridgePort }, pairing = false) {
+  const bridges = [];
+  try {
+    for (const prefix of pairing ? usbPrefixes : ['tcp:']) {
+      bridges.push(await bridgeEndpoint(serial, run, prefix + ports.appPort, prefix + ports.bridgePort));
+    }
+    return {
+      pause() { for (const bridge of bridges) bridge.pause(); },
+      resume() { for (const bridge of bridges) bridge.resume(); },
+      close() { for (const bridge of bridges) bridge.close(); },
+    };
+  } catch (error) {
+    for (const bridge of bridges) bridge.close();
+    throw error;
+  }
+}
+
+async function bridgeEndpoint(serial, run, source, destination) {
   const list = () => run(serial, 'reverse', '--list');
-  const target = await waitFor('the test Hub USB bridge for ' + serial, () => mapping(list(), bridgePort));
+  const target = await waitFor('the test Hub USB bridge for ' + serial, () => mapping(list(), destination));
   assert.match(target, /^tcp:\d+$/);
   const sockets = new Set();
   let enabled = true;
@@ -73,7 +93,6 @@ export async function usbSwitch(serial, run = adb) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const local = 'tcp:' + server.address().port;
-  const source = 'tcp:' + appPort;
   let installed = false;
   const pause = () => {
     enabled = false;
@@ -83,7 +102,7 @@ export async function usbSwitch(serial, run = adb) {
     process.off('exit', cleanup);
     pause();
     server.close();
-    if (installed && mapping(list(), appPort) === local) run(serial, 'reverse', '--remove', source);
+    if (installed && mapping(list(), source) === local) run(serial, 'reverse', '--remove', source);
   };
   const cleanup = () => {
     try { close(); } catch (error) { console.error('USB cleanup:', error.message); }
@@ -91,7 +110,7 @@ export async function usbSwitch(serial, run = adb) {
   try {
     run(serial, 'reverse', '--no-rebind', source, local);
     installed = true;
-    assert.equal(mapping(list(), appPort), local, 'Demo port already occupied on ' + serial);
+    assert.equal(mapping(list(), source), local, 'Demo port already occupied on ' + serial);
     process.once('exit', cleanup);
     return { pause, resume() { enabled = true; }, close };
   } catch (error) {

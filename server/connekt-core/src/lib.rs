@@ -15,17 +15,37 @@
 //! }
 //! ```
 //!
-//! For browser clients, enable Wi-Fi with [`ConnektHubBuilder::with_lan_ws`].
+//! For browser or LAN clients, configure [`ConnektHubBuilder::with_lan_ws`] or [`PairingMode::Optional`].
 
+pub mod connection;
+pub(crate) mod cpace;
 pub mod error;
+pub mod file;
 pub mod hub;
+pub(crate) mod multipath;
+mod pairing;
 pub mod protocol;
-pub mod registry;
+pub(crate) mod registry;
+#[doc(hidden)]
 pub mod session;
 pub mod stream;
 pub mod transport;
+mod wireless_pairing;
 
+pub use connection::{ConnectionInfo, PathInfo, TransportPath};
+#[doc(hidden)]
+pub use connection::ConnectionPolicy;
 pub use error::{ConnektError, ErrorCode, Result};
+pub use pairing::{
+    IncomingPairingRequest, PairingCodeInfo, PairingCodeOptions, PairingConfig, PairingMethod,
+    PairingMode, PairingRequestInfo, PairingRequestSubscription,
+};
+pub use file::{
+    FileProgress, FileReceipt, FileResult, FileSaveOptions, FileSegment, FileSegmentState,
+    FileSendOptions, FileStage, FileStatus, FileTargets, IncomingFile, PathTransferStats,
+};
+#[doc(hidden)]
+pub use file::fast_fingerprint_file;
 pub use hub::{
     ConnektHub, ConnektHubBuilder, ChannelHandle, HubConfig, HubEvent, IncomingMessage,
     IncomingRequest, IntoTargets, Targets, TrafficEvent, TrafficKind,
@@ -39,8 +59,8 @@ pub use stream::{
     DEFAULT_STREAM_BUFFER_CHUNKS, DEFAULT_STREAM_CHUNK_SIZE,
 };
 pub use transport::{
-    spawn_bonjour_advertiser, AdbClient, AdbConfig, AdbDevice, AdbTransport, BonjourConfig,
+    spawn_bonjour_advertiser, AndroidUsbConfig, AndroidUsbDevice, AndroidUsbMode, AdbClient, AdbConfig, AdbDevice, AdbTransport, BonjourConfig,
     ConnectionMeta, DiscoveryBeacon, FrameReader, FrameWriter, InboundConnection, LanWsConfig,
-    LanWsTransport, Transport, UsbmuxConfig, UsbmuxTransport, CONNEKT_BONJOUR_SERVICE_TYPE,
+    LanWsTransport, Transport, UsbAccessoryIdentity, UsbmuxConfig, UsbmuxTransport, CONNEKT_BONJOUR_SERVICE_TYPE,
     DEFAULT_USBMUX_PORT_END, DEFAULT_USBMUX_PORT_START,
 };

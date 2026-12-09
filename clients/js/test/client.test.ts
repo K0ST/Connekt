@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConnektError, Payload, Target } from "../src/hub.ts";
 import { spawnDaemon } from "../src/sidecar.ts";
+import { writeMockDaemon } from "./fixtures/mock-daemon.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_BIN = path.resolve(__dirname, "../../../server/target/debug/connekt-hub");
@@ -65,16 +66,14 @@ test("Node Hub uses an ephemeral port and exchanges messages and streams in both
   const managed = await spawnDaemon({
     binaryPath: DAEMON_BIN,
     listen: "127.0.0.1:0",
-    noAdb: true,
-    noUsbmux: true,
-    noUdpDiscovery: true,
+    transports: ["lan"],
+    enableUdpDiscovery: false,
   });
 
   try {
     const { client, ready } = managed;
     const health = await client.health();
     assert.equal(health.status, "ok");
-    assert.equal(ready.web_ui, health.web_ui);
     assert.equal(ready.lan_control, false);
     assert.deepEqual(ready.lan_urls, []);
     assert.equal(health.online_peers, 0);
@@ -331,10 +330,9 @@ test("spawnDaemon cleanly rejects on missing binary, early exit, and startup tim
 
   // 2. Keep stderr open past the launcher's exit to reproduce delayed pipe delivery.
   const exitScript = path.join(os.tmpdir(), `connekt-exit-${process.pid}-${Date.now()}.sh`);
-  fs.writeFileSync(
+  writeMockDaemon(
     exitScript,
-    "#!/bin/sh\necho 'boom-early' >&2\n(sleep 0.05; echo 'last diagnostic' >&2) &\nexit 2\n",
-    { mode: 0o755 },
+    "echo 'boom-early' >&2\n(sleep 0.05; echo 'last diagnostic' >&2) &\nexit 2\n",
   );
   try {
     await assert.rejects(
@@ -356,11 +354,7 @@ test("spawnDaemon cleanly rejects on missing binary, early exit, and startup tim
 
   // 3. Silent child that never emits ready JSON must hit TIMEOUT promptly and be killed.
   const hangScript = path.join(os.tmpdir(), `connekt-hang-${process.pid}-${Date.now()}.sh`);
-  fs.writeFileSync(
-    hangScript,
-    "#!/bin/sh\nexec sleep 10\n",
-    { mode: 0o755 },
-  );
+  writeMockDaemon(hangScript, "exec sleep 10\n");
   try {
     const t0 = performance.now();
     await assert.rejects(

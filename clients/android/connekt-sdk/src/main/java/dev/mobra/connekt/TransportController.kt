@@ -1,5 +1,6 @@
 package dev.mobra.connekt
 
+import android.app.PendingIntent
 import dev.mobra.connekt.protocol.TransportKind
 import dev.mobra.connekt.transport.LanWsTransportClient
 import dev.mobra.connekt.transport.TransportClient
@@ -15,7 +16,20 @@ class TransportController internal constructor(
     private val removeFn: (TransportKind) -> Unit,
     private val cachedLanUrlsFn: () -> List<String> = { emptyList() },
     private val clearLanCacheFn: () -> Unit = {},
+    private val pairedHubIdsFn: () -> List<String> = { emptyList() },
+    private val forgetHubFn: (String) -> Boolean = { false },
+    private val requestUsbPermissionFn: (PendingIntent?) -> Boolean = { false },
 ) {
+    /** Stable Hub IDs paired by a wired connection with this app. */
+    fun pairedHubIds(): List<String> = pairedHubIdsFn()
+
+    /** Forget one Hub and close its paired wireless connections, preserving USB. */
+    fun forgetHub(hubId: String): Boolean = forgetHubFn(hubId)
+
+    /** Ask Android to grant access to the attached matching accessory after a user tap. */
+    @JvmOverloads
+    fun requestUsbAccessoryPermission(result: PendingIntent? = null): Boolean = requestUsbPermissionFn(result)
+
     /** Connects (or switches) the LAN/Relay WebSocket transport using [serverUrl] and caches it for future launches. */
     fun connectLan(serverUrl: String) {
         val trimmed = serverUrl.trim()
@@ -27,7 +41,7 @@ class TransportController internal constructor(
         )
     }
 
-    /** Disconnects and removes the LAN WebSocket transport. */
+    /** Disconnects and removes the LAN connection. */
     fun disconnectLan() {
         removeFn(TransportKind.LAN)
     }

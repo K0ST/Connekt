@@ -102,6 +102,18 @@ class NpmReleaseTest(unittest.TestCase):
             ("view", "@connekt/client"),
         ])
 
+    def test_slow_new_package_is_uploaded_once_and_confirmed_before_the_next(self):
+        first = self.hubs[0]
+        # The first package takes five minutes to appear on the public registry.
+        self.visibility_delay[first] = 12
+        with patch("subprocess.run", self.run_npm), patch("time.sleep") as sleep, patch("builtins.print"):
+            npm.publish(self.out)
+        self.assertGreaterEqual(sum(c.args[0] for c in sleep.call_args_list), 300)
+        self.assertEqual(self.events.count(("publish", first)), 1)
+        start = self.events.index(("publish", first))
+        end = self.events.index(("publish", self.hubs[1]))
+        self.assertEqual(self.events[start + 1:end], [("view", first)] * 13)
+
     def test_wrong_integrity_after_upload_blocks_client(self):
         self.corrupt_upload = "@connekt/hub"
         with self.assertRaisesRegex(ValueError, "different contents"):
@@ -114,11 +126,12 @@ class NpmReleaseTest(unittest.TestCase):
             with self.subTest(package=name):
                 self.events.clear()
                 self.registry.clear()
-                self.visibility_delay = {name: 7}
-                with self.assertRaisesRegex(RuntimeError, "still unavailable"):
+                attempts = len(npm.VISIBILITY_DELAYS) + 1
+                self.visibility_delay = {name: attempts}
+                with patch("builtins.print"), self.assertRaisesRegex(RuntimeError, "still unavailable"):
                     self.run_cli("publish")
                 self.assertEqual(list(self.registry), self.names[:self.names.index(name) + 1])
-                self.assertEqual(self.events[-7:], [("view", name)] * 7)
+                self.assertEqual(self.events[-attempts:], [("view", name)] * attempts)
 
     def test_registry_error_is_not_a_missing_package(self):
         denied = CompletedProcess([], 1, '{"error":{"code":"E403"}}', "forbidden")

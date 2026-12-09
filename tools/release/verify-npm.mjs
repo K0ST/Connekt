@@ -4,6 +4,8 @@ import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import path from "node:path";
+import { readFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
 
 const [, , mode, version, full] = process.argv;
 assert.equal(process.env.PATH, "");
@@ -23,12 +25,12 @@ assert.equal(Target.PC, "pc");
 assert.equal(Target.ALL, "*");
 const frame = makeFrame({ frameType: FrameType.DATA, headerObj: { ch: "ping" }, payload: new Uint8Array([7, 8]) });
 assert.deepEqual(Array.from(decodeFrame(encodeFrame(frame)).payload), [7, 8]);
-const isolated = { noAdb: true, noUsbmux: true, noUdpDiscovery: true, noBonjour: true };
+const isolated = { transports: ["lan"], enableUdpDiscovery: false, enableBonjour: false };
 
 async function checkRoutes(health, url, webUI) {
   assert.equal(health.status, "ok");
   assert.equal(health.version, version);
-  assert.equal(health.web_ui, webUI);
+  assert.equal("web_ui" in health, false);
   for (const route of ["/", "/m", "/sdk/connekt-client.js"]) {
     const response = await fetch(new URL(route, url.replace(/^ws:/, "http:")));
     assert.equal(response.status, webUI || route.startsWith("/sdk/") ? 200 : 404, route);
@@ -47,19 +49,45 @@ async function checkHub(hub) {
     const binary = `@connekt/hub-${process.platform}-${process.arch}/connekt-hub-headless`;
     assert.equal(child.spawnfile, path.resolve("node_modules", binary));
     await checkRoutes(await hub.health(), hub.url, false);
+    assert.equal((await hub.health()).transports.lan_ws.paired_enabled, true);
+    assert.deepEqual(await hub.listPairedClients(), []);
+    assert.equal(await hub.forgetClient("absent/package-check"), false);
     assert.deepEqual(hub.clients, []);
     await assert.rejects(hub.waitForClient({ timeoutMs: 5 }), { code: "TIMEOUT" });
     const waiting = hub.waitForClient({ packageName: "example.web", timeoutMs: 3000 });
     hub.channel("echo").onRequest(req => `verified:${req.text}`);
     client = await ConnektClient.connect({
-      url: hub.url, packageName: "example.web", persistIdentity: false, autoReconnect: false,
+      lan: { url: hub.url }, packageName: "example.web",
+      advanced: { persistIdentity: false, autoReconnect: false },
     });
     client.channel("reverse").onRequest(req => `web:${req.text}`);
     const remote = await waiting;
     assert.equal((await hub.waitForClient()).id, remote.id);
     assert.equal(hub.clients.length, 1);
+    assert.equal(client.connection.active, "lan");
+    assert.equal(remote.connection.active, "lan");
     assert.equal((await client.channel("echo").request("hello")).text, "verified:hello");
     assert.equal((await remote.channel("reverse").request("hello")).text, "web:hello");
+    // Verify the installed packages and their native Hub agree on file v1.
+    const bytes = randomBytes(256 * 1024 + 7);
+    const expected = createHash("sha256").update(bytes).digest("hex");
+    const name = path.basename(child.spawnfile) + ".bin";
+    hub.channel("files").onFile(file => {
+      assert.deepEqual(file.meta, { usage: "test" });
+      return file.saveTo(process.cwd(), { maxBytes: bytes.length });
+    });
+    const receipt = await client.channel("files").sendFile(new File([bytes], name), { meta: { usage: "test" } });
+    assert.equal(receipt.sha256, expected);
+    assert.deepEqual(await readFile(receipt.name), bytes);
+    client.channel("files").onFile(file => {
+      for (const key of ["save", "saveTo", "saveAs"]) assert.equal(typeof file[key], "function");
+      assert.deepEqual(file.meta, { usage: "refuse" });
+      file.reject("test refusal");
+    });
+    const [declined] = await hub.channel("files").broadcastFile(receipt.name, { meta: { usage: "refuse" } });
+    assert.equal(declined.peerId, remote.id);
+    assert.equal(declined.status, "rejected");
+    assert.equal(typeof remote.channel("files").sendFile, "function");
     const left = new Promise(resolve => hub.onClientDisconnected(resolve));
     client.disconnect();
     assert.equal((await left).id, remote.id);
@@ -99,14 +127,33 @@ if (mode === "native") {
     console.log(`OK: first ConnektHub.create() took ${Math.round(performance.now() - start)} ms`);
     await checkHub(hub);
   } else {
-    await checkHub(await ConnektHub.create({ usb: false }));
+    await checkHub(await ConnektHub.create({ transports: ["lan"] }));
   }
+  const lan = await ConnektHub.create({ transports: ["lan"], pairing: { mode: "optional" } });
+  try {
+    const { transports } = await lan.health();
+    assert.match(transports.lan_ws.listen, /^0\.0\.0\.0:/);
+    assert.equal(transports.lan_ws.enabled, true);
+    assert.equal(transports.adb.enabled, false);
+    assert.equal(transports.aoa.enabled, false);
+    assert.equal(transports.usbmux.enabled, false);
+  } finally {
+    await lan.close();
+  }
+  checkStopped();
+  const accessory = await ConnektHub.create({ transports: ["usb"], androidUsb: { mode: "aoa" } });
+  try {
+    const { transports } = await accessory.health();
+    assert(transports.aoa.enabled && transports.usbmux.enabled && !transports.adb.enabled && !transports.lan_ws.enabled);
+    await assert.rejects(accessory.connectAndroidUsb("invalid-selection"), { code: "INVALID_REQUEST" });
+  } finally { await accessory.close(); }
+  checkStopped();
   await checkDemo({ binaryPath: full });
   await assert.rejects(spawnDaemon({ ...isolated, binaryPath: full + ".missing" }), /failed to spawn/);
   process.env.PATH = path.dirname(full);
-  await checkHub(await ConnektHub.create({ usb: false }));
+  await checkHub(await ConnektHub.create({ transports: ["lan"] }));
 } else {
-  await assert.rejects(ConnektHub.create({ usb: false }), err =>
+  await assert.rejects(ConnektHub.create({ transports: ["lan"] }), err =>
     err instanceof ConnektError && /--include=optional @connekt\/hub/.test(err.message));
   process.env.PATH = path.dirname(full);
   await checkDemo({});

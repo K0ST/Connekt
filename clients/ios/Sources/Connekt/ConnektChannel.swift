@@ -5,7 +5,7 @@ import Foundation
 /// to send a message to everyone.
 public final class ConnektChannel: @unchecked Sendable {
     public let name: String
-    private let clientProvider: @Sendable () -> ConnektClient
+    internal let clientProvider: @Sendable () -> ConnektClient
 
     internal init(name: String, clientProvider: @escaping @Sendable () -> ConnektClient) {
         self.name = name
@@ -104,7 +104,7 @@ public final class ConnektChannel: @unchecked Sendable {
         try await requestTo(Target.pc, payload, timeoutMs: timeoutMs)
     }
 
-    /// Ask one peer. Omit the timeout to use `ConnektConfig.defaultRequestTimeoutMs`.
+    /// Ask one peer. Omit the timeout to use `ConnektConfig.requestTimeoutMs`.
     public func requestTo(_ peerId: String, _ data: Data = Data(), timeoutMs: Int? = nil) async throws -> Payload {
         try await clientProvider().requestInternal(channel: name, data: data, to: peerId, timeoutMs: timeoutMs)
     }

@@ -8,6 +8,8 @@ from npm_packages import ROOT, VERSION, check_versions
 
 checks = [
     ("server/Cargo.toml", r'^version\s*=\s*"([^"]+)"'),
+    ("examples/web-demo/Cargo.toml", r'^version\s*=\s*"([^"]+)"'),
+    ("tools/check/paired-ios-hub/Cargo.toml", r'^version\s*=\s*"([^"]+)"'),
     ("clients/android/gradle.properties", r'^CONNEKT_VERSION\s*=\s*([^\s]+)'),
     ("clients/python/pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
     ("clients/python/connekt_hub/__init__.py", r'^__version__\s*=\s*"([^"]+)"'),
@@ -43,10 +45,17 @@ for path in ("clients/android/README.md", "docs/sdks/android.md", "docs/guide/no
 check_version("docs/sdks/ios.md", re.findall(
     r'Connekt\.git", from: "([^"]+)"', (ROOT / "docs/sdks/ios.md").read_text()
 ))
+check_version("clients/ios/README.md", re.findall(
+    r'(?:Connekt\.git", from: "|version `)([\d.]+)', (ROOT / "clients/ios/README.md").read_text()
+))
 
-# Keep app-specific demo code out of SDK sources.
-sdk_dirs = [
+# Keep app-specific demo code and test-only hooks out of SDK sources.
+sdk_paths = [
     "server/connekt-core/src",
+    "server/connekt-hub/src",
+    "server/connekt-hub/Cargo.toml",
+    "clients/android/connection-api/src",
+    "clients/android/file-api/src",
     "clients/android/connekt-sdk/src/main",
     "clients/android/connekt-sdk-no-op/src/main",
     "clients/ios/Sources",
@@ -55,15 +64,21 @@ sdk_dirs = [
 ]
 forbidden = re.compile(
     r"\b(ember_arena|neon_pong|file_drop|video_stream|scene_sync|theme_sync|ADBF|demo\.appa|demo\.appb)\b"
+    r"|examples/web-demo|web-ui|web_ui|/demo/|ForTest|ForTesting"
 )
 violations = []
-for rel in sdk_dirs:
+exts = {".rs", ".kt", ".swift", ".ts", ".py", ".xml", ".pro", ".toml"}
+for rel in sdk_paths:
     base = ROOT / rel
-    for f in base.rglob("*"):
-        if f.is_file() and f.suffix in {".rs", ".kt", ".swift", ".ts", ".py", ".xml", ".pro"}:
+    files = [base] if base.is_file() else [f for f in base.rglob("*") if f.is_file()]
+    for f in files:
+        if f.suffix in exts:
             for lineno, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
                 if forbidden.search(line):
                     violations.append(f"{f.relative_to(ROOT)}:{lineno}: {line.strip()[:80]}")
+
+if (ROOT / "server/connekt-core/examples").exists():
+    violations.append("server/connekt-core/examples: directory must not exist inside SDK crate")
 
 if violations:
     print("SDK PURITY VIOLATION:\n" + "\n".join(violations), file=sys.stderr)

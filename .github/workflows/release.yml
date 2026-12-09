@@ -86,6 +86,8 @@ jobs:
             "tools/release/check_versions.py"
             "tools/check/check-docs.py"
             "tools/release/verify-android.sh"
+            "tools/release/verify-rust.sh"
+            "tools/release/verify-python.py"
             "tools/release/release_preflight.py"
             "tools/release/test_release.py"
             "tools/release/verify-npm.py"
@@ -142,8 +144,10 @@ jobs:
           chmod +x tools/check/check-all.sh clients/android/gradlew examples/android-demo/gradlew
           ./tools/check/check-all.sh
 
-      - name: Compile the packaged Rust SDK
-        run: cargo package --locked --manifest-path server/Cargo.toml -p connekt-hub
+      - name: Verify the packaged Rust SDK in an external application
+        run: |
+          cargo package --locked --manifest-path server/Cargo.toml -p connekt-hub
+          bash tools/release/verify-rust.sh "server/target/package/connekt-hub-$(cat VERSION).crate"
 
       - name: Build the release website and check links and examples
         run: |
@@ -200,7 +204,7 @@ jobs:
       - name: Build embedded Web Client bundle
         run: node tools/release/build-js.mjs
 
-      - name: Build full & headless connekt-hub binaries
+      - name: Build demo & runtime connekt-hub binaries
         shell: bash
         run: |
           VER="${{ needs.verify.outputs.version }}"
@@ -208,14 +212,14 @@ jobs:
           EXT="${{ matrix.ext }}"
           mkdir -p release-artifacts
 
-          # Full binary (with Web UI)
-          cargo build --manifest-path server/Cargo.toml -p connekt-runtime --release --target "$TARGET"
+          # Full interactive Web Demo binary (packaged as connekt-hub for demo users)
+          cargo build --manifest-path server/Cargo.toml -p connekt-web-demo --release --target "$TARGET"
           mkdir -p "stage-full"
-          cp "server/target/${TARGET}/release/connekt-hub${EXT}" "stage-full/connekt-hub${EXT}"
+          cp "server/target/${TARGET}/release/connekt-web-demo${EXT}" "stage-full/connekt-hub${EXT}"
           cp LICENSE THIRD_PARTY_NOTICES.md README.md "stage-full/"
 
-          # Headless binary (SDK runtime without demo pages)
-          cargo build --manifest-path server/Cargo.toml -p connekt-runtime --release --no-default-features --target "$TARGET"
+          # Pure headless SDK runtime binary
+          cargo build --manifest-path server/Cargo.toml -p connekt-runtime --release --target "$TARGET"
           mkdir -p "stage-headless"
           cp "server/target/${TARGET}/release/connekt-hub${EXT}" "stage-headless/connekt-hub-headless${EXT}"
           cp LICENSE THIRD_PARTY_NOTICES.md "stage-headless/"
@@ -297,11 +301,12 @@ jobs:
           cargo build --manifest-path server/Cargo.toml -p connekt-runtime
           swift test --package-path .
           swift test --package-path clients/ios
+          python3 tools/check/paired-ios.py --loopback
 
       - name: Build the iOS Demo and test the shipped Web Demo in Chrome
         run: |
           make ios-sim
-          node tools/check/e2e-browser.mjs server/target/debug/connekt-hub
+          make check-browser
 
   verify-packages:
     name: Verify npm, Python and GitHub packages before publishing
@@ -358,21 +363,15 @@ jobs:
         run: |
           python3 tools/release/npm_packages.py pack dist-npm --archives release-assets
           tar -xzf "release-assets/connekt-hub-v${VER}-x86_64-unknown-linux-gnu.tar.gz" ./connekt-hub
-          python3 tools/release/verify-npm.py dist-npm --all-platforms --full-hub ./connekt-hub
+          npm install --prefix "$RUNNER_TEMP/connekt-types" --ignore-scripts --no-audit --no-fund typescript@5.9.3 @types/node@22.20.7
+          python3 tools/release/verify-npm.py dist-npm --all-platforms --full-hub ./connekt-hub --type-tools "$RUNNER_TEMP/connekt-types/node_modules"
 
       - name: Build one Python wheel per Headless Hub
         run: |
           python3 tools/release/build-python.py dist-python --archives release-assets
           python3 -m venv "$RUNNER_TEMP/hub-consumer"
           "$RUNNER_TEMP/hub-consumer/bin/python" -m pip install --no-index --no-deps --find-links dist-python connekt-hub
-          PATH="" "$RUNNER_TEMP/hub-consumer/bin/python" - <<'PY'
-          import connekt_hub
-          with connekt_hub.ConnektHub.create(usb=False) as hub:
-              health = hub.health()
-              assert health["status"] == "ok"
-              assert health["version"] == connekt_hub.__version__
-              assert health["web_ui"] is False
-          PY
+          PATH="" "$RUNNER_TEMP/hub-consumer/bin/python" -I tools/release/verify-python.py "$(cat VERSION)"
 
       - name: Check enabled registries and GitHub Release without uploading
         id: plan

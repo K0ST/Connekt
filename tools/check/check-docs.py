@@ -42,6 +42,10 @@ if "/" not in pages:
     sys.exit("Build the VitePress site before checking it.")
 
 errors = []
+for action in ("stream", "file"):
+    if not re.search(rf'<button\b[^>]*\bid="ck-op-{action}"[^>]*>\s*{action.title()}\s*</button>', pages["/"].html):
+        errors.append(f"Homepage needs a separate {action.title()} example tab")
+
 for name, page in pages.items():
     if f"v{VERSION}" not in page.html:
         errors.append(f"{name}: missing v{VERSION} navigation")

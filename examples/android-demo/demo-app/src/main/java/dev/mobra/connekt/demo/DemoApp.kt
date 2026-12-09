@@ -17,10 +17,15 @@ import androidx.core.content.FileProvider
 import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ErrorCode
-import dev.mobra.connekt.LanAutoSwitch
+import dev.mobra.connekt.FileProgress
+import dev.mobra.connekt.FileSegment
+import dev.mobra.connekt.FileSegmentState
+import dev.mobra.connekt.PairingMode
+import dev.mobra.connekt.PathTransferStats
 import dev.mobra.connekt.Payload
 import dev.mobra.connekt.Subscription
 import dev.mobra.connekt.Target
+import dev.mobra.connekt.Transport
 import dev.mobra.connekt.protocol.ConnectionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -223,12 +228,20 @@ data class FileDropItem(
     val mbps: Double,
     val peerLabel: String,
     val contentUri: String = "",
+    val pathSummary: String = "",
 )
 
 data class FileDropProgress(
     val title: String,
     val fraction: Float,
     val rateLabel: String,
+    val stage: String = "sending",
+    val bytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val resumedBytes: Long = 0L,
+    val byPath: Map<String, PathTransferStats> = emptyMap(),
+    val segments: List<FileSegment> = emptyList(),
+    val onCancel: (() -> Unit)? = null,
 )
 
 data class BenchResult(
@@ -767,12 +780,39 @@ class DemoApp : Application() {
         super.onCreate()
         ConnektClient.init(this) {
             appId = BuildConfig.HUB_APP_ID.ifEmpty { null }
-            enableAdb = BuildConfig.HUB_ADB
-            enableLan = BuildConfig.HUB_LAN
-            lanServerUrl = BuildConfig.HUB_LAN_URL.takeIf { enableLan && it.isNotEmpty() }
-            lanAutoSwitch = LanAutoSwitch.HOT_STANDBY
-            enableLanDiscovery = true
-            rememberLastLanUrl = BuildConfig.HUB_REMEMBER_LAN
+            val configuredTransports = BuildConfig.HUB_TRANSPORTS
+                .split(",")
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .map {
+                    when (it) {
+                        "usb" -> Transport.USB
+                        "lan" -> Transport.LAN
+                        else -> error("Unknown transport: $it")
+                    }
+                }
+            if (configuredTransports.isNotEmpty()) {
+                transports = configuredTransports
+            }
+            val allowLan = configuredTransports.isEmpty() || Transport.LAN in configuredTransports
+            val configuredUrl = BuildConfig.HUB_LAN_URL.takeIf { allowLan && it.isNotEmpty() }
+            if (configuredUrl != null) {
+                lan { url = configuredUrl }
+            }
+            val configuredPairingMode = BuildConfig.HUB_PAIRING_MODE.trim().lowercase()
+            if (allowLan && (configuredPairingMode.isNotEmpty() || configuredUrl?.startsWith("ws://") == true)) {
+                pairing {
+                    mode = if (configuredPairingMode == "optional" || configuredUrl?.startsWith("ws://") == true) {
+                        PairingMode.OPTIONAL
+                    } else {
+                        PairingMode.REQUIRED
+                    }
+                }
+            }
+            advanced {
+                enableLanDiscovery = true
+                rememberLastLanUrl = BuildConfig.HUB_REMEMBER_LAN
+            }
             appName = _myName.value
         }
 
@@ -1262,6 +1302,77 @@ class DemoApp : Application() {
             Payload.of(arr.toString())
         }
 
+        // Demo RPC 10b: trigger a verified sendFileTo from this device (supports Phone->PC & Phone->Phone E2E).
+        ConnektClient.channel("file_drop_send").onRequest { req ->
+            val params = runCatching { JSONObject(req.text) }.getOrElse { JSONObject() }
+            val target = params.optString("target", Target.PC).ifBlank { Target.PC }
+            val sizeMb = params.optInt("size_mb", 32).coerceIn(1, 512)
+            val filename = params.optString("name", "mobile_test_${sizeMb}mb.bin").ifBlank { "mobile_test_${sizeMb}mb.bin" }
+            val mutateMid = params.optBoolean("mutate_mid", false)
+            val timeoutMs = params.optLong("timeout_ms", 120_000L).coerceAtLeast(5_000L)
+            val testFile = File(cacheDir, "connekt_e2e_${sizeMb}mb.bin")
+            val expectedBytes = sizeMb.toLong() * 1024L * 1024L
+            withContext(Dispatchers.IO) {
+                if (!testFile.isFile || testFile.length() != expectedBytes) {
+                    FileOutputStream(testFile).use { out ->
+                        val block = ByteArray(256 * 1024)
+                        var remaining = expectedBytes
+                        var blockIdx = 0
+                        while (remaining > 0L) {
+                            val toWrite = minOf(block.size.toLong(), remaining).toInt()
+                            for (i in 0 until toWrite) {
+                                block[i] = ((i * 31 + blockIdx * 17 + 7) % 251).toByte()
+                            }
+                            out.write(block, 0, toWrite)
+                            remaining -= toWrite
+                            blockIdx += 1
+                        }
+                    }
+                }
+                if (mutateMid) {
+                    java.io.RandomAccessFile(testFile, "rw").use { raf ->
+                        raf.seek(expectedBytes / 2L)
+                        val b = raf.read()
+                        raf.seek(expectedBytes / 2L)
+                        raf.write(b xor 0xFF)
+                    }
+                }
+            }
+            val startNs = System.nanoTime()
+            var lastProg: FileProgress? = null
+            var xferDoneNs = 0L
+            val receipt = ConnektClient.channel("file_drop").sendFileTo(
+                to = target,
+                source = testFile,
+                name = filename,
+                timeoutMs = timeoutMs,
+            ) { p ->
+                lastProg = p
+                if (p.stage == "confirming" && xferDoneNs == 0L) {
+                    xferDoneNs = System.nanoTime()
+                }
+            }
+            val totalMs = (System.nanoTime() - startNs) / 1_000_000.0
+            val xferMs = if (xferDoneNs > 0L) (xferDoneNs - startNs) / 1_000_000.0 else totalMs
+            val byPathJson = JSONObject()
+            lastProg?.byPath?.forEach { (k, v) ->
+                byPathJson.put(k, JSONObject().put("bytes", v.bytes).put("bytes_per_sec", v.bytesPerSec))
+            }
+            val reply = JSONObject().apply {
+                put("ok", true)
+                put("id", receipt.id)
+                put("name", receipt.name)
+                put("size", receipt.size)
+                put("sha256", receipt.sha256)
+                put("xfer_ms", xferMs)
+                put("total_ms", totalMs)
+                put("resumed_bytes", lastProg?.resumedBytes ?: 0L)
+                put("segments", lastProg?.segments?.size ?: 0)
+                put("by_path", byPathJson)
+            }
+            Payload.of(reply.toString())
+        }
+
         // Demo RPC 11: return live Video Stream status (for live E2E verification).
         ConnektClient.channel("video_stream_status").onRequest {
             val s = _videoStreamState.value
@@ -1509,7 +1620,97 @@ class DemoApp : Application() {
             }
         }
 
-        // File Drop receiver (`file_drop` channel): streams directly to Download/Connekt/ with O(1) memory.
+        // First-class verified multipath + auto-resume file receiver (`file_drop` channel).
+        ConnektClient.channel("file_drop").onFile { incoming ->
+            val fromLabel = resolvePeerLabel(incoming.src)
+            val safeName = sanitizeFileName(incoming.name, "file_${incoming.id.take(8)}.bin")
+            val mime = incoming.mime.orEmpty().ifBlank { "application/octet-stream" }
+            val startNs = System.nanoTime()
+            var lastProgress: FileProgress? = null
+            try {
+                val inboxDir = File(filesDir, "connekt/file_drop").apply { mkdirs() }
+                val savedFile = incoming.saveTo(inboxDir) { p ->
+                    lastProgress = p
+                    val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                    val totalBps = p.byPath.values.sumOf { it.bytesPerSec }
+                    val mbps = if (totalBps > 0L) {
+                        totalBps / (1024.0 * 1024.0)
+                    } else {
+                        ((p.bytes - p.resumedBytes).coerceAtLeast(0L) / (1024.0 * 1024.0)) / elapsedS
+                    }
+                    val total = p.totalBytes ?: incoming.size ?: 0L
+                    val frac = if (total > 0L) (p.bytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    _fileDropProgress.value = FileDropProgress(
+                        title = "$safeName <- $fromLabel",
+                        fraction = frac,
+                        rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
+                        stage = p.stage,
+                        bytes = p.bytes,
+                        totalBytes = total,
+                        resumedBytes = p.resumedBytes,
+                        byPath = p.byPath,
+                        segments = p.segments,
+                        onCancel = if (p.stage == "queued" || p.stage == "sending") ({ p.cancel() }) else null,
+                    )
+                }
+                val contentUri = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val sink = openDownloadSink(savedFile.name, mime)
+                        try {
+                            savedFile.inputStream().use { input ->
+                                input.copyTo(sink.out, 64 * 1024)
+                            }
+                            sink.finish()
+                            sink.uri.toString()
+                        } catch (t: Throwable) {
+                            runCatching { sink.abort() }
+                            throw t
+                        }
+                    }.getOrElse {
+                        FileProvider.getUriForFile(
+                            this@DemoApp,
+                            "${packageName}.fileprovider",
+                            savedFile,
+                        ).toString()
+                    }
+                }
+                val received = savedFile.length()
+                val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                val mbps = (received / (1024.0 * 1024.0)) / elapsedS
+                val summary = formatPathSummary(lastProgress, received)
+                val item = FileDropItem(
+                    id = entryIdSeq.getAndIncrement(),
+                    direction = "in",
+                    filename = savedFile.name,
+                    mime = mime,
+                    bytes = received,
+                    mbps = mbps,
+                    peerLabel = fromLabel,
+                    contentUri = contentUri,
+                    pathSummary = summary,
+                )
+                _fileDropItems.update { (listOf(item) + it).take(30) }
+                recordLog(
+                    direction = LogDirection.IN_DATA,
+                    channel = "file_drop",
+                    peer = incoming.src,
+                    summary = "Saved ${savedFile.name} (${formatBytes(received)})" +
+                        if (summary.isNotBlank()) " [$summary]" else "",
+                    sizeBytes = received,
+                )
+            } catch (t: Throwable) {
+                recordLog(
+                    direction = LogDirection.ERROR,
+                    channel = "file_drop",
+                    peer = incoming.src,
+                    summary = "File Drop receive failed: ${t.message}",
+                )
+            } finally {
+                _fileDropProgress.value = null
+            }
+        }
+
+        // Legacy raw stream File Drop receiver (`file_drop` channel) for Web Demo browser compatibility.
         ConnektClient.channel("file_drop").onStream { stream ->
             val mime = stream.meta["mime"].orEmpty().ifBlank { "application/octet-stream" }
             val rawName = stream.meta["filename"].orEmpty().trim()
@@ -2067,6 +2268,146 @@ class DemoApp : Application() {
         check(expected < 0 || actual == expected) { "Expected $expected bytes, got $actual" }
     }
 
+    private fun formatPathSummary(progress: FileProgress?, totalBytes: Long): String {
+        if (progress == null || totalBytes <= 0L) return ""
+        val parts = mutableListOf<String>()
+        if (progress.resumedBytes > 0L) {
+            parts.add("Resumed ${formatBytes(progress.resumedBytes)}")
+        }
+        val usbBytes = progress.byPath["usb"]?.bytes ?: 0L
+        val lanBytes = progress.byPath["lan"]?.bytes ?: 0L
+        if (usbBytes > 0L) {
+            val pct = ((usbBytes * 100L) / totalBytes).coerceIn(1L, 100L)
+            parts.add("USB $pct%")
+        }
+        if (lanBytes > 0L) {
+            val pct = ((lanBytes * 100L) / totalBytes).coerceIn(1L, 100L)
+            parts.add("Wi-Fi $pct%")
+        }
+        if (parts.isEmpty()) {
+            progress.byPath.entries.firstOrNull()?.let { (k, v) ->
+                if (v.bytes > 0L) parts.add("${k.uppercase(Locale.US)} ${formatBytes(v.bytes)}")
+            }
+        }
+        return parts.joinToString(" | ")
+    }
+
+    private fun updateFileProgressFromSdk(
+        title: String,
+        p: FileProgress,
+        startNs: Long,
+        fallbackTotal: Long,
+    ) {
+        val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+        val totalBps = p.byPath.values.sumOf { it.bytesPerSec }
+        val mbps = if (totalBps > 0L) {
+            totalBps / (1024.0 * 1024.0)
+        } else {
+            ((p.bytes - p.resumedBytes).coerceAtLeast(0L) / (1024.0 * 1024.0)) / elapsedS
+        }
+        val total = p.totalBytes ?: fallbackTotal
+        val frac = if (total > 0L) (p.bytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+        _fileDropProgress.value = FileDropProgress(
+            title = title,
+            fraction = frac,
+            rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
+            stage = p.stage,
+            bytes = p.bytes,
+            totalBytes = total,
+            resumedBytes = p.resumedBytes,
+            byPath = p.byPath,
+            segments = p.segments,
+            onCancel = if (p.stage == "queued" || p.stage == "sending") ({ p.cancel() }) else null,
+        )
+    }
+
+    fun sendTestFileDrop(sizeMb: Int, target: String, targetLabel: String, onDone: (String) -> Unit) {
+        appScope.launch(Dispatchers.IO) {
+            try {
+                val safeMb = sizeMb.coerceIn(1, 256)
+                val testFile = File(cacheDir, "connekt_multipath_${safeMb}mb.bin")
+                val expectedBytes = safeMb.toLong() * 1024L * 1024L
+                if (!testFile.isFile || testFile.length() != expectedBytes) {
+                    _fileDropProgress.value = FileDropProgress(
+                        title = "Preparing ${safeMb} MB test file...",
+                        fraction = 0f,
+                        rateLabel = "Generating",
+                        stage = "queued",
+                        totalBytes = expectedBytes,
+                    )
+                    FileOutputStream(testFile).use { out ->
+                        val block = ByteArray(256 * 1024)
+                        var remaining = expectedBytes
+                        var blockIdx = 0
+                        while (remaining > 0L) {
+                            val toWrite = minOf(block.size.toLong(), remaining).toInt()
+                            for (i in 0 until toWrite) {
+                                block[i] = ((i * 31 + blockIdx * 17 + 7) % 251).toByte()
+                            }
+                            out.write(block, 0, toWrite)
+                            remaining -= toWrite
+                            blockIdx += 1
+                        }
+                    }
+                }
+                val startNs = System.nanoTime()
+                var lastProgress: FileProgress? = null
+                val title = "${testFile.name} -> $targetLabel"
+                val onProg: (FileProgress) -> Unit = { p ->
+                    lastProgress = p
+                    updateFileProgressFromSdk(title, p, startNs, expectedBytes)
+                }
+                val ch = ConnektClient.channel("file_drop")
+                if (target == Target.ALL) {
+                    val results = ch.broadcastFile(testFile, onProgress = onProg)
+                    val okCount = results.count { it.status == "saved" }
+                    if (okCount == 0) {
+                        val firstErr = results.firstOrNull()?.error?.message ?: "No recipients saved file"
+                        throw IllegalStateException(firstErr)
+                    }
+                } else {
+                    ch.sendFileTo(target, testFile, onProgress = onProg)
+                }
+                val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                val mbps = (expectedBytes / (1024.0 * 1024.0)) / elapsedS
+                val summary = formatPathSummary(lastProgress, expectedBytes)
+                val item = FileDropItem(
+                    id = entryIdSeq.getAndIncrement(),
+                    direction = "out",
+                    filename = testFile.name,
+                    mime = "application/octet-stream",
+                    bytes = expectedBytes,
+                    mbps = mbps,
+                    peerLabel = targetLabel,
+                    pathSummary = summary,
+                )
+                _fileDropItems.update { (listOf(item) + it).take(30) }
+                recordLog(
+                    direction = LogDirection.OUT_DATA,
+                    channel = "file_drop",
+                    peer = target,
+                    summary = "Sent ${testFile.name} (${formatBytes(expectedBytes)}) -> $targetLabel" +
+                        if (summary.isNotBlank()) " [$summary]" else "",
+                    sizeBytes = expectedBytes,
+                )
+                withContext(Dispatchers.Main) {
+                    val detail = if (summary.isNotBlank()) " ($summary)" else ""
+                    onDone("Sent ${testFile.name} to $targetLabel$detail")
+                }
+            } catch (t: Throwable) {
+                recordLog(
+                    direction = LogDirection.ERROR,
+                    channel = "file_drop",
+                    peer = target,
+                    summary = "Test file send failed: ${t.message}",
+                )
+                withContext(Dispatchers.Main) { onDone("Send failed: ${t.message}") }
+            } finally {
+                _fileDropProgress.value = null
+            }
+        }
+    }
+
     fun sendFileDropUri(uri: Uri, targets: List<String>, targetLabel: String, onDone: (String) -> Unit) {
         appScope.launch(Dispatchers.IO) {
             try {
@@ -2081,44 +2422,93 @@ class DemoApp : Application() {
                     }
                 }
                 val mime = contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
-                val meta = buildMap {
-                    put("filename", filename)
-                    put("mime", mime)
-                    if (totalBytes >= 0) put("size", totalBytes.toString())
-                    put("source", BuildConfig.DEMO_LABEL)
-                }
                 val startNs = System.nanoTime()
-                var sent = 0L
-                val out = ConnektClient.channel("file_drop").openStream(to = targets, meta = meta)
+                var lastProgress: FileProgress? = null
+                val title = "$filename -> $targetLabel"
+                val onProg: (FileProgress) -> Unit = { p ->
+                    lastProgress = p
+                    updateFileProgressFromSdk(title, p, startNs, totalBytes.coerceAtLeast(0L))
+                }
+                val ch = ConnektClient.channel("file_drop")
+                var sent = totalBytes.coerceAtLeast(0L)
+                var usedLegacyStream = false
                 try {
-                    val input = contentResolver.openInputStream(uri)
-                        ?: throw IllegalStateException("Cannot read selected file")
-                    input.use { streamIn ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = streamIn.read(buf)
-                            if (n < 0) break
-                            if (n == 0) continue
-                            out.write(if (n == buf.size) buf else buf.copyOf(n))
-                            sent += n
-                            val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
-                            val mbps = (sent / (1024.0 * 1024.0)) / elapsedS
-                            val frac = if (totalBytes > 0L) (sent.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 1f
-                            _fileDropProgress.value = FileDropProgress(
-                                title = "$filename -> $targetLabel",
-                                fraction = frac,
-                                rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
-                            )
+                    if (targets.size == 1 && targets[0] == Target.ALL) {
+                        val results = ch.broadcastFile(uri, name = filename, mime = mime, onProgress = onProg)
+                        val saved = results.firstOrNull { it.status == "saved" }?.receipt
+                        if (saved != null) {
+                            sent = saved.size
+                        } else if (results.all { it.error?.code == ErrorCode.NO_HANDLER }) {
+                            usedLegacyStream = true
+                        } else {
+                            throw results.firstOrNull()?.error ?: IllegalStateException("File send failed")
+                        }
+                    } else if (targets.size == 1) {
+                        val receipt = ch.sendFileTo(targets[0], uri, name = filename, mime = mime, onProgress = onProg)
+                        sent = receipt.size
+                    } else {
+                        val results = ch.sendFileTo(targets, uri, name = filename, mime = mime, onProgress = onProg)
+                        val saved = results.firstOrNull { it.status == "saved" }?.receipt
+                        if (saved != null) {
+                            sent = saved.size
+                        } else if (results.all { it.error?.code == ErrorCode.NO_HANDLER }) {
+                            usedLegacyStream = true
+                        } else {
+                            throw results.firstOrNull()?.error ?: IllegalStateException("File send failed")
                         }
                     }
-                    checkFileSize(totalBytes, sent)
-                    out.close()
-                } catch (t: Throwable) {
-                    out.abort("File transfer failed")
-                    throw t
+                } catch (e: ConnektException) {
+                    if (e.code == ErrorCode.NO_HANDLER) {
+                        usedLegacyStream = true
+                    } else {
+                        throw e
+                    }
                 }
+
+                if (usedLegacyStream) {
+                    // Fallback to legacy raw stream when peer only implements PC Web Demo's raw file_drop stream.
+                    val meta = buildMap {
+                        put("filename", filename)
+                        put("mime", mime)
+                        if (totalBytes >= 0) put("size", totalBytes.toString())
+                        put("source", BuildConfig.DEMO_LABEL)
+                    }
+                    sent = 0L
+                    val out = ch.openStream(to = targets, meta = meta)
+                    try {
+                        val input = contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("Cannot read selected file")
+                        input.use { streamIn ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = streamIn.read(buf)
+                                if (n < 0) break
+                                if (n == 0) continue
+                                out.write(if (n == buf.size) buf else buf.copyOf(n))
+                                sent += n
+                                val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+                                val mbps = (sent / (1024.0 * 1024.0)) / elapsedS
+                                val frac = if (totalBytes > 0L) (sent.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 1f
+                                _fileDropProgress.value = FileDropProgress(
+                                    title = title,
+                                    fraction = frac,
+                                    rateLabel = String.format(Locale.US, "%.1f MB/s", mbps),
+                                    bytes = sent,
+                                    totalBytes = totalBytes.coerceAtLeast(sent),
+                                )
+                            }
+                        }
+                        checkFileSize(totalBytes, sent)
+                        out.close()
+                    } catch (t: Throwable) {
+                        out.abort("File transfer failed")
+                        throw t
+                    }
+                }
+
                 val elapsedS = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
                 val mbps = (sent / (1024.0 * 1024.0)) / elapsedS
+                val summary = if (usedLegacyStream) "Legacy Stream" else formatPathSummary(lastProgress, sent)
                 val item = FileDropItem(
                     id = entryIdSeq.getAndIncrement(),
                     direction = "out",
@@ -2127,13 +2517,15 @@ class DemoApp : Application() {
                     bytes = sent,
                     mbps = mbps,
                     peerLabel = targetLabel,
+                    pathSummary = summary,
                 )
                 _fileDropItems.update { (listOf(item) + it).take(30) }
                 recordLog(
                     direction = LogDirection.OUT_DATA,
                     channel = "file_drop",
                     peer = targets.joinToString(","),
-                    summary = "Sent $filename (${formatBytes(sent)}) -> $targetLabel",
+                    summary = "Sent $filename (${formatBytes(sent)}) -> $targetLabel" +
+                        if (summary.isNotBlank()) " [$summary]" else "",
                     sizeBytes = sent,
                 )
                 withContext(Dispatchers.Main) { onDone("Sent $filename to $targetLabel") }

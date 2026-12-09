@@ -11,8 +11,8 @@ android {
     defaultConfig {
         minSdk = 21
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
 
     flavorDimensions += "instance"
@@ -23,8 +23,8 @@ android {
             fun flag(key: String) = (option(key)?.toBooleanStrict() ?: true).toString()
             buildConfigField("String", "HUB_APP_ID", stringOption("appId"))
             buildConfigField("String", "HUB_LAN_URL", stringOption("lanUrl"))
-            buildConfigField("boolean", "HUB_ADB", flag("enableAdb"))
-            buildConfigField("boolean", "HUB_LAN", flag("enableLan"))
+            buildConfigField("String", "HUB_TRANSPORTS", stringOption("transports"))
+            buildConfigField("String", "HUB_PAIRING_MODE", stringOption("pairingMode"))
             buildConfigField("boolean", "HUB_REMEMBER_LAN", flag("rememberLastLanUrl"))
         }
         create("appA") {

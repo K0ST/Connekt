@@ -34,15 +34,15 @@ def inspect(path, name):
         assert not {"preinstall", "install", "postinstall"}.intersection(pkg.get("scripts", {}))
         files = {"package.json", "LICENSE"}
         if name in ("@connekt/client", "@connekt/hub"):
-            modules = ["common", "protocol"]
+            modules = ["common", "protocol", "files"]
             if name == "@connekt/client":
                 assert not pkg.get("dependencies") and not pkg.get("optionalDependencies")
                 assert set(pkg["exports"]) == {".", "./protocol"}
-                modules.append("client")
+                modules.extend(["web-files", "client"])
             else:
                 assert pkg["optionalDependencies"] == {f"@connekt/hub-{key}": VERSION for key in TARGETS}
                 assert set(pkg["exports"]) == {"."}
-                modules.extend(["hub", "control", "sidecar"])
+                modules.extend(["hub", "control", "sidecar", "node-files"])
             files.add("README.md")
             files.update(f"dist/{module}.{ext}" for module in modules
                          for ext in ("js", "d.ts"))
@@ -139,16 +139,57 @@ def installs(out, tmp, host, targets):
             thread.join()
 
 
+def verify_types(tmp, modules):
+    """Compile the installed packages without borrowing types from the other SDK."""
+    modules = modules.resolve()
+    tsc = ["node", str(modules / "typescript/bin/tsc"), "--strict", "--noEmit",
+           "--module", "nodenext", "--target", "ES2022"]
+    empty = tmp / "empty-types"
+    empty.mkdir()
+    web = tmp / "browser"
+    (web / "web.mts").write_text("""
+import { ConnektClient, type ConnectionInfo, type IncomingFile } from "@connekt/client";
+const web = await ConnektClient.connect({ lan: { url: "ws://localhost/ws" } });
+const state: ConnectionInfo = web.connection;
+web.channel("photos").onFile(async (file: IncomingFile) => {
+  if (file.meta.project === "test") await file.save();
+  else file.reject();
+});
+web.disconnect();
+""")
+    subprocess.run([*tsc, "--lib", "ES2024,DOM,DOM.Iterable", "--typeRoots", str(empty),
+                    "web.mts"], cwd=web, check=True, timeout=60)
+    node = tmp / "native"
+    (node / "hub.mts").write_text("""
+import { ConnektHub, type ConnectionInfo, type FileResult, type TransportPath } from "@connekt/hub";
+const transports: TransportPath[] = ["lan", "usb"];
+const hub = await ConnektHub.create({ appId: "example.editor", transports, pairing: { mode: "optional" } });
+const phone = await hub.waitForClient();
+const state: ConnectionInfo = phone.connection;
+const results: FileResult[] = await hub.channel("photos").sendFileTo(
+  [phone.id], "sample.png", { meta: { project: "test" } }
+);
+await hub.close();
+""")
+    subprocess.run([*tsc, "--lib", "ES2024", "--typeRoots", str(modules / "@types"),
+                    "--types", "node", "hub.mts"], cwd=node, check=True, timeout=60)
+    print("OK: strict TypeScript consumers (Web without Node types, Node without DOM)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--full-hub", type=Path, required=True)
     parser.add_argument("--all-platforms", action="store_true")
+    parser.add_argument("--type-tools", type=Path, metavar="NODE_MODULES",
+                        help="Check types using an external installation of typescript and @types/node")
     args = parser.parse_args()
     host = host_target()
     with tempfile.TemporaryDirectory(prefix="connekt npm ") as temp:
         tmp = Path(temp)
         installs(args.out, tmp, host, TARGETS if args.all_platforms else [host])
+        if args.type_tools:
+            verify_types(tmp, args.type_tools)
         # Only the two native projects run code. The others check npm selection only.
         (tmp / "bin").mkdir()
         full = tmp / "bin/connekt-hub"
@@ -156,8 +197,11 @@ def main():
         for label in ("native", "omit"):
             app = tmp / label
             shutil.copyfile(Path(__file__).with_suffix(".mjs"), app / "verify.mjs")
+            # macOS can inspect both freshly installed executables (headless and full).
+            # Let their individual SDK readiness deadlines expire before the harness watchdog.
+            verify_timeout = (2 * 180 + 60) if sys.platform == "darwin" else 60
             subprocess.run([*SANDBOX, shutil.which("node"), "verify.mjs", label, VERSION, full],
-                           cwd=app, check=True, timeout=60,
+                           cwd=app, check=True, timeout=verify_timeout,
                            env={"PATH": "", "HOME": str(app), "TMPDIR": str(app)})
 
 

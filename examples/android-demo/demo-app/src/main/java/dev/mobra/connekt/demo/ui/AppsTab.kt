@@ -9,6 +9,7 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.mobra.connekt.FileSegmentState
 import dev.mobra.connekt.demo.ArenaSnapshot
 import dev.mobra.connekt.demo.DemoApp
 import dev.mobra.connekt.demo.FileDropItem
@@ -379,57 +383,88 @@ private fun FileDropScreen(
         }
 
         item {
-            PrimaryButton(
-                text = if (canSend) "Send a File" else "Choose an online target",
-                icon = Icons.Send,
-                enabled = progress == null && canSend,
+            val activePaths = ConnektClient.connection.paths.filter { it.healthy }
+            val hasUsb = activePaths.any { it.group == "usb" }
+            val hasLan = activePaths.any { it.group == "lan" }
+            val pathBanner = when {
+                hasUsb && hasLan -> "USB + Wi-Fi connected (Multipath parallel + Auto-Resume)"
+                hasUsb -> "USB connected (Connect Wi-Fi too for parallel boost)"
+                hasLan -> "Wi-Fi connected (Plug USB too for parallel boost)"
+                else -> "Waiting for connection..."
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.surface2)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                hasUsb && hasLan -> Color(0xFF10B981)
+                                hasUsb -> Color(0xFF3B82F6)
+                                hasLan -> Color(0xFF10B981)
+                                else -> c.text3
+                            },
+                        ),
+                )
+                Text(
+                    text = pathBanner,
+                    style = ConnektType.monoXs,
+                    color = c.text2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        item {
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                onClick = { filePicker(selectedTarget) },
-            )
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PrimaryButton(
+                    text = if (canSend) "Send a File" else "Choose target",
+                    icon = Icons.Send,
+                    enabled = progress == null && canSend,
+                    modifier = Modifier.weight(1f),
+                    onClick = { filePicker(selectedTarget) },
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (progress == null && canSend) c.surface2 else c.surface2.copy(alpha = 0.5f))
+                        .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                        .clickable(enabled = progress == null && canSend) {
+                            val resolved = deliveryTarget(selectedTarget, otherPeers) ?: return@clickable
+                            app.sendTestFileDrop(
+                                sizeMb = 32,
+                                target = resolved,
+                                targetLabel = app.displayNameFor(resolved),
+                                onDone = onNotify,
+                            )
+                        }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "32 MB Test",
+                        style = ConnektType.label,
+                        color = if (progress == null && canSend) c.accentText else c.text3,
+                    )
+                }
+            }
         }
 
         if (progress != null) {
             item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.surface)
-                        .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = progress.title,
-                            style = ConnektType.monoXs,
-                            color = c.text1,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "${progress.rateLabel} ${(progress.fraction * 100).toInt()}%",
-                            style = ConnektType.monoXs,
-                            color = c.accentText,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(c.border),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(progress.fraction.coerceIn(0.02f, 1f))
-                                .background(c.accent),
-                        )
-                    }
-                }
+                SegmentedFileProgressCard(progress = progress)
             }
         }
 
@@ -472,6 +507,162 @@ private fun FileDropScreen(
 }
 
 @Composable
+private fun SegmentedFileProgressCard(progress: FileDropProgress) {
+    val c = ConnektTheme.colors
+    val usbDone = Color(0xFF3B82F6)
+    val usbActive = Color(0xFF93C5FD)
+    val lanDone = Color(0xFF10B981)
+    val lanActive = Color(0xFF6EE7B7)
+    val resumedColor = Color(0xFFA855F7)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.surface)
+            .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = progress.title,
+                style = ConnektType.monoXs,
+                color = c.text1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "${progress.rateLabel} ${(progress.fraction * 100).toInt()}%",
+                style = ConnektType.monoXs,
+                color = c.accentText,
+            )
+            if (progress.onCancel != null) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Cancel",
+                    style = ConnektType.monoXs,
+                    color = c.danger,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(c.surface2)
+                        .clickable { progress.onCancel.invoke() }
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+
+        // Multi-threaded downloader style 0%-100% segmented progress bar.
+        if (progress.segments.isNotEmpty() && progress.totalBytes > 0L) {
+            val totalF = progress.totalBytes.toFloat()
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(c.border),
+            ) {
+                val w = size.width
+                val h = size.height
+                for (seg in progress.segments) {
+                    val left = ((seg.start.toFloat() / totalF) * w).coerceIn(0f, w)
+                    val right = ((seg.end.toFloat() / totalF) * w).coerceIn(left, w)
+                    val segWidth = (right - left).coerceAtLeast(1.5f)
+                    val color = when (seg.state) {
+                        FileSegmentState.RESUMED -> resumedColor
+                        FileSegmentState.DONE -> when (seg.transport) {
+                            "usb" -> usbDone
+                            "lan" -> lanDone
+                            else -> c.accent
+                        }
+                        FileSegmentState.ACTIVE -> when (seg.transport) {
+                            "usb" -> usbActive
+                            "lan" -> lanActive
+                            else -> c.accent.copy(alpha = 0.55f)
+                        }
+                    }
+                    drawRect(
+                        color = color,
+                        topLeft = Offset(left, 0f),
+                        size = Size(segWidth, h),
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(c.border),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(progress.fraction.coerceIn(0.02f, 1f))
+                        .background(c.accent),
+                )
+            }
+        }
+
+        // Live per-path stats legend (USB / Wi-Fi / Resumed).
+        val usbStats = progress.byPath["usb"]
+        val lanStats = progress.byPath["lan"]
+        if (usbStats != null || lanStats != null || progress.resumedBytes > 0L) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (progress.resumedBytes > 0L) {
+                    PathLegendPill(
+                        color = resumedColor,
+                        text = "Resumed ${DemoApp.formatBytes(progress.resumedBytes)}",
+                    )
+                }
+                if (usbStats != null) {
+                    val mbps = String.format(Locale.US, "%.1f MB/s", usbStats.bytesPerSec / (1024.0 * 1024.0))
+                    PathLegendPill(
+                        color = usbDone,
+                        text = "USB ${DemoApp.formatBytes(usbStats.bytes)} ($mbps)",
+                    )
+                }
+                if (lanStats != null) {
+                    val mbps = String.format(Locale.US, "%.1f MB/s", lanStats.bytesPerSec / (1024.0 * 1024.0))
+                    PathLegendPill(
+                        color = lanDone,
+                        text = "Wi-Fi ${DemoApp.formatBytes(lanStats.bytes)} ($mbps)",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PathLegendPill(color: Color, text: String) {
+    val c = ConnektTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(c.surface2)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(text = text, style = ConnektType.monoXs, color = c.text2)
+    }
+}
+
+@Composable
 private fun FileDropRow(item: FileDropItem, onOpen: () -> Unit) {
     val c = ConnektTheme.colors
     val isOut = item.direction == "out"
@@ -489,11 +680,12 @@ private fun FileDropRow(item: FileDropItem, onOpen: () -> Unit) {
         ext == "MP4" || ext == "ZIP" -> c.info
         else -> c.text2
     }
-    val sub = if (isOut) {
+    val baseSub = if (isOut) {
         "To ${item.peerLabel} | ${DemoApp.formatBytes(item.bytes)}"
     } else {
         "From ${item.peerLabel} | ${DemoApp.formatBytes(item.bytes)}"
     }
+    val sub = if (item.pathSummary.isNotBlank()) "$baseSub | ${item.pathSummary}" else baseSub
 
     Row(
         modifier = Modifier

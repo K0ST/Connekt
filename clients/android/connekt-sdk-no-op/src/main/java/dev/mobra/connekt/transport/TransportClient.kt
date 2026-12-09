@@ -12,6 +12,16 @@ interface TransportClient {
 
 /** Opens a fresh, ordered byte stream on each connection attempt. The SDK handles framing. */
 interface StreamTransportClient : TransportClient {
+    /**
+     * Optional physical resource group label for multipath scheduling (for example, `"radio-a"`).
+     *
+     * When non-null, must be 1-64 ASCII characters matching `[A-Za-z0-9._-]`.
+     * Valid values are mapped to `"custom:<physicalGroup>"` so they never collide with built-in
+     * groups (`"usb"`, `"lan"`, `"relay"`). When `null`, the transport falls back to the default
+     * group for its [kind].
+     */
+    val physicalGroup: String? get() = null
+
     suspend fun connect(): StreamConnection
 }
 

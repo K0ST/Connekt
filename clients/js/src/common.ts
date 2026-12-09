@@ -2,7 +2,7 @@
 
 export type PayloadEncoding = "utf8" | "base64";
 
-export type TransportKind = "adb" | "usbmux" | "lan" | "relay" | (string & {});
+export type TransportKind = "adb" | "aoa" | "usbmux" | "lan" | "relay" | (string & {});
 
 export type ErrorCode =
   | "PEER_OFFLINE"
@@ -16,6 +16,16 @@ export type ErrorCode =
   | "INTERNAL_ERROR"
   | "STREAM_REJECTED"
   | "STREAM_CANCELLED"
+  | "PERMISSION_DENIED"
+  | "INSUFFICIENT_STORAGE"
+  | "DESTINATION_UNAVAILABLE"
+  | "STORAGE_UNSUPPORTED"
+  | "REJECTED"
+  | "CANCELLED"
+  | "FILE_ERROR"
+  | "QUEUE_FULL"
+  | "CONFIRMATION_UNKNOWN"
+  | "HUB_CLOSED"
   | (string & {});
 
 /** Well-known routing destinations. */
@@ -433,7 +443,47 @@ export class StreamReader implements AsyncIterable<Payload> {
   }
 }
 
+/** Live health and directional performance metrics for one active transport path. */
+export interface PathInfo {
+  transport: TransportKind;
+  group: string;
+  healthy: boolean;
+  rttMs?: number;
+  jitterMs?: number;
+  txBytesPerSec: number;
+  rxBytesPerSec: number;
+  queuedBytes: number;
+}
+
+/** @internal Normalize wire snake_case or JS camelCase PathInfo objects. */
+export function normalizePathInfo(raw: Record<string, unknown>): PathInfo {
+  const out: PathInfo = {
+    transport: String(raw.transport ?? "") as TransportKind,
+    group: String(raw.group ?? ""),
+    healthy: Boolean(raw.healthy),
+    txBytesPerSec: Number(raw.txBytesPerSec ?? raw.tx_bytes_per_sec ?? 0),
+    rxBytesPerSec: Number(raw.rxBytesPerSec ?? raw.rx_bytes_per_sec ?? 0),
+    queuedBytes: Number(raw.queuedBytes ?? raw.queued_bytes ?? 0),
+  };
+  const rtt = raw.rttMs ?? raw.rtt_ms;
+  if (typeof rtt === "number") out.rttMs = rtt;
+  const jitter = raw.jitterMs ?? raw.jitter_ms;
+  if (typeof jitter === "number") out.jitterMs = jitter;
+  return out;
+}
+
+/** Current connection and the last change to the active path. */
+export interface ConnectionInfo {
+  status: "connecting" | "connected" | "recovering" | "disconnected";
+  active: TransportKind | null;
+  standby: TransportKind[];
+  blocked: string[];
+  reason: string;
+  paths: PathInfo[];
+}
+
 export interface PeerInfo {
+  connection?: ConnectionInfo;
   peer_id: string;
   device_id: string;
   serial?: string;

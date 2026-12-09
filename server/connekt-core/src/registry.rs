@@ -1,5 +1,6 @@
 use crate::protocol::{Frame, FrameType, HelloHeader, PeerInfo, TransportKind};
-use std::collections::HashMap;
+use crate::{ConnectionInfo, ConnectionPolicy};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
@@ -99,6 +100,9 @@ impl BulkReservation<'_> {
 #[derive(Clone)]
 pub struct LinkTx {
     high: mpsc::Sender<Frame>,
+    pending_peers: Arc<std::sync::Mutex<Option<Frame>>>,
+    // Shared by all file senders on this link. Other traffic never takes this lock.
+    file_delay_ms: Arc<tokio::sync::Mutex<u64>>,
     bulk: mpsc::Sender<BulkItem>,
     bulk_slots: Arc<Semaphore>,
     tail_slots: Arc<Semaphore>,
@@ -108,6 +112,50 @@ pub struct LinkTx {
 }
 
 impl LinkTx {
+    /// Keep the latest topology when the control queue is full. Share one waiter
+    /// across all updates to this link so a final snapshot cannot be lost.
+    pub(crate) fn send_latest_peers(&self, frame: Frame) {
+        let mut pending = self.pending_peers.lock().unwrap();
+        if pending.is_some() {
+            *pending = Some(frame);
+            return;
+        }
+        if let Err(mpsc::error::TrySendError::Full(frame)) = self.high.try_send(frame) {
+            *pending = Some(frame);
+            let latest = self.pending_peers.clone();
+            let high = self.high.clone();
+            tokio::spawn(async move {
+                let permit = high.reserve().await;
+                let mut latest = latest.lock().unwrap();
+                if let (Ok(permit), Some(frame)) = (permit, latest.take()) {
+                    permit.send(frame);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn same_sender(&self, other: &Self) -> bool {
+        self.high.same_channel(&other.high)
+    }
+
+    /// Yield to waiting requests and ordinary streams at file chunk boundaries.
+    /// The FIFO mutex also rotates competing file writers on the same link.
+    /// A clear link has no fixed bandwidth cap.
+    pub(crate) async fn pace_file(&self) {
+        let mut gap = self.file_delay_ms.lock().await;
+        let used_kb = self.bulk_max_kb as usize - self.bulk_bytes_sem.available_permits();
+        let busy = self.high.capacity() < self.high.max_capacity()
+            || used_kb >= 256.min((self.bulk_max_kb as usize).div_ceil(2));
+        *gap = if busy {
+            (*gap * 2 + 1).min(16)
+        } else {
+            *gap / 2
+        };
+        if *gap != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(*gap)).await;
+        }
+    }
+
     /// Routes `frame` automatically to the high or bulk lane based on frame type and payload size.
     pub async fn send(&self, frame: Frame) -> Result<(), mpsc::error::SendError<Frame>> {
         if is_high_priority_frame(&frame, self.priority_payload_threshold) {
@@ -242,6 +290,7 @@ impl LinkTx {
 pub struct LinkRx {
     high: mpsc::Receiver<Frame>,
     bulk: mpsc::Receiver<BulkItem>,
+    staged: VecDeque<BulkItem>,
     burst_limit: usize,
     high_streak: usize,
     high_closed: bool,
@@ -249,39 +298,57 @@ pub struct LinkRx {
 }
 
 impl LinkRx {
-    fn try_recv_bulk(&mut self) -> Option<Frame> {
-        if self.bulk_closed {
-            return None;
+    /// Staged items keep their slot and byte reservations. The predicate must treat
+    /// all queued frames of a given sequence domain alike, preserving its FIFO.
+    fn try_recv_bulk_if(&mut self, eligible: impl Fn(&Frame) -> bool) -> Option<Frame> {
+        if let Some(i) = self.staged.iter().position(|item| eligible(&item.frame)) {
+            self.high_streak = 0;
+            return self.staged.remove(i).map(|item| item.frame);
         }
-        match self.bulk.try_recv() {
-            Ok(item) => {
-                self.high_streak = 0;
-                Some(item.frame)
-            }
-            Err(mpsc::error::TryRecvError::Empty) => None,
-            Err(mpsc::error::TryRecvError::Disconnected) => {
-                self.bulk_closed = true;
-                None
+        while !self.bulk_closed {
+            match self.bulk.try_recv() {
+                Ok(item) if eligible(&item.frame) => {
+                    self.high_streak = 0;
+                    return Some(item.frame);
+                }
+                Ok(item) => self.staged.push_back(item),
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => self.bulk_closed = true,
             }
         }
+        None
     }
 
-    /// Yield one slot to waiting bulk traffic after each high-priority burst.
+    #[cfg(test)]
     pub fn try_recv(&mut self) -> Option<Frame> {
         self.try_recv_with_priority().map(|(frame, _)| frame)
     }
 
-    // Preserve explicit priority overrides, in particular upstream cancellations.
     pub(crate) fn try_recv_with_priority(&mut self) -> Option<(Frame, bool)> {
-        if self.burst_limit > 0 && self.high_streak >= self.burst_limit {
+        self.try_recv_eligible(true, true, |_| true)
+    }
+
+    pub(crate) fn try_recv_eligible(
+        &mut self,
+        high: bool,
+        bulk: bool,
+        eligible: impl Fn(&Frame) -> bool,
+    ) -> Option<(Frame, bool)> {
+        if bulk && self.burst_limit > 0 && self.high_streak >= self.burst_limit {
             self.high_streak = 0;
-            if let Some(frame) = self.try_recv_bulk() {
+            if let Some(frame) = self.try_recv_bulk_if(&eligible) {
                 return Some((frame, false));
             }
         }
-        self.try_recv_high()
-            .map(|frame| (frame, true))
-            .or_else(|| self.try_recv_bulk().map(|frame| (frame, false)))
+        if high {
+            if let Some(frame) = self.try_recv_high() {
+                return Some((frame, true));
+            }
+        }
+        if bulk {
+            return self.try_recv_bulk_if(eligible).map(|frame| (frame, false));
+        }
+        None
     }
 
     pub async fn recv(&mut self) -> Option<Frame> {
@@ -289,23 +356,37 @@ impl LinkRx {
     }
 
     pub(crate) async fn recv_with_priority(&mut self) -> Option<(Frame, bool)> {
+        self.recv_eligible(true, true, |_| true).await
+    }
+
+    pub(crate) async fn recv_eligible(
+        &mut self,
+        high: bool,
+        bulk: bool,
+        eligible: impl Fn(&Frame) -> bool,
+    ) -> Option<(Frame, bool)> {
         loop {
-            if let Some(frame) = self.try_recv_with_priority() {
+            if let Some(frame) = self.try_recv_eligible(high, bulk, &eligible) {
                 return Some(frame);
             }
-            if self.high_closed && self.bulk_closed {
+            if self.high_closed && self.bulk_closed && self.staged.is_empty() {
                 return None;
             }
             tokio::select! {
                 biased;
-                maybe_high = self.high.recv(), if !self.high_closed => match maybe_high {
+                frame = self.high.recv(), if high && !self.high_closed => match frame {
                     Some(frame) => { self.high_streak += 1; return Some((frame, true)); }
                     None => self.high_closed = true,
                 },
-                maybe_bulk = self.bulk.recv(), if !self.bulk_closed => match maybe_bulk {
-                    Some(item) => { self.high_streak = 0; return Some((item.frame, false)); }
+                item = self.bulk.recv(), if bulk && !self.bulk_closed => match item {
+                    Some(item) if eligible(&item.frame) => {
+                        self.high_streak = 0;
+                        return Some((item.frame, false));
+                    }
+                    Some(item) => self.staged.push_back(item),
                     None => self.bulk_closed = true,
                 },
+                else => std::future::pending::<()>().await,
             }
         }
     }
@@ -349,6 +430,7 @@ impl LinkRx {
 
 /// Creates a paired dual-lane prioritized outbound channel (`LinkTx`, `LinkRx`) with the default
 /// bulk byte cap (`DEFAULT_BULK_QUEUE_MAX_BYTES`).
+#[cfg(test)]
 pub fn link_channel(
     high_capacity: usize,
     bulk_capacity: usize,
@@ -384,6 +466,8 @@ pub fn link_channel_with_byte_limit(
     (
         LinkTx {
             high: high_tx,
+            pending_peers: Arc::default(),
+            file_delay_ms: Arc::default(),
             bulk: bulk_tx,
             bulk_slots: Arc::new(Semaphore::new(bulk_capacity)),
             tail_slots: Arc::new(Semaphore::new(tail_capacity)),
@@ -394,6 +478,7 @@ pub fn link_channel_with_byte_limit(
         LinkRx {
             high: high_rx,
             bulk: bulk_rx,
+            staged: VecDeque::new(),
             burst_limit: high_priority_burst_limit,
             high_streak: 0,
             high_closed: false,
@@ -411,10 +496,126 @@ pub struct LinkHandle {
     pub cancel: CancellationToken,
 }
 
+/// A reconnect replaces its own slot, but every physical connection has a fresh id.
+/// The registry assigns the rank once and passes it to the writer, so an old write
+/// cancelled during replacement cannot promote a different equal-priority path.
+#[derive(Clone)]
+pub(crate) struct LinkKey {
+    id: u64,
+    group: String,
+    transport: TransportKind,
+    secondary: bool,
+    rank: u64,
+    policy: Option<ConnectionPolicy>,
+}
+
+impl LinkKey {
+    pub(crate) fn with_group(mut self, group: &str) -> Self {
+        self.group = group.to_owned();
+        self
+    }
+
+    fn path_info(&self) -> crate::connection::PathInfo {
+        crate::connection::PathInfo {
+            transport: self.transport.clone(),
+            group: self.group.clone(),
+            healthy: true,
+            rtt_ms: None,
+            jitter_ms: None,
+            tx_bytes_per_sec: 0,
+            rx_bytes_per_sec: 0,
+            queued_bytes: 0,
+        }
+    }
+
+    pub(crate) fn with_policy(mut self, policy: Option<&ConnectionPolicy>) -> Self {
+        self.policy = policy.cloned();
+        self
+    }
+
+    fn priority(&self) -> (std::cmp::Reverse<usize>, u8) {
+        // Prefer the negotiated order, then use the built-in priority as a
+        // tiebreaker for unlisted paths and transports of the same kind.
+        let position = self.policy.as_ref().and_then(|policy| {
+            let path = self.transport.policy_path()?;
+            policy.prefer.iter().position(|name| name == path)
+        });
+        (
+            std::cmp::Reverse(position.unwrap_or(usize::MAX)),
+            self.transport.priority(),
+        )
+    }
+
+    fn same_slot(&self, transport: &TransportKind, secondary: bool) -> bool {
+        &self.transport == transport && self.secondary == secondary
+    }
+}
+
+/// The same selection and replacement rules apply to the public registry and to
+/// the actual writers. Only a handful of paths are live, ordered best first.
+pub(crate) struct LinkSet<T>(Vec<(LinkKey, T)>);
+
+impl<T> LinkSet<T> {
+    pub fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn active(&self) -> Option<&T> {
+        self.0.first().map(|(_, value)| value)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &LinkKey> {
+        self.0.iter().map(|(key, _)| key)
+    }
+
+    pub fn get(&self, id: u64) -> Option<&T> {
+        self.0
+            .iter()
+            .find(|(key, _)| key.id == id)
+            .map(|(_, value)| value)
+    }
+
+    pub fn insert(&mut self, key: LinkKey, value: T) -> Option<T> {
+        let old = self
+            .0
+            .iter()
+            .position(|(k, _)| k.same_slot(&key.transport, key.secondary))
+            .map(|index| self.0.remove(index).1);
+        let position = self.0.partition_point(|(k, _)| {
+            k.priority() > key.priority() || (k.priority() == key.priority() && k.rank < key.rank)
+        });
+        self.0.insert(position, (key, value));
+        old
+    }
+
+    pub fn remove(&mut self, id: u64) -> Option<T> {
+        let index = self.0.iter().position(|(key, _)| key.id == id)?;
+        Some(self.0.remove(index).1)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn link_ids(&self) -> Vec<u64> {
+        self.0.iter().map(|(key, _)| key.id).collect()
+    }
+
+    pub fn into_values(self) -> impl Iterator<Item = T> {
+        self.0.into_iter().map(|(_, value)| value)
+    }
+}
+
 struct PeerEntry {
+    peer_list_payload: bool,
     peer_epoch: u64,
     info: PeerInfo,
-    links: HashMap<TransportKind, LinkHandle>,
+    policy: Option<ConnectionPolicy>,
+    links: LinkSet<LinkHandle>,
     /// Retained session-level outbound handle while a reliable session is temporarily suspended
     /// (0 physical pipes) inside its reconnection grace window.
     suspended_link: Option<LinkHandle>,
@@ -461,7 +662,41 @@ impl PeerRegistry {
         Self::default()
     }
 
+    pub(crate) fn matches_peer_identity(&self, hello: &HelloHeader) -> bool {
+        self.peers.get(&hello.peer_id).is_some_and(|peer| {
+            peer.info.device_id == hello.device_id && peer.info.package_name == hello.package_name
+        })
+    }
+
+    pub(crate) fn link_key(
+        &self,
+        peer_id: &str,
+        transport: TransportKind,
+        id: u64,
+        secondary: bool,
+    ) -> LinkKey {
+        debug_assert!(!secondary || transport == TransportKind::Lan);
+        let rank = self
+            .peers
+            .get(peer_id)
+            .and_then(|peer| {
+                peer.links
+                    .keys()
+                    .find(|k| k.same_slot(&transport, secondary))
+            })
+            .map_or(id, |key| key.rank);
+        LinkKey {
+            id,
+            group: crate::multipath::physical_group(&transport).into(),
+            transport,
+            secondary,
+            rank,
+            policy: None,
+        }
+    }
+
     /// Registers an authenticated transport link for `hello.peer_id`.
+    #[cfg(test)]
     pub fn register_link(
         &mut self,
         hello: HelloHeader,
@@ -471,9 +706,27 @@ impl PeerRegistry {
         tx: LinkTx,
         cancel: CancellationToken,
     ) -> RegisterOutcome {
-        let peer_id = hello.peer_id.clone();
+        let key = self.link_key(&hello.peer_id, transport_override, link_id, false);
+        self.register_path(hello, key, serial, tx, cancel)
+    }
 
-        let effective_serial = match serial {
+    pub(crate) fn register_path(
+        &mut self,
+        hello: HelloHeader,
+        key: LinkKey,
+        serial: Option<String>,
+        tx: LinkTx,
+        cancel: CancellationToken,
+    ) -> RegisterOutcome {
+        let transport_override = key.transport.clone();
+        let link_id = key.id;
+        let peer_id = hello.peer_id.clone();
+        let peer_list_payload = hello
+            .caps
+            .iter()
+            .any(|cap| cap == crate::protocol::messages::CAP_PEER_LIST_PAYLOAD);
+
+        let effective_serial = match serial.filter(|_| !key.secondary) {
             Some(s) => {
                 self.serial_cache.insert(peer_id.clone(), s.clone());
                 Some(s)
@@ -489,36 +742,49 @@ impl PeerRegistry {
         };
 
         if let Some(entry) = self.peers.get_mut(&peer_id) {
-            entry.info.device_id = hello.device_id;
-            if effective_serial.is_some() {
-                entry.info.serial = effective_serial;
-            }
-            entry.info.package_name = hello.package_name;
-            if !hello.app_name.is_empty() {
-                entry.info.app_name = hello.app_name;
-            }
-            if !hello.process_name.is_empty() {
-                entry.info.process_name = hello.process_name;
-            }
-            entry.info.pid = hello.pid;
-            entry.info.platform = hello.platform;
-            if !hello.model.is_empty() {
-                entry.info.model = hello.model;
-            }
-            if !hello.manufacturer.is_empty() {
-                entry.info.manufacturer = hello.manufacturer;
-            }
-            if !hello.os_version.is_empty() {
-                entry.info.os_version = hello.os_version;
-            }
-            if !hello.sdk_version.is_empty() {
-                entry.info.sdk_version = hello.sdk_version;
+            // A spare joins the existing application. Keep its original description
+            // even if the spare reports different non-identity metadata.
+            if !key.secondary {
+                entry.peer_list_payload = peer_list_payload;
+                entry.info.device_id = hello.device_id;
+                if effective_serial.is_some() {
+                    entry.info.serial = effective_serial;
+                }
+                entry.info.package_name = hello.package_name;
+                if !hello.app_name.is_empty() {
+                    entry.info.app_name = hello.app_name;
+                }
+                if !hello.process_name.is_empty() {
+                    entry.info.process_name = hello.process_name;
+                }
+                entry.info.pid = hello.pid;
+                entry.info.platform = hello.platform;
+                if !hello.model.is_empty() {
+                    entry.info.model = hello.model;
+                }
+                if !hello.manufacturer.is_empty() {
+                    entry.info.manufacturer = hello.manufacturer;
+                }
+                if !hello.os_version.is_empty() {
+                    entry.info.os_version = hello.os_version;
+                }
+                if !hello.sdk_version.is_empty() {
+                    entry.info.sdk_version = hello.sdk_version;
+                }
             }
 
-            let replaced_link_cancel = entry
-                .links
-                .insert(transport_override, handle)
-                .map(|old| old.cancel);
+            let previous = entry.links.active().map(|h| h.link_id);
+            let replaced_link_cancel = entry.links.insert(key, handle).map(|old| old.cancel);
+            if previous.is_none() {
+                entry.info.connection.reason = "resumed".into();
+            } else if entry.links.active().map(|h| h.link_id) != previous {
+                entry.info.connection.reason = if replaced_link_cancel.is_some() {
+                    "replaced"
+                } else {
+                    "preferred_available"
+                }
+                .into();
+            }
             entry.suspended_link = None;
             // Same-transport replacement of a single-link (e.g. legacy browser/app) peer
             // starts a new connection epoch so late responses from the replaced connection
@@ -534,8 +800,9 @@ impl PeerRegistry {
                 replaced_link_cancel,
             }
         } else {
-            let mut links = HashMap::new();
-            links.insert(transport_override.clone(), handle);
+            let policy = key.policy.clone();
+            let mut links = LinkSet::new();
+            links.insert(key, handle);
 
             let info = PeerInfo {
                 peer_id: peer_id.clone(),
@@ -550,6 +817,18 @@ impl PeerRegistry {
                 manufacturer: hello.manufacturer,
                 os_version: hello.os_version,
                 sdk_version: hello.sdk_version,
+                connection: ConnectionInfo {
+                    status: "connected".into(),
+                    active: Some(transport_override.clone()),
+                    standby: vec![],
+                    blocked: ["usb", "lan"]
+                        .into_iter()
+                        .filter(|k| policy.as_ref().is_some_and(|p| !p.allows(k)))
+                        .map(String::from)
+                        .collect(),
+                    reason: "connected".into(),
+                    paths: links.keys().map(LinkKey::path_info).collect(),
+                },
                 transports: vec![transport_override.clone()],
                 active_transport: transport_override,
                 connected_at_ms: now_ms(),
@@ -560,8 +839,10 @@ impl PeerRegistry {
             self.peers.insert(
                 peer_id,
                 PeerEntry {
+                    peer_list_payload,
                     peer_epoch,
                     info: info.clone(),
+                    policy,
                     links,
                     suspended_link: None,
                 },
@@ -597,18 +878,24 @@ impl PeerRegistry {
 
         let matches = entry
             .links
-            .get(transport)
-            .map(|h| h.link_id == link_id)
+            .get(link_id)
+            .map(|h| &h.transport == transport)
             .unwrap_or(false);
         if !matches {
             return UnregisterOutcome::Noop;
         }
 
-        let removed = entry.links.remove(transport);
+        let lost_active = entry.links.active().is_some_and(|h| h.link_id == link_id);
+        let removed = entry.links.remove(link_id);
         if entry.links.is_empty() {
             if keep_suspended {
                 entry.suspended_link = removed;
                 entry.info.transports.clear();
+                entry.info.connection.status = "recovering".into();
+                entry.info.connection.reason = "all_links_lost".into();
+                entry.info.connection.active = None;
+                entry.info.connection.standby.clear();
+                entry.info.connection.paths.clear();
                 UnregisterOutcome::Suspended(entry.info.clone())
             } else {
                 self.peers.remove(peer_id);
@@ -618,6 +905,9 @@ impl PeerRegistry {
             }
         } else {
             entry.suspended_link = None;
+            if lost_active {
+                entry.info.connection.reason = "active_lost".into();
+            }
             recompute_transports(&mut entry.info, &entry.links);
             UnregisterOutcome::Updated(entry.info.clone())
         }
@@ -663,6 +953,16 @@ impl PeerRegistry {
             .map(|(_, t, tx)| (t, tx))
     }
 
+    /// Independent legacy connections must receive replies on their own link.
+    pub(crate) fn sender_for_link(
+        &self,
+        peer_id: &str,
+        link_id: u64,
+    ) -> Option<(TransportKind, LinkTx)> {
+        let link = self.peers.get(peer_id)?.links.get(link_id)?;
+        Some((link.transport.clone(), link.tx.clone()))
+    }
+
     /// Returns `(link_id, transport, tx)` for the highest-priority active transport of `peer_id`.
     pub fn active_link_with_transport(
         &self,
@@ -671,7 +971,7 @@ impl PeerRegistry {
         let entry = self.peers.get(peer_id)?;
         entry
             .links
-            .get(&entry.info.active_transport)
+            .active()
             .or(entry.suspended_link.as_ref())
             .map(|h| (h.link_id, h.transport.clone(), h.tx.clone()))
     }
@@ -695,7 +995,7 @@ impl PeerRegistry {
             .filter_map(|(id, entry)| {
                 entry
                     .links
-                    .get(&entry.info.active_transport)
+                    .active()
                     .or(entry.suspended_link.as_ref())
                     .map(|h| (id.clone(), h.link_id, h.transport.clone(), h.tx.clone()))
             })
@@ -757,11 +1057,7 @@ impl PeerRegistry {
             }
 
             if let Some(entry) = self.peers.get(id) {
-                if let Some(h) = entry
-                    .links
-                    .get(&entry.info.active_transport)
-                    .or(entry.suspended_link.as_ref())
-                {
+                if let Some(h) = entry.links.active().or(entry.suspended_link.as_ref()) {
                     out.push((id.to_string(), h.link_id, h.transport.clone(), h.tx.clone()));
                 }
             }
@@ -769,8 +1065,33 @@ impl PeerRegistry {
         out
     }
 
+    // A relayed request or stream may outlive either physical connection.
+    // Only sessions with the same allowed set can guarantee both directions
+    // remain within that set through failover and replay.
+    pub(crate) fn can_relay(&self, source: &str, source_tx: &LinkTx, dest: &str) -> bool {
+        let Some(src) = self.peers.get(source) else {
+            return false;
+        };
+        let Some(dst) = self.peers.get(dest) else {
+            return false;
+        };
+        let source_matches = src.links.0.iter().any(|(_, h)| h.tx.same_sender(source_tx))
+            || src
+                .suspended_link
+                .as_ref()
+                .is_some_and(|h| h.tx.same_sender(source_tx));
+        source_matches
+            && src.policy.as_ref().map(|p| &p.allow) == dst.policy.as_ref().map(|p| &p.allow)
+    }
+
     pub(crate) fn get_peer(&self, peer_id: &str) -> Option<PeerInfo> {
         self.peers.get(peer_id).map(|entry| entry.info.clone())
+    }
+
+    pub(crate) fn accepts_peer_list_payload(&self, peer_id: &str) -> bool {
+        self.peers
+            .get(peer_id)
+            .is_some_and(|entry| entry.peer_list_payload)
     }
 
     /// Returns a deterministic snapshot of all online peers sorted by `peer_id`.
@@ -802,24 +1123,29 @@ impl PeerRegistry {
         self.peers.get(peer_id).map(|entry| entry.peer_epoch)
     }
 
-    /// Returns `true` if `peer_id` currently has an active higher-trust USB link (`adb` or `usbmux`).
+    /// Returns `true` if `peer_id` currently has an active higher-trust USB link (`adb`, `aoa`, or `usbmux`).
     pub fn has_active_usb_link(&self, peer_id: &str) -> bool {
         self.peers
             .get(peer_id)
-            .is_some_and(|entry| entry.links.keys().any(|t| t.is_usb()))
+            .is_some_and(|entry| entry.links.keys().any(|key| key.transport.is_usb()))
     }
 }
 
-fn recompute_transports(info: &mut PeerInfo, links: &HashMap<TransportKind, LinkHandle>) {
-    let mut kinds: Vec<TransportKind> = links.keys().cloned().collect();
+fn recompute_transports(info: &mut PeerInfo, links: &LinkSet<LinkHandle>) {
+    info.connection.paths = links.keys().map(LinkKey::path_info).collect();
+    if let Some(best) = links.active() {
+        info.active_transport = best.transport.clone();
+        info.connection.status = "connected".into();
+        info.connection.active = Some(best.transport.clone());
+        info.connection.standby = links.keys().skip(1).map(|k| k.transport.clone()).collect();
+    }
+    let mut kinds: Vec<_> = links.keys().map(|key| key.transport.clone()).collect();
     kinds.sort_by(|a, b| {
         b.priority()
             .cmp(&a.priority())
             .then_with(|| a.as_str().cmp(b.as_str()))
     });
-    if let Some(best) = kinds.first().cloned() {
-        info.active_transport = best;
-    }
+    kinds.dedup();
     info.transports = kinds;
 }
 
@@ -852,6 +1178,51 @@ mod tests {
             session_id: String::new(),
             caps: Vec::new(),
             last_rx_seq: 0,
+            stream_rx_seqs: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn saturated_domain_keeps_its_budget_but_does_not_block_another_stream() {
+        let (tx, mut rx) = link_channel(1, 3, DEFAULT_PRIORITY_PAYLOAD_THRESHOLD, 8);
+        let chunk = |id, n| Frame { stream_id: id, seq: n, ..Frame::new(FrameType::StreamChunk) };
+        for n in 1..=2 {
+            tx.try_send_bulk(chunk(1, n)).unwrap();
+        }
+        assert!(rx.try_recv_eligible(true, true, |f| f.stream_id != 1).is_none());
+        tx.try_send_bulk(chunk(3, 1)).unwrap();
+        assert!(tx.try_send_bulk(chunk(3, 2)).is_err(), "parked frames still own queue permits");
+        let (ready, _) = rx.recv_eligible(true, true, |f| f.stream_id != 1).await.unwrap();
+        assert_eq!(ready.stream_id, 3);
+        assert_eq!(rx.recv().await.unwrap().seq, 1);
+        assert_eq!(rx.recv().await.unwrap().seq, 2);
+    }
+
+    #[tokio::test]
+    async fn file_pacing_is_per_link_and_never_delays_control_replies() {
+        let (busy, mut rx) = link_channel_with_byte_limit(4, 8, 256 * 1024, 16, 8);
+        let (idle, _other) = link_channel_with_byte_limit(4, 8, 256 * 1024, 16, 8);
+        let chunk = Frame {
+            payload: vec![0; 65536].into(),
+            ..Frame::new(FrameType::StreamChunk)
+        };
+        busy.try_send_bulk(chunk.clone()).unwrap();
+        busy.try_send_bulk(chunk).unwrap();
+        for expected in [1, 3, 7] {
+            busy.pace_file().await;
+            assert_eq!(*busy.file_delay_ms.lock().await, expected);
+        }
+        idle.pace_file().await;
+        assert_eq!(*idle.file_delay_ms.lock().await, 0);
+        let held = busy.file_delay_ms.lock().await;
+        busy.try_send_high(Frame::new(FrameType::Resp)).unwrap();
+        assert_eq!(rx.try_recv().unwrap().frame_type, FrameType::Resp);
+        drop(held);
+        rx.try_recv().unwrap();
+        rx.try_recv().unwrap();
+        for expected in [3, 1, 0] {
+            busy.pace_file().await;
+            assert_eq!(*busy.file_delay_ms.lock().await, expected);
         }
     }
 
@@ -888,6 +1259,26 @@ mod tests {
         .await
         .unwrap()
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn full_control_queue_eventually_sends_only_latest_peer_snapshot() {
+        let (tx, mut rx) = link_channel(1, 2, 16, 2);
+        while tx.try_send_high(Frame::new(FrameType::Ping)).is_ok() {}
+        for version in 1..=20 {
+            tx.send_latest_peers(Frame::new(FrameType::PeerList).with_stream_id(version));
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while let Some(frame) = rx.recv().await {
+                if frame.frame_type == FrameType::PeerList {
+                    assert_eq!(frame.stream_id, 20);
+                    return;
+                }
+            }
+            panic!("link closed before delivering the latest snapshot");
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -928,6 +1319,53 @@ mod tests {
             }
         }
         sender.join().unwrap();
+    }
+
+    #[test]
+    fn same_transport_replacements_preserve_the_active_slot_and_ignore_late_closes() {
+        fn attach(reg: &mut PeerRegistry, id: u64, secondary: bool) {
+            let key = reg.link_key("p", TransportKind::Lan, id, secondary);
+            let (tx, _) = link_channel(8, 8, DEFAULT_PRIORITY_PAYLOAD_THRESHOLD, 8);
+            reg.register_path(
+                sample_hello("p", TransportKind::Lan),
+                key,
+                None,
+                tx,
+                CancellationToken::new(),
+            );
+        }
+        fn check(reg: &PeerRegistry, id: u64) {
+            assert_eq!(reg.active_link_with_transport("p").unwrap().0, id);
+            let all = reg.all_active_links(None);
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].1, id);
+            let targets = reg.links_for_peers(["p", "p"], None);
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].1, id);
+            assert_eq!(reg.list_peers()[0].transports, [TransportKind::Lan]);
+        }
+
+        let mut reg = PeerRegistry::new();
+        attach(&mut reg, 1, false);
+        attach(&mut reg, 2, true);
+        check(&reg, 1);
+        attach(&mut reg, 3, false);
+        assert!(matches!(
+            reg.unregister_link("p", &TransportKind::Lan, 1),
+            UnregisterOutcome::Noop
+        ));
+        check(&reg, 3);
+        reg.unregister_link("p", &TransportKind::Lan, 3);
+        check(&reg, 2);
+        attach(&mut reg, 4, false);
+        check(&reg, 2);
+        attach(&mut reg, 5, true);
+        assert!(matches!(
+            reg.unregister_link("p", &TransportKind::Lan, 2),
+            UnregisterOutcome::Noop
+        ));
+        check(&reg, 5);
+        assert_eq!(reg.force_remove_peer("p").len(), 2);
     }
 
     #[test]

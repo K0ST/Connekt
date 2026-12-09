@@ -8,12 +8,14 @@ data class TransportKind(val wireName: String) {
     val priority: Int
         get() = when (wireName) {
             "adb", "usbmux" -> 100
+            "aoa" -> 90
             "lan" -> 50
             "relay" -> 10
             else -> 25
         }
 
     companion object {
+        val AOA = TransportKind("aoa")
         val ADB = TransportKind("adb")
         val USBMUX = TransportKind("usbmux")
         val LAN = TransportKind("lan")

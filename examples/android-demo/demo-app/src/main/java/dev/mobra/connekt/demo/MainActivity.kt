@@ -98,11 +98,53 @@ class MainActivity : ComponentActivity() {
         handleLanIntent(intent, application as DemoApp)
     }
 
-    // Allow passing `--es lan_url ws://...` or `--ez clear_lan_cache true` via `adb shell am start` for testing.
+    // Allow passing `--es lan_url ws://...`, `--es pair_code ...`, `--ez pair_approval true`,
+    // `--ez forget_all_hubs true`, or `--ez clear_lan_cache true` via `adb shell am start` for testing.
     private fun handleLanIntent(intent: Intent?, app: DemoApp) {
+        if (intent?.getBooleanExtra("forget_all_hubs", false) == true) {
+            ConnektClient.transports.pairedHubIds().forEach { id ->
+                ConnektClient.transports.forgetHub(id)
+            }
+            app.recordLog(LogDirection.SYSTEM, "pairing", "lan", "Forgot all paired Hubs")
+        }
         if (intent?.getBooleanExtra("clear_lan_cache", false) == true) {
             ConnektClient.transports.clearLanCache()
             app.recordLog(LogDirection.SYSTEM, "transport", "lan", "Cleared cached LAN URLs")
+        }
+        intent?.getStringExtra("pair_code")?.takeIf { it.isNotBlank() }?.let { raw ->
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { ConnektClient.pairWithCode(raw) }
+                    .onSuccess { paired ->
+                        android.util.Log.i("ConnektDemoPair", "PAIR_OK method=${paired.method} hub=${paired.hubId}")
+                        app.recordLog(LogDirection.SYSTEM, "pairing", "lan", "Intent paired (${paired.method}) hub=${paired.hubId.take(12)}")
+                    }
+                    .onFailure { err ->
+                        android.util.Log.e("ConnektDemoPair", "PAIR_ERR ${err.message}")
+                        app.recordLog(LogDirection.ERROR, "pairing", "lan", "Intent pair failed: ${err.message}")
+                    }
+            }
+        }
+        if (intent?.getBooleanExtra("pair_approval", false) == true) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching {
+                    val hubs = ConnektClient.discoverHubs(3_000L)
+                    val target = hubs.firstOrNull { it.supportsApproval }
+                        ?: error("No approval-capable Hub discovered (found=${hubs.size})")
+                    ConnektClient.requestPairing(
+                        hub = target,
+                        onVerificationCode = { sas ->
+                            android.util.Log.i("ConnektDemoPair", "PAIR_SAS code=$sas hub=${target.hubId}")
+                            app.recordLog(LogDirection.SYSTEM, "pairing", "lan", "Approval SAS=$sas")
+                        },
+                    )
+                }.onSuccess { paired ->
+                    android.util.Log.i("ConnektDemoPair", "PAIR_OK method=${paired.method} hub=${paired.hubId}")
+                    app.recordLog(LogDirection.SYSTEM, "pairing", "lan", "Intent approved hub=${paired.hubId.take(12)}")
+                }.onFailure { err ->
+                    android.util.Log.e("ConnektDemoPair", "PAIR_ERR ${err.message}")
+                    app.recordLog(LogDirection.ERROR, "pairing", "lan", "Intent approval failed: ${err.message}")
+                }
+            }
         }
         intent?.getStringExtra("lan_url")?.takeIf { it.isNotBlank() }?.let { url ->
             ConnektClient.transports.connectLan(url)
@@ -241,11 +283,11 @@ private fun ConnektRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         val prev = prevActiveTransport
         if (active != null && active != prev) {
             when {
-                prev == TransportKind.ADB && active == TransportKind.LAN -> {
+                (prev == TransportKind.ADB || prev == TransportKind.AOA) && active == TransportKind.LAN -> {
                     Toast.makeText(ctx, "USB disconnected, switched to Wi-Fi", Toast.LENGTH_SHORT).show()
                     app.recordLog(LogDirection.SYSTEM, "transport", "lan", "USB disconnected -> switched to Wi-Fi")
                 }
-                prev == TransportKind.LAN && active == TransportKind.ADB -> {
+                prev == TransportKind.LAN && (active == TransportKind.ADB || active == TransportKind.AOA) -> {
                     Toast.makeText(ctx, "USB connected, switched to USB", Toast.LENGTH_SHORT).show()
                     app.recordLog(LogDirection.SYSTEM, "transport", "adb", "USB connected -> switched to USB")
                 }
@@ -264,13 +306,33 @@ private fun ConnektRoot(app: DemoApp, onDarkThemeChanged: (Boolean) -> Unit) {
         val c = ConnektTheme.colors
         if (showQrDialog) {
             QrConnectDialog(
-                initialUrl = ConnektClient.transports.cachedLanUrls().firstOrNull().orEmpty(),
+                initialUrl = "",
                 onDismiss = { showQrDialog = false },
-                onConnectUrl = { url ->
+                onConnectUrl = { payload ->
                     showQrDialog = false
-                    ConnektClient.transports.connectLan(url)
-                    app.recordLog(LogDirection.SYSTEM, "transport", "lan", "QR connectLan($url)")
-                    Toast.makeText(ctx, "Connecting over Wi-Fi...", Toast.LENGTH_SHORT).show()
+                    if (payload.startsWith("ws://") || payload.startsWith("wss://")) {
+                        ConnektClient.transports.connectLan(payload)
+                        app.recordLog(LogDirection.SYSTEM, "transport", "lan", "QR connectLan($payload)")
+                        Toast.makeText(ctx, "Connecting over Wi-Fi...", Toast.LENGTH_SHORT).show()
+                    } else {
+                        scope.launch {
+                            notify("Pairing wirelessly...")
+                            runCatching { ConnektClient.pairWithCode(payload) }
+                                .onSuccess { paired ->
+                                    app.recordLog(
+                                        LogDirection.SYSTEM,
+                                        "pairing",
+                                        "lan",
+                                        "Wireless paired (${paired.method}) hub=${paired.hubId.take(12)}",
+                                    )
+                                    notify("Paired with Hub (${paired.hubId.take(8)})")
+                                }
+                                .onFailure { err ->
+                                    app.recordLog(LogDirection.ERROR, "pairing", "lan", err.message ?: "Pairing failed")
+                                    notify(err.message ?: "Pairing failed")
+                                }
+                        }
+                    }
                 },
             )
         }

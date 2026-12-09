@@ -1,29 +1,36 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { ConnektError, HubControl } from "./control.ts";
+import { createNodeFiles, sidecarPublisher } from "./node-files.ts";
+import type { AndroidUsbConfig, PairingConfig, TransportPath } from "./hub.ts";
 
 export interface SpawnDaemonOptions {
+  /** Allowed transport paths in priority order (e.g. ["usb", "lan"], ["usb"], ["lan"]). */
+  transports?: readonly TransportPath[];
+  /** LAN pairing policy, allowed methods, and optional directory. */
+  pairing?: PairingConfig;
+  androidUsb?: AndroidUsbConfig;
   /** Use this executable instead of looking for the npm Hub and then connekt-hub on PATH. */
   binaryPath?: string;
   /** Listen address. Defaults to `"127.0.0.1:0"` for zero port conflicts. */
   listen?: string;
   appId?: string;
-  /** Disable ADB transport (useful in LAN-only or unit-test setups). */
-  noAdb?: boolean;
-  /** Disable iOS usbmuxd USB transport. */
-  noUsbmux?: boolean;
-  /** Disable LAN WebSocket `/ws` endpoint. */
-  noLanWs?: boolean;
-  /** Disable UDP broadcast discovery beacons. */
-  noUdpDiscovery?: boolean;
-  /** Disable Bonjour/mDNS discovery advertising. */
-  noBonjour?: boolean;
-  /** Override device reverse port (default 19527). */
+  /** Override device reverse port (default derived from appId or 19527). */
   adbReversePort?: number;
-  /** Startup readiness timeout in milliseconds (default 10000). */
+  /** Override iOS usbmux port range [start, end]. */
+  usbmuxPortRange?: readonly [number, number];
+  /** Override UDP LAN discovery broadcast port (default 19528). */
+  lanDiscoveryPort?: number;
+  /** Enable UDP discovery beacons (default true). */
+  enableUdpDiscovery?: boolean;
+  /** Enable Bonjour/mDNS discovery advertising (default true). */
+  enableBonjour?: boolean;
+  /** Maximum startup wait in milliseconds (180000 on macOS, 10000 elsewhere). */
   startupTimeoutMs?: number;
-  defaultTimeoutMs?: number;
+  /** Default RPC request timeout in milliseconds (default 5000). */
+  requestTimeoutMs?: number;
   /** Optional bearer token passed via `--auth-token` and forwarded to `HubControl`. */
   token?: string;
 }
@@ -31,13 +38,15 @@ export interface SpawnDaemonOptions {
 export interface DaemonReadyInfo {
   event: "ready";
   version: string;
-  web_ui?: boolean;
   addr: string;
   http_url: string;
   api_url: string;
   control_ws_url: string;
   device_ws_url: string;
   lan_urls?: string[];
+  paired_lan_enabled?: boolean;
+  paired_lan_urls?: string[];
+  pairing_mode?: "required" | "optional";
   adb_enabled: boolean;
   usbmux_enabled?: boolean;
   lan_ws_enabled: boolean;
@@ -45,6 +54,7 @@ export interface DaemonReadyInfo {
   bonjour_enabled?: boolean;
   auth_token?: string;
   app_id?: string;
+  local_file_publish_v1?: boolean;
   adb_reverse_port?: number;
   usbmux_port_range?: [number, number];
 }
@@ -156,25 +166,50 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
   const args: string[] = ["--listen", options.listen ?? "127.0.0.1:0", "--ready-json"];
   const appId = options.appId?.trim();
   if (appId) args.push("--app-id", appId);
-  if (options.noAdb) args.push("--no-adb");
-  if (options.noUsbmux) args.push("--no-usbmux");
-  if (options.noLanWs) args.push("--no-lan-ws");
-  if (options.noUdpDiscovery) args.push("--no-udp-discovery");
-  if (options.noBonjour) args.push("--no-bonjour");
+  if (options.transports !== undefined) {
+    args.push("--transports", options.transports.join(","));
+  }
+  if (options.pairing?.mode !== undefined) {
+    args.push("--pairing-mode", options.pairing.mode);
+  }
+  if (options.pairing?.methods !== undefined) {
+    args.push("--pairing-methods", options.pairing.methods.join(","));
+  }
+  if (options.pairing?.dir !== undefined) {
+    if (!options.pairing.dir.trim()) throw new ConnektError("INVALID_REQUEST", "Expected a pairing directory");
+    args.push("--pairing-dir", resolve(options.pairing.dir));
+  }
+  if (options.androidUsb !== undefined) {
+    args.push("--android-usb", JSON.stringify(options.androidUsb));
+  }
+  if (options.enableUdpDiscovery === false) args.push("--no-udp-discovery");
+  if (options.enableBonjour === false) args.push("--no-bonjour");
+  if (options.lanDiscoveryPort !== undefined) {
+    args.push("--discovery-port", String(options.lanDiscoveryPort));
+  }
   if (options.adbReversePort !== undefined) {
     args.push("--adb-reverse-port", String(options.adbReversePort));
+  }
+  if (options.usbmuxPortRange !== undefined) {
+    args.push("--usbmux-port-start", String(options.usbmuxPortRange[0]));
+    args.push("--usbmux-port-end", String(options.usbmuxPortRange[1]));
   }
   const explicitToken = options.token?.trim();
   if (explicitToken) {
     args.push("--auth-token", explicitToken);
   }
 
+  const launchDirectory = process.cwd();
+  const launchEnvironment = { ...process.env };
   const child = spawn(binary, args, {
-    stdio: ["ignore", "pipe", "pipe"],
+    cwd: launchDirectory,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...launchEnvironment, CONNEKT_MANAGED_STDIN: "1" },
   });
   trackChild(child);
 
-  const timeoutMs = options.startupTimeoutMs ?? 10_000;
+  // macOS may inspect a newly installed executable before it reaches main().
+  const timeoutMs = options.startupTimeoutMs ?? (process.platform === "darwin" ? 180_000 : 10_000);
   const deadline = Date.now() + Math.max(1, timeoutMs);
   let timedOut = false;
   let stderrBuf = "";
@@ -283,10 +318,12 @@ export async function spawnDaemon(options: SpawnDaemonOptions = {}): Promise<Man
     }
     client = new HubControl({
       baseUrl: ready.http_url,
-      defaultTimeoutMs: options.defaultTimeoutMs,
+      defaultTimeoutMs: options.requestTimeoutMs,
       appId: appId || ready.app_id,
       token: explicitToken || ready.auth_token,
-    });
+    }, ready.local_file_publish_v1 === true
+      ? createNodeFiles(sidecarPublisher(binary, launchDirectory, launchEnvironment))
+      : undefined);
   } catch (err) {
     child.stderr.off("data", onStderr);
     await terminateChild(child, true);

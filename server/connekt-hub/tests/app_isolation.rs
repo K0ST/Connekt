@@ -1,3 +1,5 @@
+mod common;
+
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::process::Stdio;
@@ -16,8 +18,8 @@ fn hub_command(args: &[&str]) -> Command {
         }
     }
     cmd.args([
-        "--no-adb",
-        "--no-usbmux",
+        "--transports",
+        "lan",
         "--no-udp-discovery",
         "--no-bonjour",
         "--ready-json",
@@ -34,9 +36,9 @@ async fn start(args: &[&str]) -> (Child, Value) {
     let mut child = hub_command(args).spawn().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
-    timeout(WAIT, output.read_line(&mut line))
+    timeout(common::READY_TIMEOUT, output.read_line(&mut line))
         .await
-        .unwrap()
+        .expect("Hub did not report readiness before the startup deadline")
         .unwrap();
     let ready: Value = serde_json::from_str(&line).expect("expected a ready event");
     assert_eq!(ready["event"], "ready");

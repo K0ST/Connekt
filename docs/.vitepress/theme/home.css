@@ -143,6 +143,7 @@
 .ck-link svg { width: 19px; height: 19px; }
 .ck-examples .ck-section-head { margin-bottom: 10px; }
 .ck-instruction { color: var(--muted); margin-bottom: 26px; }
+.ck-instruction a { white-space: nowrap; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .ck-operations {
   display: flex;
   padding: 4px;
@@ -208,13 +209,14 @@
   font: 400 clamp(13px, 1.08vw, 15px)/1.8 var(--vp-font-family-mono);
 }
 .ck-editor pre:focus-visible { outline: 2px solid #ff905f; outline-offset: -3px; }
-.ck-editor code { font: inherit; }
+.ck-editor code { font: inherit; font-variant-ligatures: none; }
 .ck-tc { color: #a7a9b3; }
 .ck-tk, .ck-tt { color: #ff905f; }
 .ck-ts { color: #a8e4bf; }
 .ck-tf { color: #b4cffa; }
 
 @media (max-width: 1120px) {
+  .ck-operations button { padding-inline: 12px; }
   .ck-copy { min-width: 32px; margin-right: -6px; }
   .ck-copy span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .ck-langs button { gap: 5px; font-size: 13px; }
@@ -257,6 +259,10 @@
   .ck-langs { gap: 16px; }
   .ck-langs button { height: 46px; }
   .ck-link { margin-top: 6px; }
+}
+@media (max-width: 440px) {
+  .ck-operations { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .ck-operations button { font-size: 13px; }
 }
 @media (max-width: 370px) {
   .ck-wrap { width: calc(100% - 32px); }

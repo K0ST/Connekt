@@ -1,5 +1,6 @@
 package dev.mobra.connekt.transport
 
+import dev.mobra.connekt.internal.HubPairing
 import android.os.Build
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ErrorCode
@@ -27,16 +28,20 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+import java.security.cert.CertificateException
 
 /**
  * Minimal, zero-dependency RFC 6455 WebSocket binary connection compatible with Android API 21+
  * and standard JVM unit tests. Supports both `ws://` and `wss://` endpoints.
  */
-internal class WebSocketFrameConnection private constructor(
+internal class WebSocketFrameConnection internal constructor(
     private val socket: Socket,
     override val transport: TransportKind,
-    private val maxPayloadLen: Int,
-    val url: String,
+    private val maxPayloadLen: Int = ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN,
+    override val url: String = "",
+    val verifiedPin: String? = null,
 ) : FrameConnection {
     private val input = BufferedInputStream(socket.getInputStream())
     private val output = BufferedOutputStream(socket.getOutputStream())
@@ -130,6 +135,88 @@ internal class WebSocketFrameConnection private constructor(
         writeWsFrame(OPCODE_BINARY, encoded)
     }
 
+    /** Sends an RFC 6455 UTF-8 text message (used by the `/pair` JSON wireless pairing handshake). */
+    fun writeText(text: String) {
+        writeWsFrame(OPCODE_TEXT, text.toByteArray(Charsets.UTF_8))
+    }
+
+    /** Sends a WebSocket Ping keepalive frame. */
+    fun writePing(data: ByteArray = ByteArray(0)) {
+        writeWsFrame(OPCODE_PING, data.copyOf())
+    }
+
+    /** Reads the next UTF-8 text message (handling control frames and fragmentation). */
+    fun readText(maxBytes: Int = 16 * 1024): String? {
+        var fragmentBuffer: ByteArrayOutputStream? = null
+        while (true) {
+            val b0 = input.read()
+            if (b0 < 0) return null
+            val b1 = input.read()
+            if (b1 < 0) throw EOFException("Unexpected EOF in WebSocket frame header")
+
+            val fin = (b0 and 0x80) != 0
+            val opcode = b0 and 0x0F
+            val masked = (b1 and 0x80) != 0
+            var payloadLen = (b1 and 0x7F).toLong()
+
+            if (payloadLen == 126L) {
+                val h = readByteOrEof(input)
+                val l = readByteOrEof(input)
+                payloadLen = ((h shl 8) or l).toLong()
+            } else if (payloadLen == 127L) {
+                payloadLen = 0L
+                for (i in 0 until 8) {
+                    payloadLen = (payloadLen shl 8) or readByteOrEof(input).toLong()
+                }
+            }
+
+            val remaining = when (opcode) {
+                OPCODE_TEXT -> {
+                    if (fragmentBuffer != null) throw IOException("Expected WebSocket continuation frame")
+                    maxBytes.toLong()
+                }
+                OPCODE_CONTINUATION -> maxBytes.toLong() - (fragmentBuffer?.size()
+                    ?: throw IOException("Unexpected WebSocket continuation frame"))
+                OPCODE_PING, OPCODE_PONG, OPCODE_CLOSE -> 125L
+                else -> throw IOException("Unsupported WebSocket opcode in text stream: 0x${opcode.toString(16)}")
+            }
+            if (payloadLen < 0L || payloadLen > remaining) {
+                close()
+                throw IOException("WebSocket text message exceeds limit")
+            }
+
+            val maskKey = if (masked) ByteArray(4).also { readFully(input, it) } else null
+            val data = ByteArray(payloadLen.toInt())
+            if (data.isNotEmpty()) {
+                readFully(input, data)
+                if (maskKey != null) {
+                    for (i in data.indices) {
+                        data[i] = (data[i].toInt() xor maskKey[i and 3].toInt()).toByte()
+                    }
+                }
+            }
+
+            when (opcode) {
+                OPCODE_CLOSE -> {
+                    runCatching { writeWsFrame(OPCODE_CLOSE, ByteArray(0)) }
+                    return null
+                }
+                OPCODE_PING -> runCatching { writeWsFrame(OPCODE_PONG, data) }
+                OPCODE_PONG -> Unit
+                OPCODE_TEXT -> {
+                    if (fin) return String(data, Charsets.UTF_8)
+                    fragmentBuffer = ByteArrayOutputStream(data.size).apply { write(data) }
+                }
+                OPCODE_CONTINUATION -> {
+                    val buf = fragmentBuffer
+                        ?: throw IOException("Unexpected WebSocket continuation frame")
+                    buf.write(data)
+                    if (fin) return String(buf.toByteArray(), Charsets.UTF_8)
+                }
+            }
+        }
+    }
+
     override fun close() {
         // Tear down the underlying socket immediately without acquiring writeLock so a stalled
         // writeFrame() is unblocked right away instead of deadlocking stop()/disconnect.
@@ -176,16 +263,14 @@ internal class WebSocketFrameConnection private constructor(
     companion object {
         private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         private const val OPCODE_CONTINUATION = 0x0
+        private const val OPCODE_TEXT = 0x1
         private const val OPCODE_BINARY = 0x2
         private const val OPCODE_CLOSE = 0x8
         private const val OPCODE_PING = 0x9
         private const val OPCODE_PONG = 0xA
 
-        internal fun fromSocketForTest(
-            socket: Socket,
-            transport: TransportKind,
-            maxPayloadLen: Int = ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN,
-        ): WebSocketFrameConnection = WebSocketFrameConnection(socket, transport, maxPayloadLen, "")
+        internal class HttpUpgradeException(val statusCode: Int, val statusLine: String) :
+            IOException("WebSocket upgrade failed: $statusLine")
 
         /**
          * Opens a TCP (or TLS for `wss://`) socket, performs TLS certificate hostname verification
@@ -200,6 +285,8 @@ internal class WebSocketFrameConnection private constructor(
             maxPayloadLen: Int = ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN,
             sslSocketFactory: SSLSocketFactory? = null,
             hostnameVerifier: HostnameVerifier? = null,
+            pinnedCertificates: Set<String>? = null,
+            capturePeerCertificate: Boolean = false,
         ): WebSocketFrameConnection {
             val uri = URI(url)
             val scheme = uri.scheme?.lowercase(Locale.US)
@@ -210,6 +297,9 @@ internal class WebSocketFrameConnection private constructor(
                 else -> throw IllegalArgumentException("Unsupported WebSocket scheme: $scheme")
             }
 
+            require(pinnedCertificates == null || (isTls && pinnedCertificates.isNotEmpty()))
+            require(!capturePeerCertificate || (isTls && pinnedCertificates == null))
+            var verifiedPin: String? = null
             val host = uri.host ?: throw IllegalArgumentException("Missing host in URL: $url")
             val connectHost = stripIpv6Brackets(host)
             val port = if (uri.port > 0) uri.port else if (isTls) 443 else 80
@@ -227,7 +317,12 @@ internal class WebSocketFrameConnection private constructor(
                     base.tcpNoDelay = true
                     if (readTimeoutMs > 0) base.soTimeout = readTimeoutMs
                     base.connect(InetSocketAddress(connectHost, port), connectTimeoutMs)
-                    val factory = sslSocketFactory ?: (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                    val factory = when {
+                        pinnedCertificates != null -> pinnedFactory(pinnedCertificates)
+                        capturePeerCertificate -> capturingFactory()
+                        sslSocketFactory != null -> sslSocketFactory
+                        else -> SSLSocketFactory.getDefault() as SSLSocketFactory
+                    }
                     val wrapped = factory.createSocket(base, connectHost, port, true)
                     wrapped as? SSLSocket
                         ?: throw SSLPeerUnverifiedException("Expected SSLSocket for wss:// connection")
@@ -236,13 +331,21 @@ internal class WebSocketFrameConnection private constructor(
                     throw e
                 }
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    if (pinnedCertificates == null && !capturePeerCertificate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         val params = sslSocket.sslParameters
                         params.endpointIdentificationAlgorithm = "HTTPS"
                         sslSocket.sslParameters = params
                     }
                     sslSocket.startHandshake()
-                    if (!verifyTlsHostname(connectHost, sslSocket.session, hostnameVerifier)) {
+                    if (pinnedCertificates != null) {
+                        val leaf = sslSocket.session.peerCertificates.first()
+                        verifiedPin = HubPairing.sha256(leaf.encoded)
+                        if (verifiedPin !in pinnedCertificates) throw SSLPeerUnverifiedException("Unpaired Hub certificate")
+                    } else if (capturePeerCertificate) {
+                        val leaf = sslSocket.session.peerCertificates.firstOrNull()
+                            ?: throw SSLPeerUnverifiedException("Missing Hub TLS certificate")
+                        verifiedPin = HubPairing.sha256(leaf.encoded)
+                    } else if (!verifyTlsHostname(connectHost, sslSocket.session, hostnameVerifier)) {
                         throw SSLPeerUnverifiedException(
                             "TLS certificate hostname verification failed for host '$connectHost'",
                         )
@@ -267,11 +370,41 @@ internal class WebSocketFrameConnection private constructor(
 
             try {
                 performClientHandshake(socket, hostHeader, target)
-                return WebSocketFrameConnection(socket, transport, maxPayloadLen, url)
+                return WebSocketFrameConnection(socket, transport, maxPayloadLen, url, verifiedPin)
             } catch (e: Throwable) {
                 runCatching { socket.close() }
                 throw e
             }
+        }
+
+        // The USB-provisioned identity remains valid when DHCP changes the Hub's address.
+        private fun pinnedFactory(pins: Set<String>): SSLSocketFactory {
+            val trust = object : X509TrustManager {
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+                    throw CertificateException("Client certificates are not supported")
+                }
+                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                    val leaf = chain.firstOrNull() ?: throw CertificateException("Missing Hub certificate")
+                    if (HubPairing.sha256(leaf.encoded) !in pins) throw CertificateException("Unpaired Hub certificate")
+                }
+            }
+            return SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
+        }
+
+        // Used exclusively for unpinned `/pair` handshakes where CPace-X25519 or commit-reveal SAS
+        // cryptographically authenticates the captured leaf certificate SHA-256.
+        private fun capturingFactory(): SSLSocketFactory {
+            val trust = object : X509TrustManager {
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+                    throw CertificateException("Client certificates are not supported")
+                }
+                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                    if (chain.isEmpty()) throw CertificateException("Missing Hub certificate")
+                }
+            }
+            return SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
         }
 
         private fun verifyTlsHostname(
@@ -325,7 +458,8 @@ internal class WebSocketFrameConnection private constructor(
             val lines = headerText.split("\r\n")
             val statusLine = lines.firstOrNull().orEmpty()
             if (!statusLine.startsWith("HTTP/1.1 101")) {
-                throw IOException("WebSocket upgrade failed: $statusLine")
+                val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+                throw HttpUpgradeException(code, statusLine)
             }
 
             var acceptHeader: String? = null

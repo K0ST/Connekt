@@ -17,49 +17,80 @@ final class NoOpContractTests: XCTestCase {
         func error(_ message: String, error: Error?) {}
     }
 
+    func testNoOpConnectionPolicyAndDiagnostics() throws {
+        var cfg = ConnektConfig()
+        XCTAssertNil(cfg.transports)
+        cfg.transports = [.lan]
+        cfg.lan = LanConfig(url: "wss://127.0.0.1:9527/ws")
+        cfg.pairing = PairingConfig(mode: .optional, methods: [])
+        XCTAssertEqual(cfg.transports, [.lan])
+        XCTAssertEqual(cfg.pairing?.mode, .optional)
+        let client = ConnektClient.start(config: cfg)
+        let snapshot: ConnectionInfo = client.connection
+        XCTAssertEqual(snapshot, ConnektClient.connection)
+        XCTAssertNil(snapshot.active)
+        XCTAssertTrue(snapshot.standby.isEmpty)
+        XCTAssertTrue(snapshot.paths.isEmpty)
+        XCTAssertEqual(snapshot.status, "disconnected")
+        let samplePath = PathInfo(transport: "usbmux", group: "usb", healthy: true, rttMs: 2)
+        XCTAssertEqual(samplePath.group, "usb")
+
+        final class SnapshotBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var values: [ConnectionInfo] = []
+            func append(_ info: ConnectionInfo) { lock.withLock { values.append(info) } }
+            func all() -> [ConnectionInfo] { lock.withLock { values } }
+        }
+        let instanceSnapshots = SnapshotBox()
+        client.onConnectionChanged { instanceSnapshots.append($0) }.cancel()
+        XCTAssertEqual(instanceSnapshots.all(), [snapshot])
+
+        let staticSnapshots = SnapshotBox()
+        ConnektClient.onConnectionChanged { staticSnapshots.append($0) }.cancel()
+        XCTAssertEqual(staticSnapshots.all(), [snapshot])
+    }
+
     func testNoOpConfigParityCoversAllFieldsAndDefaults() {
         var cfg = ConnektConfig()
-        XCTAssertTrue(cfg.enableUsb)
         XCTAssertNil(cfg.appId)
+        XCTAssertNil(cfg.appName)
+        XCTAssertNil(cfg.transports)
+        XCTAssertNil(cfg.lan)
+        XCTAssertNil(cfg.pairing)
+        XCTAssertEqual(cfg.requestTimeoutMs, 5_000)
+        XCTAssertNil(cfg.advanced.usbPortRange)
+        XCTAssertTrue(cfg.advanced.enableLanDiscovery)
+        XCTAssertTrue(cfg.advanced.rememberLastLanUrl)
+        XCTAssertEqual(cfg.advanced.maxReconnectDelayMs, 5_000)
+        XCTAssertEqual(cfg.advanced.handshakeTimeoutMs, 5_000)
+        XCTAssertEqual(cfg.advanced.readTimeoutMs, 35_000)
+        XCTAssertEqual(cfg.advanced.sessionResumeTimeoutMs, 10_000)
+        XCTAssertEqual(cfg.advanced.replayMaxBytes, 4 * 1024 * 1024)
+        XCTAssertEqual(cfg.advanced.ackStallTimeoutMs, 800)
+
         cfg.appId = "  com.example.productA\n"
         XCTAssertEqual(cfg.appId, "com.example.productA")
-        XCTAssertEqual(cfg.usbPortRange, 34191...34200)
         cfg.appId = " "
         XCTAssertNil(cfg.appId)
-        XCTAssertEqual(cfg.usbPortRange, 19530...19539)
-        XCTAssertFalse(cfg.enableLan)
-        XCTAssertEqual(cfg.lanAutoSwitch, .hotStandby)
-        XCTAssertNil(cfg.lanServerUrl)
-        XCTAssertTrue(cfg.enableLanDiscovery)
-        XCTAssertTrue(cfg.rememberLastLanUrl)
-        XCTAssertNil(cfg.appName)
-        XCTAssertEqual(cfg.maxReconnectDelayMs, 5_000)
-        XCTAssertEqual(cfg.handshakeTimeoutMs, 5_000)
-        XCTAssertEqual(cfg.defaultRequestTimeoutMs, 5_000)
-        XCTAssertEqual(cfg.readTimeoutMs, 35_000)
-        XCTAssertEqual(cfg.sessionResumeTimeoutMs, 10_000)
-        XCTAssertEqual(cfg.replayMaxBytes, 4 * 1024 * 1024)
-        XCTAssertEqual(cfg.ackStallTimeoutMs, 800)
 
         // Assign every single public config field as a real production consumer would.
-        cfg.enableUsb = false
-        cfg.usbPortRange = 19540...19549
         cfg.appId = "com.example.productB"
-        XCTAssertEqual(cfg.usbPortRange, 19540...19549)
-        cfg.enableLan = true
-        cfg.lanAutoSwitch = .manualOnly
-        cfg.lanServerUrl = "ws://127.0.0.1:9527/ws"
-        cfg.enableLanDiscovery = false
-        cfg.rememberLastLanUrl = false
         cfg.appName = "ReleaseApp"
-        cfg.maxReconnectDelayMs = 2_000
-        cfg.handshakeTimeoutMs = 3_000
-        cfg.defaultRequestTimeoutMs = 4_000
-        cfg.readTimeoutMs = 20_000
-        cfg.sessionResumeTimeoutMs = 15_000
-        cfg.replayMaxBytes = 8 * 1024 * 1024
-        cfg.ackStallTimeoutMs = 1_500
-        cfg.logger = CustomNoOpLogger()
+        cfg.transports = [.lan, .usb]
+        cfg.lan = LanConfig(url: "ws://127.0.0.1:9527/ws")
+        cfg.pairing = PairingConfig(mode: .optional, methods: [.usb])
+        cfg.requestTimeoutMs = 4_000
+        cfg.advanced.usbPortRange = 19540...19549
+        XCTAssertEqual(cfg.advanced.usbPortRange, 19540...19549)
+        cfg.advanced.enableLanDiscovery = false
+        cfg.advanced.rememberLastLanUrl = false
+        cfg.advanced.maxReconnectDelayMs = 2_000
+        cfg.advanced.handshakeTimeoutMs = 3_000
+        cfg.advanced.readTimeoutMs = 20_000
+        cfg.advanced.sessionResumeTimeoutMs = 15_000
+        cfg.advanced.replayMaxBytes = 8 * 1024 * 1024
+        cfg.advanced.ackStallTimeoutMs = 1_500
+        cfg.advanced.logger = CustomNoOpLogger()
 
         let client = ConnektClient(config: cfg)
         client.start()
@@ -76,13 +107,14 @@ final class NoOpContractTests: XCTestCase {
         XCTAssertEqual(defaultStreamChunkSize, 64 * 1024)
 
         XCTAssertEqual(TransportKind.adb.priority, 100)
+        XCTAssertEqual(TransportKind.aoa.priority, 90)
         XCTAssertEqual(TransportKind.usbmux.priority, 100)
         XCTAssertEqual(TransportKind.lan.priority, 50)
         XCTAssertEqual(TransportKind.relay.priority, 10)
         XCTAssertEqual(TransportKind("custom").priority, 25)
         XCTAssertEqual(TransportKind.lan.description, "lan")
 
-        XCTAssertEqual(ErrorCode.allCases.count, 8)
+        XCTAssertEqual(ErrorCode.allCases.count, 14)
         XCTAssertEqual(ErrorCode.fromWire("STREAM_REJECTED"), .streamRejected)
         XCTAssertEqual(ErrorCode.fromWire("BOGUS"), .internalError)
         XCTAssertEqual(ConnektError(.peerOffline, "offline").errorDescription, "[PEER_OFFLINE] offline")
@@ -134,18 +166,18 @@ final class NoOpContractTests: XCTestCase {
 
     func testNoOpMirrorsFullPublicApi() async {
         var explicitConfig = ConnektConfig()
-        explicitConfig.sessionResumeTimeoutMs = 5_000
-        explicitConfig.replayMaxBytes = 512 * 1024
-        explicitConfig.ackStallTimeoutMs = 500
+        explicitConfig.advanced.sessionResumeTimeoutMs = 5_000
+        explicitConfig.advanced.replayMaxBytes = 512 * 1024
+        explicitConfig.advanced.ackStallTimeoutMs = 500
         let client = ConnektClient.start(config: explicitConfig)
         XCTAssertTrue(client === ConnektClient.start())
 
         ConnektClient.start { cfg in
-            cfg.enableLan = true
-            cfg.lanAutoSwitch = .onUsbDisconnect
-            cfg.sessionResumeTimeoutMs = 10_000
-            cfg.replayMaxBytes = 4 * 1024 * 1024
-            cfg.ackStallTimeoutMs = 800
+            cfg.transports = [.usb, .lan]
+            cfg.pairing = PairingConfig(mode: .optional)
+            cfg.advanced.sessionResumeTimeoutMs = 10_000
+            cfg.advanced.replayMaxBytes = 4 * 1024 * 1024
+            cfg.advanced.ackStallTimeoutMs = 800
         }
         XCTAssertEqual(ConnektClient.peerId, "noop")
         XCTAssertFalse(ConnektClient.isConnected)
@@ -157,6 +189,22 @@ final class NoOpContractTests: XCTestCase {
             observedStates.append(state)
         }
         XCTAssertEqual(observedStates, [.disconnected])
+
+        var observedConnections: [ConnectionInfo] = []
+        for await info in ConnektClient.connectionStream {
+            observedConnections.append(info)
+        }
+        XCTAssertEqual(observedConnections, [ConnektClient.connection])
+
+        let closureClient = ConnektClient { cfg in
+            cfg.appId = "noop-closure"
+            cfg.requestTimeoutMs = 2_500
+        }
+        var instanceConnections: [ConnectionInfo] = []
+        for await info in closureClient.connectionStream {
+            instanceConnections.append(info)
+        }
+        XCTAssertEqual(instanceConnections, [closureClient.connection])
 
         var observedPeers: [[PeerInfo]] = []
         for await peers in ConnektClient.peersStream {
@@ -206,12 +254,13 @@ final class NoOpContractTests: XCTestCase {
             { try await ch.broadcast(Data("hi".utf8)) },
             { try await ch.broadcast(Payload.of("hi")) },
         ]
+        let expectedOffline = ConnektError(.peerOffline, "ConnektClientNoOp is offline")
         for op in sendChecks {
             do {
                 try await op()
                 XCTFail("Expected peerOffline from ConnektClientNoOp")
             } catch let err as ConnektError {
-                XCTAssertEqual(err.code, .peerOffline)
+                XCTAssertEqual(err, expectedOffline)
             } catch {
                 XCTFail("Unexpected error: \(error)")
             }
@@ -234,7 +283,7 @@ final class NoOpContractTests: XCTestCase {
                 _ = try await op()
                 XCTFail("Expected peerOffline from ConnektClientNoOp")
             } catch let err as ConnektError {
-                XCTAssertEqual(err.code, .peerOffline)
+                XCTAssertEqual(err, expectedOffline)
             } catch {
                 XCTFail("Unexpected error: \(error)")
             }
@@ -265,6 +314,39 @@ final class NoOpContractTests: XCTestCase {
             }
         }
 
+        XCTAssertTrue(ConnektClient.transports.pairedHubIds().isEmpty)
+        XCTAssertFalse(ConnektClient.transports.forgetHub("computer"))
+        do {
+            let discovered: [DiscoveredHubInfo] = try await ConnektClient.discoverHubs(timeoutMs: 50)
+            XCTAssertTrue(discovered.isEmpty)
+        } catch {
+            XCTFail("Unexpected error from discoverHubs: \(error)")
+        }
+        do {
+            let _: PairedHub = try await ConnektClient.pairWithCode("123456")
+            XCTFail("Expected peerOffline from ConnektClientNoOp")
+        } catch let err as ConnektError {
+            XCTAssertEqual(err, expectedOffline)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        do {
+            let hub = DiscoveredHubInfo(
+                hubId: "h1",
+                name: "Test Hub",
+                urls: ["wss://127.0.0.1:9528/ws"],
+                pairingMethods: [.approval],
+                alreadyPaired: false
+            )
+            XCTAssertTrue(hub.supportsApproval)
+            XCTAssertFalse(hub.supportsCode)
+            let _: PairedHub = try await ConnektClient.requestPairing(hub: hub) { _ in }
+            XCTFail("Expected peerOffline from ConnektClientNoOp")
+        } catch let err as ConnektError {
+            XCTAssertEqual(err, expectedOffline)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
         ConnektClient.transports.connectLan("ws://127.0.0.1:9527/ws")
         XCTAssertTrue(ConnektClient.transports.cachedLanUrls().isEmpty)
         ConnektClient.transports.disconnectLan()
@@ -277,5 +359,65 @@ final class NoOpContractTests: XCTestCase {
         sub5.cancel()
         sub6.cancel()
         ConnektClient.stop()
+    }
+}
+
+extension NoOpContractTests {
+    func testFileAPIDoesNotTouchTheFilesystem() async throws {
+        let ch = ConnektClient.channel("files")
+        let nonexistent = URL(fileURLWithPath: "/nonexistent")
+        let sub = ch.onFile { file in
+            let _: [String: String] = file.meta
+            let _: URL = try await file.save()
+            let _: URL = try await file.saveTo(nonexistent)
+            let _: URL = try await file.saveAs(nonexistent)
+            await file.reject()
+        }
+        sub.cancel()
+        do {
+            let receipt = FileReceipt(id: "f1", name: "a.bin", size: 42, sha256: "abc")
+            XCTAssertEqual(receipt, FileReceipt(id: "f1", name: "a.bin", size: 42, sha256: "abc"))
+            let savedResult = FileResult(peerId: "p1", status: .saved, receipt: receipt, error: nil)
+            XCTAssertEqual(savedResult, FileResult(peerId: "p1", status: .saved, receipt: receipt))
+            let failedResult = FileResult(peerId: "p2", status: .failed, error: ConnektError(.peerOffline, "offline"))
+            XCTAssertNotEqual(savedResult, failedResult)
+            XCTAssertEqual(FileProgress.Stage.sending.rawValue, "sending")
+
+            var options = FileSendOptions(meta: ["a": "b"], maxBytesPerSec: 128_000, onProgress: { $0.cancel() })
+            XCTAssertNil(options.id)
+            XCTAssertEqual(options.maxBytesPerSec, 128_000)
+            options.maxBytesPerSec = 0
+            XCTAssertEqual(options.maxBytesPerSec, 0)
+            XCTAssertNil(FileSendOptions().maxBytesPerSec)
+            XCTAssertEqual(FileSendOptions(id: "selected").id, "selected")
+            let trailing = FileSendOptions(maxBytesPerSec: 64_000) { $0.cancel() }
+            XCTAssertEqual(trailing.maxBytesPerSec, 64_000)
+            _ = try await ch.sendFileTo(["a", "b"], nonexistent, options: options)
+            XCTFail("No-op must not claim to save a file")
+        } catch let error as ConnektError {
+            XCTAssertEqual(error, ConnektError(.peerOffline, "ConnektClientNoOp is offline"))
+        }
+    }
+}
+
+
+extension NoOpContractTests {
+    func testCustomTransportAndLatestPeersAPI() async {
+        final class InactiveConnection: ConnektFrameConnection {
+            func start(onFrame: @escaping @Sendable (Data) -> Void, onClose: @escaping @Sendable () -> Void) throws { XCTFail("Offline SDK started a driver") }
+            func write(_ frame: Data, completion: @escaping @Sendable (Result<Void, Error>) -> Void) { XCTFail("Offline SDK wrote to a driver") }
+            func close() { XCTFail("Offline SDK closed a caller-owned driver") }
+        }
+        let client = ConnektClient()
+        let driver = InactiveConnection()
+        XCTAssertThrowsError(try client.attachTransport(driver, name: "radio")) {
+            XCTAssertEqual($0 as? ConnektError, ConnektError(.peerOffline, "ConnektClientNoOp is offline"))
+        }
+        XCTAssertThrowsError(try ConnektClient.attachTransport(driver, name: "radio")) {
+            XCTAssertEqual($0 as? ConnektError, ConnektError(.peerOffline, "ConnektClientNoOp is offline"))
+        }
+        var iterator = client.latestPeersStream.makeAsyncIterator()
+        let snapshot = await iterator.next()
+        XCTAssertEqual(snapshot?.count, 0)
     }
 }

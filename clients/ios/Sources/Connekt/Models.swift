@@ -1,6 +1,6 @@
 import Foundation
 
-/// Underlying physical/network transport kind with built-in priority (`adb/usbmux > lan > custom > relay`).
+/// Underlying physical/network transport kind with built-in priority (`adb/usbmux > aoa > lan > custom > relay`).
 public struct TransportKind: Hashable, Sendable, CustomStringConvertible {
     public let wireName: String
 
@@ -12,6 +12,8 @@ public struct TransportKind: Hashable, Sendable, CustomStringConvertible {
         switch wireName {
         case "adb", "usbmux":
             return 100
+        case "aoa":
+            return 90
         case "lan":
             return 50
         case "relay":
@@ -26,6 +28,8 @@ public struct TransportKind: Hashable, Sendable, CustomStringConvertible {
     }
 
     public static let adb = TransportKind("adb")
+    /// Android accessory connection reported in another peer's metadata.
+    public static let aoa = TransportKind("aoa")
     public static let usbmux = TransportKind("usbmux")
     public static let lan = TransportKind("lan")
     public static let relay = TransportKind("relay")

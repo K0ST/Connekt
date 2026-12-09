@@ -1,18 +1,24 @@
 """Start and stop the Hub owned by this application."""
 
 import json
+import os
+from pathlib import Path
 import queue
 import signal
 import subprocess
+import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ._control import ControlConnection, ConnektError
 
+# macOS may inspect a freshly installed executable before its first instruction.
+DEFAULT_STARTUP_TIMEOUT = 180.0 if sys.platform == "darwin" else 10.0
+
 
 def _close_pipes(proc: subprocess.Popen) -> None:
-    for pipe in (proc.stdout, proc.stderr):
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
         if pipe is not None:
             try:
                 pipe.close()
@@ -70,13 +76,17 @@ class ManagedDaemon:
 def spawn_daemon(
     binary_path: str,
     listen: str = "127.0.0.1:0",
-    no_adb: bool = False,
-    no_usbmux: bool = False,
-    no_lan_ws: bool = False,
-    no_udp_discovery: bool = False,
-    no_bonjour: bool = False,
+    transports: Optional[Sequence[str]] = None,
+    pairing_mode: Optional[str] = None,
+    pairing_methods: Optional[Sequence[str]] = None,
+    pairing_dir: Optional[str] = None,
+    android_usb: Optional[Dict[str, Any]] = None,
     adb_reverse_port: Optional[int] = None,
-    startup_timeout: float = 10.0,
+    usbmux_port_range: Optional[Tuple[int, int]] = None,
+    lan_discovery_port: Optional[int] = None,
+    enable_udp_discovery: Optional[bool] = None,
+    enable_bonjour: Optional[bool] = None,
+    startup_timeout: float = DEFAULT_STARTUP_TIMEOUT,
     token: Optional[str] = None,
     app_id: Optional[str] = None,
 ) -> ManagedDaemon:
@@ -85,18 +95,29 @@ def spawn_daemon(
     app_id = (app_id or "").strip()
     if app_id:
         cmd.extend(["--app-id", app_id])
-    if no_adb:
-        cmd.append("--no-adb")
-    if no_usbmux:
-        cmd.append("--no-usbmux")
-    if no_lan_ws:
-        cmd.append("--no-lan-ws")
-    if no_udp_discovery:
+    if transports is not None:
+        cmd.extend(["--transports", ",".join(transports)])
+    if pairing_mode is not None:
+        cmd.extend(["--pairing-mode", pairing_mode])
+    if pairing_methods is not None:
+        cmd.extend(["--pairing-methods", ",".join(pairing_methods)])
+    if pairing_dir is not None:
+        if not str(pairing_dir).strip():
+            raise ConnektError("INVALID_REQUEST", "Expected a pairing directory")
+        cmd.extend(["--pairing-dir", str(Path(pairing_dir).resolve())])
+    if android_usb is not None:
+        cmd.extend(["--android-usb", json.dumps(android_usb)])
+    if enable_udp_discovery is False:
         cmd.append("--no-udp-discovery")
-    if no_bonjour:
+    if enable_bonjour is False:
         cmd.append("--no-bonjour")
+    if lan_discovery_port is not None:
+        cmd.extend(["--discovery-port", str(lan_discovery_port)])
     if adb_reverse_port is not None:
         cmd.extend(["--adb-reverse-port", str(adb_reverse_port)])
+    if usbmux_port_range is not None:
+        cmd.extend(["--usbmux-port-start", str(usbmux_port_range[0])])
+        cmd.extend(["--usbmux-port-end", str(usbmux_port_range[1])])
     explicit_token = token.strip() if isinstance(token, str) else ""
     if explicit_token:
         cmd.extend(["--auth-token", explicit_token])
@@ -104,6 +125,8 @@ def spawn_daemon(
     try:
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.PIPE,
+            env={**os.environ, "CONNEKT_MANAGED_STDIN": "1"},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

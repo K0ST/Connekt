@@ -1,3 +1,5 @@
+mod file_receive;
+use file_receive::NativeReceivers;
 use crate::api::{decode_payload, encode_payload, map_error, DstInput, PayloadEncoding};
 use crate::{DaemonState, MAX_DAEMON_MESSAGE_BYTES};
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
@@ -5,18 +7,36 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 use bytes::Bytes;
 use connekt_hub::{
-    ErrorCode, HubEvent, InboundStream, IncomingRequest, OutboundStream, PeerInfo, StreamMeta,
-    TrafficKind, TransportKind,
+    ConnektError, ErrorCode, FileReceipt, FileSegment, FileSendOptions, FileStage, HubEvent,
+    InboundStream, IncomingPairingRequest, IncomingRequest, OutboundStream, PairingRequestInfo,
+    PairingRequestSubscription, PathTransferStats, PeerInfo, StreamMeta, TrafficKind,
+    TransportKind,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RegistrationKind {
+    Request,
+    Stream,
+}
+
+// Application handlers may return storage or business errors that are not wire codes.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum HandlerReplyCode {
+    Protocol(ErrorCode),
+    Application(String),
+}
 
 /// Incoming JSON actions sent by external PC Control API clients over `WS /api/v1/control`.
 #[derive(Debug, Deserialize)]
@@ -62,7 +82,7 @@ enum ClientAction {
         #[serde(default)]
         payload: String,
         #[serde(default)]
-        err_code: Option<ErrorCode>,
+        err_code: Option<HandlerReplyCode>,
         #[serde(default)]
         err_msg: Option<String>,
     },
@@ -86,13 +106,55 @@ enum ClientAction {
         err_msg: Option<String>,
     },
     /// Registers this Control API client as the `on_stream` handler for `ch`.
-    RegisterStream { ch: String },
+    RegisterStream { ch: String, #[serde(default)] native_file_receive: bool },
+    FileDecide { call_id: String, #[serde(flatten)] decision: file_receive::Decision },
+    FileReceiveCancel { call_id: String },
+    /// Confirms ownership after earlier registration actions on this same socket.
+    RegistrationStatus {
+        call_id: String,
+        ch: String,
+        kind: RegistrationKind,
+    },
     /// Unregisters this Control API client's `on_stream` handler for `ch`.
     UnregisterStream { ch: String },
+    /// Subscribes this loopback Control API client to wireless approval pairing requests.
+    RegisterPairingRequests {
+        #[serde(default)]
+        call_id: Option<String>,
+    },
+    /// Unsubscribes this Control API client from wireless approval pairing requests.
+    UnregisterPairingRequests,
+    /// Approves or rejects a pending wireless pairing request by ID.
+    RespondPairingRequest { id: String, approve: bool },
+    /// Sends a local file to a connected peer via native Rust file transfer (loopback-only).
+    FileSend {
+        call_id: String,
+        dst: String,
+        ch: String,
+        path: String,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        mime: Option<String>,
+        #[serde(default)]
+        meta: BTreeMap<String, String>,
+        #[serde(default = "default_file_timeout_ms")]
+        timeout_ms: u64,
+        #[serde(default)]
+        max_bytes_per_sec: Option<u64>,
+    },
+    /// Cancels an active native `file_send` transfer by `call_id` (loopback-only).
+    FileCancel { call_id: String },
 }
 
 fn default_timeout_ms() -> u64 {
     5_000
+}
+
+fn default_file_timeout_ms() -> u64 {
+    30_000
 }
 
 fn default_true() -> bool {
@@ -104,6 +166,7 @@ fn default_true() -> bool {
 #[serde(tag = "event", rename_all = "snake_case")]
 enum ServerEvent {
     PeerList {
+        native_file_receive: bool,
         #[serde(skip_serializing_if = "String::is_empty")]
         app_id: String,
         peers: Vec<PeerInfo>,
@@ -182,6 +245,157 @@ enum ServerEvent {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         conflicting_requests: Vec<String>,
     },
+    FileOffer {
+        call_id: String, ch: String, src: String, id: String, name: String,
+        size: Option<u64>, mime: Option<String>, meta: BTreeMap<String, String>,
+    },
+    FileReceiveProgress {
+        call_id: String,
+        peer_id: String,
+        stage: String,
+        bytes: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total_bytes: Option<u64>,
+        resumed_bytes: u64,
+        by_path: BTreeMap<String, PathTransferStats>,
+        segments: Vec<FileSegment>,
+    },
+    FileReceiveResult {
+        call_id: String,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt: Option<FileReceipt>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        err_code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        err_msg: Option<String>,
+    },
+    /// Pending wireless pairing request waiting for Hub approval.
+    PairingRequest {
+        request: PairingRequestInfo,
+    },
+    /// Confirmation/error reply for `register_pairing_requests`.
+    PairingRequestsStatus {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        err_code: Option<ErrorCode>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        err_msg: Option<String>,
+    },
+    /// Non-blocking progress update for an active native `file_send` transfer.
+    FileProgress {
+        call_id: String,
+        peer_id: String,
+        stage: String,
+        bytes: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total_bytes: Option<u64>,
+        resumed_bytes: u64,
+        by_path: BTreeMap<String, PathTransferStats>,
+        segments: Vec<FileSegment>,
+    },
+    /// Final verified receipt or error reply for a native `file_send` transfer.
+    FileSendResult {
+        call_id: String,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt: Option<FileReceipt>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        err_code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        err_msg: Option<String>,
+    },
+}
+
+#[derive(Default)]
+struct PairingApprovalInner {
+    listeners: HashMap<u64, ControlOutTx>,
+    subscription: Option<PairingRequestSubscription>,
+    relay_task: Option<tokio::task::JoinHandle<()>>,
+    pending: HashMap<String, (IncomingPairingRequest, u64)>,
+}
+
+#[derive(Default)]
+pub(crate) struct PairingApprovalBridge {
+    inner: Mutex<PairingApprovalInner>,
+}
+
+impl PairingApprovalBridge {
+    async fn register(
+        &self,
+        state: &Arc<DaemonState>,
+        client_id: u64,
+        out_tx: ControlOutTx,
+    ) -> Result<(), (ErrorCode, String)> {
+        let mut guard = self.inner.lock().await;
+        if guard.subscription.is_none() {
+            let (sub, mut rx) = state.hub.subscribe_pairing_requests().map_err(map_error)?;
+            guard.subscription = Some(sub);
+            let weak_state = Arc::downgrade(state);
+            let task = tokio::spawn(async move {
+                while let Some(req) = rx.recv().await {
+                    let Some(state) = weak_state.upgrade() else {
+                        req.reject();
+                        break;
+                    };
+                    let info = req.info.clone();
+                    let expires_at_ms = info.expires_at_ms;
+                    let targets: Vec<ControlOutTx> = {
+                        let mut g = state.pairing_approvals.inner.lock().await;
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        g.pending.retain(|_, (_, exp)| *exp > now_ms);
+                        if g.listeners.is_empty() {
+                            req.reject();
+                            continue;
+                        }
+                        g.pending.insert(info.id.clone(), (req, expires_at_ms));
+                        g.listeners.values().cloned().collect()
+                    };
+                    let ev = ServerEvent::PairingRequest { request: info };
+                    for target in targets {
+                        send_event(&target, &ev).await;
+                    }
+                }
+            });
+            guard.relay_task = Some(task);
+        }
+        guard.listeners.insert(client_id, out_tx);
+        Ok(())
+    }
+
+    pub(crate) async fn unregister(&self, client_id: u64) {
+        let mut guard = self.inner.lock().await;
+        guard.listeners.remove(&client_id);
+        if guard.listeners.is_empty() {
+            if let Some(sub) = guard.subscription.take() {
+                sub.cancel();
+            }
+            if let Some(task) = guard.relay_task.take() {
+                task.abort();
+            }
+            for (_, (req, _)) in guard.pending.drain() {
+                req.reject();
+            }
+        }
+    }
+
+    pub(crate) async fn respond(&self, id: &str, approve: bool) -> bool {
+        let maybe_req = self.inner.lock().await.pending.remove(id).map(|(r, _)| r);
+        let Some(req) = maybe_req else {
+            return false;
+        };
+        if approve {
+            req.approve();
+        } else {
+            req.reject();
+        }
+        true
+    }
 }
 
 enum OutgoingWsMsg {
@@ -199,6 +413,49 @@ impl OutgoingWsMsg {
     }
 }
 
+type PendingWrite = (OutgoingWsMsg, OwnedSemaphorePermit);
+
+// Keep a small part of the existing byte/message budget for RPCs. Only RPCs
+// bypass bulk data. OPEN, CHUNK and CLOSE must always stay in wire order.
+struct ControlOutRx {
+    normal: mpsc::Receiver<PendingWrite>,
+    priority: Option<mpsc::Receiver<PendingWrite>>,
+    burst: usize,
+}
+
+impl ControlOutRx {
+    async fn recv(&mut self) -> Option<PendingWrite> {
+        let Some(priority) = &mut self.priority else {
+            return self.normal.recv().await;
+        };
+        if self.burst >= 8 {
+            self.burst = 0;
+            if let Ok(msg) = self.normal.try_recv() {
+                return Some(msg);
+            }
+        }
+        tokio::select! {
+            biased;
+            Some(msg) = priority.recv() => {
+                self.burst += 1;
+                Some(msg)
+            }
+            msg = self.normal.recv() => {
+                self.burst = 0;
+                msg
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn try_recv(&mut self) -> Result<PendingWrite, mpsc::error::TryRecvError> {
+        if let Some(Ok(msg)) = self.priority.as_mut().map(|rx| rx.try_recv()) {
+            return Ok(msg);
+        }
+        self.normal.try_recv()
+    }
+}
+
 /// Byte-budgeted outbound queue for one Control API WebSocket client (D4).
 ///
 /// Bounds queued memory by BOTH message count (256) and total queued bytes (default 16 MiB)
@@ -207,7 +464,8 @@ impl OutgoingWsMsg {
 #[derive(Clone)]
 struct ControlOutTx {
     client_id: u64,
-    tx: mpsc::Sender<(OutgoingWsMsg, OwnedSemaphorePermit)>,
+    tx: mpsc::Sender<PendingWrite>,
+    priority: Option<(mpsc::Sender<PendingWrite>, Arc<Semaphore>)>,
     bytes_sem: Arc<Semaphore>,
     max_kb: u32,
     send_timeout: Duration,
@@ -221,26 +479,65 @@ impl ControlOutTx {
         max_queued_bytes: usize,
         send_timeout: Duration,
         client_cancel: CancellationToken,
-    ) -> (Self, mpsc::Receiver<(OutgoingWsMsg, OwnedSemaphorePermit)>) {
-        let (tx, rx) = mpsc::channel(msg_capacity.max(1));
-        let max_kb = max_queued_bytes.div_ceil(1024).clamp(1, u32::MAX as usize) as u32;
+    ) -> (Self, ControlOutRx) {
+        let mut max_kb = max_queued_bytes.div_ceil(1024).clamp(1, u32::MAX as usize) as u32;
+        let slots = if max_kb >= 512 {
+            (msg_capacity / 8).min(32)
+        } else {
+            0
+        };
+        let (tx, normal) = mpsc::channel((msg_capacity - slots).max(1));
+        let (priority, high) = if slots > 0 {
+            let (sender, receiver) = mpsc::channel(slots);
+            let reserved = (max_kb / 4).min(512);
+            max_kb -= reserved;
+            (
+                Some((sender, Arc::new(Semaphore::new(reserved as usize)))),
+                Some(receiver),
+            )
+        } else {
+            (None, None)
+        };
         (
             Self {
                 client_id,
                 tx,
+                priority,
                 bytes_sem: Arc::new(Semaphore::new(max_kb as usize)),
                 max_kb,
                 send_timeout,
                 client_cancel,
             },
-            rx,
+            ControlOutRx {
+                normal,
+                priority: high,
+                burst: 0,
+            },
         )
+    }
+
+    fn try_priority(&self, json: &Utf8Bytes) -> bool {
+        let Some((tx, bytes)) = &self.priority else {
+            return false;
+        };
+        if json.len() > 16 * 1024 {
+            return false;
+        }
+        let cost = json.len().div_ceil(1024).max(1) as u32;
+        let Ok(permit) = bytes.clone().try_acquire_many_owned(cost) else {
+            return false;
+        };
+        tx.try_send((OutgoingWsMsg::Text(json.clone()), permit))
+            .is_ok()
     }
 
     // Requests cannot wait behind another subscriber's stalled socket.
     fn try_send_request(&self, json: &Utf8Bytes) -> bool {
         if self.client_cancel.is_cancelled() {
             return false;
+        }
+        if self.try_priority(json) {
+            return true;
         }
         // A legal payload can grow beyond the queue budget after base64 encoding.
         // As in send(), one such message can occupy an otherwise empty queue.
@@ -252,6 +549,23 @@ impl ControlOutTx {
             return false;
         };
         slot.send((OutgoingWsMsg::Text(json.clone()), permit));
+        true
+    }
+
+    // Best-effort non-blocking text enqueue used for progress events so slow
+    // control subscribers never stall an active native file transfer.
+    fn try_send_text(&self, json: Utf8Bytes) -> bool {
+        if self.client_cancel.is_cancelled() {
+            return false;
+        }
+        let cost = json.len().div_ceil(1024).clamp(1, self.max_kb as usize) as u32;
+        let Ok(permit) = self.bytes_sem.clone().try_acquire_many_owned(cost) else {
+            return false;
+        };
+        let Ok(slot) = self.tx.try_reserve() else {
+            return false;
+        };
+        slot.send((OutgoingWsMsg::Text(json), permit));
         true
     }
 
@@ -298,6 +612,9 @@ impl ControlOutTx {
 
 #[derive(Default)]
 struct SubscriptionFilter {
+    // A native file stream reserves the request channel until its stream is unregistered.
+    // Receiving offers still requires a matching explicit request subscription and filter.
+    native_files: HashSet<String>,
     request_channels: HashSet<String>,
     /// Empty means subscribe to all channels.
     channels: HashSet<String>,
@@ -343,15 +660,40 @@ impl ControlRequests {
             if other == id {
                 continue;
             }
-            for ch in &registered.read().unwrap().request_channels {
+            let registered = registered.read().unwrap();
+            for ch in registered.request_channels.union(&registered.native_files) {
                 if next.request_channels.remove(ch) {
                     conflicts.push(ch.clone());
                 }
             }
         }
-        *filter.write().unwrap() = next;
+        let mut filter = filter.write().unwrap();
+        next.native_files = std::mem::take(&mut filter.native_files);
+        *filter = next;
         conflicts.sort_unstable();
         conflicts
+    }
+
+    // Use the same writer lock as subscribe so concurrent registrations have a single winner.
+    fn reserve_native_file(&self, id: u64, wire: &str) -> bool {
+        let clients = self.clients.write().unwrap();
+        let Some((_, own)) = clients.get(&id) else { return false };
+        for (&other, (_, registered)) in clients.iter() {
+            if other != id {
+                let filter = registered.read().unwrap();
+                if filter.request_channels.contains(wire) || filter.native_files.contains(wire) {
+                    return false;
+                }
+            }
+        }
+        own.write().unwrap().native_files.insert(wire.to_owned());
+        true
+    }
+
+    fn release_native_file(&self, id: u64, wire: &str) {
+        if let Some((_, filter)) = self.clients.write().unwrap().get(&id) {
+            filter.write().unwrap().native_files.remove(wire);
+        }
     }
 
     fn enqueue(
@@ -457,6 +799,7 @@ impl ControlRequests {
 async fn peer_snapshot(
     hub: &connekt_hub::ConnektHub,
     out: &ControlOutTx,
+    is_loopback: bool,
 ) -> HashMap<String, PeerInfo> {
     let peers = hub.list_peers().await;
     let known = peers
@@ -466,6 +809,7 @@ async fn peer_snapshot(
     send_event(
         out,
         &ServerEvent::PeerList {
+            native_file_receive: is_loopback,
             app_id: hub.app_id().to_owned(),
             peers,
         },
@@ -485,6 +829,7 @@ enum UploadCommand {
 }
 
 struct Upload {
+    is_file: bool,
     hub_id: u32,
     tx: mpsc::Sender<UploadCommand>,
     cancel: CancellationToken,
@@ -492,23 +837,29 @@ struct Upload {
 
 struct ControlSession {
     client_id: u64,
+    is_loopback: bool,
     outbound_streams: Mutex<HashMap<u32, Upload>>,
+    active_file_sends: Mutex<HashMap<String, CancellationToken>>,
+    receivers: NativeReceivers,
     upload_budget: Arc<Semaphore>,
+    file_budget: Arc<Semaphore>,
     inbound_cancels: Mutex<HashMap<u32, oneshot::Sender<(ErrorCode, String)>>>,
     registered_stream_channels: Mutex<HashSet<String>>,
     inbound_stream_tx: mpsc::Sender<InboundStream>,
 }
 
 pub async fn ws_handler(
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
     ws: WebSocketUpgrade,
     State(state): State<Arc<DaemonState>>,
 ) -> impl IntoResponse {
+    let is_loopback = remote.ip().to_canonical().is_loopback();
     ws.max_message_size(MAX_DAEMON_MESSAGE_BYTES)
         .max_frame_size(MAX_DAEMON_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_control_socket(socket, state))
+        .on_upgrade(move |socket| handle_control_socket(socket, state, is_loopback))
 }
 
-async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
+async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>, is_loopback: bool) {
     state.control_client_count.fetch_add(1, Ordering::Relaxed);
     let client_id = state.next_control_client_id.fetch_add(1, Ordering::Relaxed);
     let (mut ws_tx, mut ws_rx) = socket.split();
@@ -525,8 +876,13 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
     let filter = Arc::new(RwLock::new(SubscriptionFilter::default()));
     let session = Arc::new(ControlSession {
         client_id,
+        is_loopback,
         outbound_streams: Mutex::new(HashMap::new()),
+        receivers: NativeReceivers::default(),
+        active_file_sends: Mutex::new(HashMap::new()),
         upload_budget: Arc::new(Semaphore::new(UPLOAD_BUFFER_KIB)),
+        // Four active transfers, each at most four 64 KiB chunks ahead.
+        file_budget: Arc::new(Semaphore::new(1024)),
         inbound_cancels: Mutex::new(HashMap::new()),
         registered_stream_channels: Mutex::new(HashSet::new()),
         inbound_stream_tx,
@@ -535,7 +891,7 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
     // Subscribe first, then reconcile queued changes against the current registry.
     let mut hub_events = state.hub.subscribe_events();
     let hub = state.hub.clone();
-    let mut known = peer_snapshot(&hub, &out_tx).await;
+    let mut known = peer_snapshot(&hub, &out_tx, is_loopback).await;
     state
         .requests
         .clients
@@ -643,7 +999,7 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     debug!(skipped = n, "refreshing peer list after skipped Hub events");
-                    known = peer_snapshot(&hub, &ev_out).await;
+                    known = peer_snapshot(&hub, &ev_out, is_loopback).await;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
@@ -663,7 +1019,11 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
                 meta: stream.meta().clone(),
             };
             let (cancel_tx, mut cancel_rx) = oneshot::channel::<(ErrorCode, String)>();
-            stream_session.inbound_cancels.lock().await.insert(sid, cancel_tx);
+            stream_session
+                .inbound_cancels
+                .lock()
+                .await
+                .insert(sid, cancel_tx);
             send_event(&stream_out, &open_ev).await;
 
             let pump_out = stream_out.clone();
@@ -743,14 +1103,16 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
 
     // Cleanup registered stream handlers & active streams owned by this control client.
     client_cancel.cancel();
-    state.requests.disconnect(client_id);
     {
-        let owned = session.registered_stream_channels.lock().await;
         let mut map = state.control_stream_handlers.write().await;
+        let owned = session.registered_stream_channels.lock().await;
         for ch in owned.iter() {
+            session.receivers.unregister(state.as_ref(), client_id, ch).await;
             map.remove_handler(ch, client_id);
         }
     }
+    state.requests.disconnect(client_id);
+    state.pairing_approvals.unregister(client_id).await;
     // Stop producers before draining their cancellation handles. Otherwise a
     // late incoming stream can register itself after clear() and wait forever.
     inbound_stream_task.abort();
@@ -758,6 +1120,9 @@ async fn handle_control_socket(socket: WebSocket, state: Arc<DaemonState>) {
     session.inbound_cancels.lock().await.clear();
     for (_, upload) in session.outbound_streams.lock().await.drain() {
         upload.cancel.cancel();
+    }
+    for (_, cancel) in session.active_file_sends.lock().await.drain() {
+        cancel.cancel();
     }
     event_task.abort();
     drop(out_tx);
@@ -779,25 +1144,53 @@ async fn handle_client_binary_chunk(
     if payload.is_empty() {
         return;
     }
-    let tx = {
+    let (tx, is_file, cancel) = {
         let streams = session.outbound_streams.lock().await;
         let Some(upload) = streams.get(&stream_id) else {
             return;
         };
-        upload.tx.clone()
+        (upload.tx.clone(), upload.is_file, upload.cancel.clone())
     };
-    // A single legal frame larger than the budget can use the whole buffer.
-    let cost = payload.len().div_ceil(1024).min(UPLOAD_BUFFER_KIB) as u32;
-    let enqueue = async {
-        if let Ok(permit) = session.upload_budget.clone().acquire_many_owned(cost).await {
-            let _ = tx.send(UploadCommand::Data(payload, permit)).await;
+    // A slow upload must never park the reader that dispatches cancellations
+    // and replies for every other operation on this control connection.
+    let budget = if is_file {
+        &session.file_budget
+    } else {
+        &session.upload_budget
+    };
+    let cost = payload.len().div_ceil(1024);
+    let valid_size = !is_file || payload.len() <= connekt_hub::DEFAULT_STREAM_CHUNK_SIZE;
+    // Leave one slot for ordered EOF. Only this reader enqueues commands.
+    if valid_size && tx.capacity() > 1 && cost <= UPLOAD_BUFFER_KIB {
+        if let Ok(permit) = budget.clone().try_acquire_many_owned(cost as u32) {
+            if tx.try_send(UploadCommand::Data(payload, permit)).is_ok() {
+                return;
+            }
         }
-    };
-    tokio::select! {
-        _ = out_tx.client_cancel.cancelled() => {}
-        _ = tx.closed() => {}
-        _ = enqueue => {}
     }
+    {
+        let mut streams = session.outbound_streams.lock().await;
+        if !streams.get(&stream_id).is_some_and(|upload| upload.tx.same_channel(&tx)) {
+            return;
+        }
+        cancel.cancel();
+        streams.remove(&stream_id);
+    }
+    let reason = if is_file {
+        "File upload exceeded its receive window"
+    } else {
+        "Stream upload exceeded its receive window"
+    };
+    send_event(
+        out_tx,
+        &ServerEvent::StreamClose {
+            stream_id,
+            ok: false,
+            err_code: Some(ErrorCode::StreamCancelled),
+            err_msg: Some(reason.into()),
+        },
+    )
+    .await;
 }
 
 async fn run_upload(
@@ -839,12 +1232,13 @@ async fn start_upload(
     stream_id: u32,
     stream: OutboundStream,
 ) {
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(17); // 16 data commands and one ordered close.
     let hub_id = stream.stream_id();
     let cancel = CancellationToken::new();
     session.outbound_streams.lock().await.insert(
         stream_id,
         Upload {
+            is_file: stream.channel().starts_with("__connekt.file.v1/"),
             hub_id,
             tx,
             cancel: cancel.clone(),
@@ -862,6 +1256,9 @@ async fn start_upload(
         };
         {
             let mut streams = session.outbound_streams.lock().await;
+            if cancel.is_cancelled() {
+                return;
+            }
             if let Some(active) = streams.get(&stream_id) {
                 if active.hub_id != hub_id {
                     return;
@@ -920,6 +1317,7 @@ async fn handle_client_action(
                     peers: peers.into_iter().collect(),
                     include_traffic,
                     request_channels,
+                    ..Default::default()
                 },
             );
             if !conflicts.is_empty() {
@@ -1048,10 +1446,20 @@ async fn handle_client_action(
             let result = if ok {
                 decode_payload(&payload, payload_encoding)
             } else {
-                Err((
-                    err_code.unwrap_or(ErrorCode::HandlerError),
-                    err_msg.unwrap_or_else(|| "control client returned error".to_string()),
-                ))
+                let message = err_msg.unwrap_or_else(|| "control client returned error".to_string());
+                match err_code {
+                    Some(HandlerReplyCode::Protocol(code)) => Err((code, message)),
+                    Some(HandlerReplyCode::Application(code)) => {
+                        let prefix = format!("[{code}]");
+                        let detail = if message.starts_with(&prefix) {
+                            message
+                        } else {
+                            format!("{prefix} {message}")
+                        };
+                        Err((ErrorCode::HandlerError, detail))
+                    }
+                    None => Err((ErrorCode::HandlerError, message)),
+                }
             };
 
             state
@@ -1065,7 +1473,11 @@ async fn handle_client_action(
             meta,
         } => {
             if !connekt_hub::protocol::valid_client_stream_id(stream_id)
-                || session.outbound_streams.lock().await.contains_key(&stream_id)
+                || session
+                    .outbound_streams
+                    .lock()
+                    .await
+                    .contains_key(&stream_id)
             {
                 send_event(
                     out_tx,
@@ -1122,41 +1534,348 @@ async fn handle_client_action(
                             err_msg.unwrap_or_else(|| "aborted by control client".into()),
                         )
                     };
-                    let _ = upload.tx.send(command).await;
+                    if upload.tx.try_send(command).is_err() {
+                        upload.cancel.cancel();
+                    }
                 }
             }
         }
-        ClientAction::RegisterStream { ch } => {
-            let registered = state.control_stream_handlers.write().await.register(
-                ch.clone(),
-                session.client_id,
-                session.inbound_stream_tx.clone(),
-            );
-            if registered {
+        ClientAction::RegistrationStatus { call_id, ch, kind } => {
+            let owned = match kind {
+                RegistrationKind::Request => state
+                    .requests
+                    .clients
+                    .read()
+                    .unwrap()
+                    .get(&session.client_id)
+                    .is_some_and(|(_, filter)| {
+                        filter.read().unwrap().request_channels.contains(&ch)
+                    }),
+                RegistrationKind::Stream => session
+                    .registered_stream_channels
+                    .lock()
+                    .await
+                    .contains(&ch),
+            };
+            send_event(
+                out_tx,
+                &ServerEvent::RequestResult {
+                    call_id,
+                    ok: owned,
+                    payload_encoding: None,
+                    payload: None,
+                    err_code: (!owned).then_some(ErrorCode::NoHandler),
+                    err_msg: (!owned)
+                        .then(|| format!("This control connection does not own channel {ch}")),
+                },
+            )
+            .await;
+        }
+        ClientAction::RegisterStream { ch, native_file_receive } => {
+            let mut handlers = state.control_stream_handlers.write().await;
+            let registered = handlers.register(ch.clone(), session.client_id, session.inbound_stream_tx.clone());
+            let ok = registered && (!native_file_receive || session.receivers.register(state, session, out_tx, &ch).await);
+            if ok {
                 session.registered_stream_channels.lock().await.insert(ch);
             } else {
-                send_event(
-                    out_tx,
-                    &ServerEvent::Error {
-                        conflicting_requests: Vec::new(),
-                        err_code: ErrorCode::InvalidRequest,
-                        err_msg: format!("Stream channel already registered: {ch}"),
-                    },
-                )
-                .await;
+                if registered && !session.registered_stream_channels.lock().await.contains(&ch) {
+                    handlers.remove_handler(&ch, session.client_id);
+                }
+                drop(handlers);
+                send_event(out_tx, &ServerEvent::Error {
+                    conflicting_requests: Vec::new(), err_code: ErrorCode::InvalidRequest,
+                    err_msg: format!("Stream channel already registered or unavailable: {ch}"),
+                }).await;
             }
         }
         ClientAction::UnregisterStream { ch } => {
-            session.registered_stream_channels.lock().await.remove(&ch);
             let mut map = state.control_stream_handlers.write().await;
+            session.registered_stream_channels.lock().await.remove(&ch);
+            session.receivers.unregister(state.as_ref(), session.client_id, &ch).await;
             map.remove_handler(&ch, session.client_id);
         }
+        ClientAction::FileDecide { call_id, decision } => {
+            session.receivers.decide(&call_id, decision);
+        }
+        ClientAction::FileReceiveCancel { call_id } => {
+            session.receivers.cancel(&call_id);
+        }
+        ClientAction::RegisterPairingRequests { call_id } => {
+            if !session.is_loopback {
+                send_event(
+                    out_tx,
+                    &ServerEvent::PairingRequestsStatus {
+                        call_id,
+                        ok: false,
+                        err_code: Some(ErrorCode::InvalidRequest),
+                        err_msg: Some("pairing approval management is loopback-only".into()),
+                    },
+                )
+                .await;
+                return;
+            }
+            match state
+                .pairing_approvals
+                .register(state, session.client_id, out_tx.clone())
+                .await
+            {
+                Ok(()) => {
+                    send_event(
+                        out_tx,
+                        &ServerEvent::PairingRequestsStatus {
+                            call_id,
+                            ok: true,
+                            err_code: None,
+                            err_msg: None,
+                        },
+                    )
+                    .await;
+                }
+                Err((code, msg)) => {
+                    send_event(
+                        out_tx,
+                        &ServerEvent::PairingRequestsStatus {
+                            call_id,
+                            ok: false,
+                            err_code: Some(code),
+                            err_msg: Some(msg),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+        ClientAction::UnregisterPairingRequests => {
+            state
+                .pairing_approvals
+                .unregister(session.client_id)
+                .await;
+        }
+        ClientAction::RespondPairingRequest { id, approve } => {
+            if session.is_loopback {
+                let _ = state.pairing_approvals.respond(&id, approve).await;
+            }
+        }
+        ClientAction::FileSend {
+            call_id,
+            dst,
+            ch,
+            path,
+            id,
+            name,
+            mime,
+            meta,
+            timeout_ms,
+            max_bytes_per_sec,
+        } => {
+            if !session.is_loopback {
+                send_event(
+                    out_tx,
+                    &ServerEvent::FileSendResult {
+                        call_id,
+                        ok: false,
+                        receipt: None,
+                        err_code: Some("FORBIDDEN".to_string()),
+                        err_msg: Some("native file_send is loopback-only".to_string()),
+                    },
+                )
+                .await;
+                return;
+            }
+            if call_id.trim().is_empty() {
+                send_event(
+                    out_tx,
+                    &ServerEvent::FileSendResult {
+                        call_id,
+                        ok: false,
+                        receipt: None,
+                        err_code: Some(ErrorCode::InvalidRequest.as_str().to_string()),
+                        err_msg: Some("file_send requires a non-empty call_id".to_string()),
+                    },
+                )
+                .await;
+                return;
+            }
+            let cancel_token = out_tx.client_cancel.child_token();
+            {
+                let mut active = session.active_file_sends.lock().await;
+                if active.contains_key(&call_id) {
+                    send_event(
+                        out_tx,
+                        &ServerEvent::FileSendResult {
+                            call_id,
+                            ok: false,
+                            receipt: None,
+                            err_code: Some(ErrorCode::InvalidRequest.as_str().to_string()),
+                            err_msg: Some("duplicate active file_send call_id".to_string()),
+                        },
+                    )
+                    .await;
+                    return;
+                }
+                active.insert(call_id.clone(), cancel_token.clone());
+            }
+
+            let state_clone = state.clone();
+            let session_clone = session.clone();
+            let out_clone = out_tx.clone();
+            tokio::spawn(async move {
+                let prog_call_id = call_id.clone();
+                let prog_out = out_clone.clone();
+                let prog_cancel = cancel_token.clone();
+                let options = FileSendOptions {
+                    id,
+                    name,
+                    mime,
+                    meta,
+                    timeout: Duration::from_millis(timeout_ms),
+                    max_bytes_per_sec: max_bytes_per_sec.unwrap_or(0),
+                    cancellation: cancel_token.clone(),
+                    on_progress: Some(Arc::new(move |p| {
+                        if prog_cancel.is_cancelled() {
+                            p.cancel();
+                            return;
+                        }
+                        let ev = ServerEvent::FileProgress {
+                            call_id: prog_call_id.clone(),
+                            peer_id: p.peer_id,
+                            stage: file_stage_str(p.stage).to_string(),
+                            bytes: p.bytes,
+                            total_bytes: p.total_bytes,
+                            resumed_bytes: p.resumed_bytes,
+                            by_path: p.by_path,
+                            segments: p.segments,
+                        };
+                        if let Ok(json) = serde_json::to_string(&ev) {
+                            let _ = prog_out.try_send_text(Utf8Bytes::from(json));
+                        }
+                    })),
+                };
+
+                let result = state_clone
+                    .hub
+                    .channel(&ch)
+                    .send_file_to_with(&dst, PathBuf::from(&path), options)
+                    .await;
+                session_clone.active_file_sends.lock().await.remove(&call_id);
+                if out_clone.client_cancel.is_cancelled() {
+                    return;
+                }
+                let event = match result {
+                    Ok(receipt) => ServerEvent::FileSendResult {
+                        call_id,
+                        ok: true,
+                        receipt: Some(receipt),
+                        err_code: None,
+                        err_msg: None,
+                    },
+                    Err(err) => {
+                        let (code, msg) = map_file_error(err);
+                        ServerEvent::FileSendResult {
+                            call_id,
+                            ok: false,
+                            receipt: None,
+                            err_code: Some(code),
+                            err_msg: Some(msg),
+                        }
+                    }
+                };
+                send_event(&out_clone, &event).await;
+            });
+        }
+        ClientAction::FileCancel { call_id } => {
+            if session.is_loopback {
+                if let Some(cancel) = session.active_file_sends.lock().await.remove(&call_id) {
+                    cancel.cancel();
+                }
+            }
+        }
+    }
+}
+
+fn file_stage_str(stage: FileStage) -> &'static str {
+    match stage {
+        FileStage::Queued => "queued",
+        FileStage::Sending => "sending",
+        FileStage::Confirming => "confirming",
+        FileStage::Saved => "saved",
+    }
+}
+
+fn map_file_error(err: ConnektError) -> (String, String) {
+    map_file_error_ref(&err)
+}
+
+fn map_file_error_ref(err: &ConnektError) -> (String, String) {
+    match err {
+        ConnektError::PeerOffline(p) => (
+            ErrorCode::PeerOffline.as_str().to_string(),
+            format!("peer '{p}' is offline"),
+        ),
+        ConnektError::Timeout(d) => (
+            ErrorCode::Timeout.as_str().to_string(),
+            format!("operation timed out after {}ms", d.as_millis()),
+        ),
+        ConnektError::Remote { code, message } => (code.as_str().to_string(), message.clone()),
+        ConnektError::InvalidArgument(msg) => {
+            (ErrorCode::InvalidRequest.as_str().to_string(), msg.clone())
+        }
+        ConnektError::FileRejected(reason) => {
+            (ErrorCode::StreamRejected.as_str().to_string(), reason.clone())
+        }
+        ConnektError::FileCancelled => (
+            ErrorCode::StreamCancelled.as_str().to_string(),
+            "File transfer cancelled".to_string(),
+        ),
+        ConnektError::FileQueueFull => (
+            "QUEUE_FULL".to_string(),
+            "QUEUE_FULL: too many file transfers waiting".to_string(),
+        ),
+        ConnektError::ConfirmationUnknown(id) => (
+            "CONFIRMATION_UNKNOWN".to_string(),
+            format!("CONFIRMATION_UNKNOWN: could not confirm the save of file '{id}'"),
+        ),
+        ConnektError::FileTransfer(reason) => {
+            let code = match reason.as_str() {
+                "PERMISSION_DENIED"
+                | "INSUFFICIENT_STORAGE"
+                | "DESTINATION_UNAVAILABLE"
+                | "STORAGE_UNSUPPORTED"
+                | "QUEUE_FULL"
+                | "FILE_ERROR" => reason.clone(),
+                _ => "FILE_ERROR".to_string(),
+            };
+            (code, reason.clone())
+        }
+        ConnektError::Io(e) => {
+            use std::io::ErrorKind;
+            let code = match e.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "PERMISSION_DENIED",
+                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "INSUFFICIENT_STORAGE",
+                ErrorKind::Unsupported | ErrorKind::CrossesDevices => "STORAGE_UNSUPPORTED",
+                ErrorKind::NotFound
+                | ErrorKind::NotADirectory
+                | ErrorKind::IsADirectory
+                | ErrorKind::ResourceBusy
+                | ErrorKind::AlreadyExists => "DESTINATION_UNAVAILABLE",
+                _ => "FILE_ERROR",
+            };
+            (code.to_string(), e.to_string())
+        }
+        other => (
+            ErrorCode::InternalError.as_str().to_string(),
+            other.to_string(),
+        ),
     }
 }
 
 async fn send_event(out_tx: &ControlOutTx, ev: &ServerEvent) {
     if let Ok(json) = serde_json::to_string(ev) {
-        let _ = out_tx.send(OutgoingWsMsg::Text(json.into())).await;
+        let json = Utf8Bytes::from(json);
+        if matches!(ev, ServerEvent::RequestResult { .. }) && out_tx.try_priority(&json) {
+            return;
+        }
+        let _ = out_tx.send(OutgoingWsMsg::Text(json)).await;
     }
 }
 
@@ -1172,6 +1891,31 @@ mod request_tests {
             payload: Bytes::from_static(b"ping"),
             ts_ms: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn small_requests_pass_queued_chunks_without_starving_a_stream() {
+        let (tx, mut rx) = ControlOutTx::channel(
+            1,
+            80,
+            1024 * 1024,
+            Duration::from_secs(1),
+            CancellationToken::new(),
+        );
+        tx.send(OutgoingWsMsg::Binary(vec![0; 64 * 1024]))
+            .await
+            .unwrap();
+        for _ in 0..9 {
+            assert!(tx.try_send_request(&"control".into()));
+        }
+        for _ in 0..8 {
+            assert!(matches!(rx.recv().await.unwrap().0, OutgoingWsMsg::Text(_)));
+        }
+        assert!(matches!(
+            rx.recv().await.unwrap().0,
+            OutgoingWsMsg::Binary(_)
+        ));
+        assert!(matches!(rx.recv().await.unwrap().0, OutgoingWsMsg::Text(_)));
     }
 
     #[tokio::test]
@@ -1204,7 +1948,10 @@ mod request_tests {
             )
         };
         // A passive observer must not take a request, even on an unscoped Hub.
-        assert_eq!(broker.enqueue(request()).unwrap_err().0, ErrorCode::NoHandler);
+        assert_eq!(
+            broker.enqueue(request()).unwrap_err().0,
+            ErrorCode::NoHandler
+        );
         assert!(first.try_recv().is_err());
         assert!(second.try_recv().is_err());
         assert!(subscribe(1, &["echo"]).is_empty());
@@ -1273,7 +2020,10 @@ mod request_tests {
             .unwrap()
             .insert(2, (fast, Default::default()));
         // A full queue cannot give an unrelated observer permission to reply.
-        assert_eq!(broker.enqueue(request()).unwrap_err().0, ErrorCode::InternalError);
+        assert_eq!(
+            broker.enqueue(request()).unwrap_err().0,
+            ErrorCode::InternalError
+        );
         assert!(rx.try_recv().is_err());
         broker.subscribe(1, Default::default());
         assert!(broker.subscribe(2, listen()).is_empty());
@@ -1291,5 +2041,245 @@ mod request_tests {
         let (id, _rx) = broker.enqueue(request()).unwrap();
         broker.disconnect(2);
         assert!(!broker.pending.lock().unwrap().contains_key(&id));
+    }
+
+    #[test]
+    fn file_send_and_cancel_actions_and_events_serialize_as_expected() {
+        let action: ClientAction = serde_json::from_str(
+            r#"{"action":"file_send","call_id":"c1","dst":"phone-1","ch":"files","path":"/tmp/a.bin"}"#,
+        )
+        .expect("parse file_send");
+        match action {
+            ClientAction::FileSend {
+                call_id,
+                dst,
+                ch,
+                path,
+                id,
+                name,
+                mime,
+                meta,
+                timeout_ms,
+                max_bytes_per_sec,
+            } => {
+                assert_eq!(call_id, "c1");
+                assert_eq!(dst, "phone-1");
+                assert_eq!(ch, "files");
+                assert_eq!(path, "/tmp/a.bin");
+                assert!(id.is_none());
+                assert!(name.is_none());
+                assert!(mime.is_none());
+                assert!(meta.is_empty());
+                assert_eq!(timeout_ms, 30_000);
+                assert!(max_bytes_per_sec.is_none());
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+
+        let cancel: ClientAction =
+            serde_json::from_str(r#"{"action":"file_cancel","call_id":"c1"}"#)
+                .expect("parse file_cancel");
+        assert!(matches!(cancel, ClientAction::FileCancel { call_id } if call_id == "c1"));
+
+        let mut by_path = BTreeMap::new();
+        by_path.insert(
+            "usb".to_string(),
+            PathTransferStats {
+                bytes: 512,
+                bytes_per_sec: 1024,
+            },
+        );
+        let prog = serde_json::to_value(ServerEvent::FileProgress {
+            call_id: "c1".to_string(),
+            peer_id: "phone-1".to_string(),
+            stage: "sending".to_string(),
+            bytes: 512,
+            total_bytes: Some(1024),
+            resumed_bytes: 128,
+            by_path,
+            segments: vec![FileSegment {
+                start: 0,
+                end: 512,
+                transport: "usb".to_string(),
+                state: connekt_hub::FileSegmentState::Done,
+            }],
+        })
+        .expect("serialize file_progress");
+        assert_eq!(prog["event"], "file_progress");
+        assert_eq!(prog["call_id"], "c1");
+        assert_eq!(prog["by_path"]["usb"]["bytes_per_sec"], 1024);
+        assert_eq!(prog["segments"][0]["state"], "done");
+        assert_eq!(prog["resumed_bytes"], 128);
+
+        assert_eq!(
+            map_file_error(ConnektError::FileRejected("no".into())).0,
+            "STREAM_REJECTED"
+        );
+        assert_eq!(
+            map_file_error(ConnektError::FileCancelled).0,
+            "STREAM_CANCELLED"
+        );
+        assert_eq!(map_file_error(ConnektError::FileQueueFull).0, "QUEUE_FULL");
+        assert_eq!(
+            map_file_error(ConnektError::ConfirmationUnknown("f1".into())).0,
+            "CONFIRMATION_UNKNOWN"
+        );
+        assert_eq!(
+            map_file_error(ConnektError::FileTransfer("INSUFFICIENT_STORAGE".into())).0,
+            "INSUFFICIENT_STORAGE"
+        );
+    }
+
+    #[tokio::test]
+    async fn file_send_enforces_loopback_and_supports_cancel() {
+        let hub = connekt_hub::ConnektHub::builder().start().await.unwrap();
+        let state = crate::DaemonState::new(hub.clone(), crate::ControlServerConfig::default()).await;
+
+        let make_session = |client_id: u64, is_loopback: bool| {
+            let (inbound_stream_tx, _rx) = mpsc::channel(4);
+            let session = Arc::new(ControlSession {
+                client_id,
+                is_loopback,
+                outbound_streams: Mutex::new(HashMap::new()),
+                receivers: NativeReceivers::default(),
+                active_file_sends: Mutex::new(HashMap::new()),
+                upload_budget: Arc::new(Semaphore::new(64)),
+                file_budget: Arc::new(Semaphore::new(64)),
+                inbound_cancels: Mutex::new(HashMap::new()),
+                registered_stream_channels: Mutex::new(HashSet::new()),
+                inbound_stream_tx,
+            });
+            let (out_tx, out_rx) = ControlOutTx::channel(
+                client_id,
+                32,
+                1024 * 1024,
+                Duration::from_secs(2),
+                CancellationToken::new(),
+            );
+            (session, out_tx, out_rx)
+        };
+
+        // 1. Non-loopback client must be rejected with FORBIDDEN.
+        let (remote_sess, remote_tx, mut remote_rx) = make_session(1, false);
+        let cmd = serde_json::json!({
+            "action": "file_send",
+            "call_id": "remote-1",
+            "dst": "phone",
+            "ch": "files",
+            "path": "/tmp/nonexistent"
+        })
+        .to_string();
+        handle_client_action(&state, &remote_sess, &remote_tx, &cmd).await;
+        let msg = tokio::time::timeout(Duration::from_secs(2), remote_rx.recv())
+            .await
+            .expect("forbidden reply")
+            .expect("msg");
+        let OutgoingWsMsg::Text(text) = msg.0 else {
+            panic!("expected text event");
+        };
+        let ev: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(ev["event"], "file_send_result");
+        assert_eq!(ev["call_id"], "remote-1");
+        assert_eq!(ev["ok"], false);
+        assert_eq!(ev["err_code"], "FORBIDDEN");
+
+        // 2. Loopback client sending a real temp file to an offline peer receives PEER_OFFLINE.
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("sample.bin");
+        std::fs::write(&file_path, b"hello world").unwrap();
+
+        let (local_sess, local_tx, mut local_rx) = make_session(2, true);
+        let cmd = serde_json::json!({
+            "action": "file_send",
+            "call_id": "local-1",
+            "dst": "offline-phone",
+            "ch": "files",
+            "path": file_path.to_str().unwrap(),
+            "timeout_ms": 2000
+        })
+        .to_string();
+        handle_client_action(&state, &local_sess, &local_tx, &cmd).await;
+
+        let mut final_ev = None;
+        for _ in 0..16 {
+            let msg = tokio::time::timeout(Duration::from_secs(3), local_rx.recv())
+                .await
+                .expect("result event")
+                .expect("msg");
+            let OutgoingWsMsg::Text(text) = msg.0 else {
+                continue;
+            };
+            let ev: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if ev["event"] == "file_send_result" {
+                final_ev = Some(ev);
+                break;
+            }
+        }
+        let final_ev = final_ev.expect("expected file_send_result");
+        assert_eq!(final_ev["call_id"], "local-1");
+        assert_eq!(final_ev["ok"], false);
+        assert_eq!(final_ev["err_code"], "PEER_OFFLINE");
+        assert!(local_sess.active_file_sends.lock().await.is_empty());
+
+        hub.close().await;
+    }
+    #[tokio::test]
+    async fn slow_ordinary_upload_does_not_delay_other_file_cancel() {
+        let hub = connekt_hub::ConnektHub::builder().start().await.unwrap();
+        let state =
+            crate::DaemonState::new(hub.clone(), crate::ControlServerConfig::default()).await;
+        let (inbound_stream_tx, _rx) = mpsc::channel(4);
+        let (tx, _drain) = mpsc::channel(17);
+        let cancel_file = CancellationToken::new();
+        let session = Arc::new(ControlSession {
+            client_id: 1,
+            is_loopback: true,
+            outbound_streams: Mutex::new(HashMap::from([(
+                1,
+                Upload {
+                    is_file: false,
+                    hub_id: 1,
+                    tx: tx.clone(),
+                    cancel: CancellationToken::new(),
+                },
+            )])),
+            receivers: NativeReceivers::default(),
+            active_file_sends: Mutex::new(HashMap::from([(
+                "other-file".into(),
+                cancel_file.clone(),
+            )])),
+            upload_budget: Arc::new(Semaphore::new(1024)),
+            file_budget: Arc::new(Semaphore::new(1024)),
+            inbound_cancels: Mutex::new(HashMap::new()),
+            registered_stream_channels: Mutex::new(HashSet::new()),
+            inbound_stream_tx,
+        });
+        let (out, _out_rx) = ControlOutTx::channel(
+            1,
+            32,
+            1024 * 1024,
+            Duration::from_secs(2),
+            CancellationToken::new(),
+        );
+        let payload = Bytes::from_static(&[0, 0, 0, 1, 0x61]);
+        for _ in 0..16 {
+            handle_client_binary_chunk(&session, &out, payload.clone()).await;
+        }
+        assert_eq!(tx.capacity(), 1);
+        tokio::time::timeout(Duration::from_millis(100), async {
+            handle_client_binary_chunk(&session, &out, payload).await;
+            handle_client_action(
+                &state,
+                &session,
+                &out,
+                r#"{"action":"file_cancel","call_id":"other-file"}"#,
+            )
+            .await;
+        })
+        .await
+        .expect("a stalled upload must not block cancellation");
+        assert!(cancel_file.is_cancelled());
+        assert!(session.outbound_streams.lock().await.is_empty());
+        hub.close().await;
     }
 }

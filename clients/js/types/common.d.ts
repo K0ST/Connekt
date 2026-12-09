@@ -1,6 +1,6 @@
 export type PayloadEncoding = "utf8" | "base64";
 
-export type TransportKind = "adb" | "usbmux" | "lan" | "relay" | (string & {});
+export type TransportKind = "adb" | "aoa" | "usbmux" | "lan" | "relay" | (string & {});
 
 export type ErrorCode =
   | "PEER_OFFLINE"
@@ -14,6 +14,16 @@ export type ErrorCode =
   | "INTERNAL_ERROR"
   | "STREAM_REJECTED"
   | "STREAM_CANCELLED"
+  | "PERMISSION_DENIED"
+  | "INSUFFICIENT_STORAGE"
+  | "DESTINATION_UNAVAILABLE"
+  | "STORAGE_UNSUPPORTED"
+  | "REJECTED"
+  | "CANCELLED"
+  | "FILE_ERROR"
+  | "QUEUE_FULL"
+  | "CONFIRMATION_UNKNOWN"
+  | "HUB_CLOSED"
   | (string & {});
 
 export declare const Target: {
@@ -27,8 +37,8 @@ export declare function validateTarget(to: TargetInput, single?: boolean): void;
 export type StreamMeta = Record<string, string>;
 
 export declare const DEFAULT_STREAM_CHUNK_SIZE: number;
-export declare const textEncoder: TextEncoder;
-export declare const textDecoder: TextDecoder;
+export declare const textEncoder: InstanceType<typeof TextEncoder>;
+export declare const textDecoder: InstanceType<typeof TextDecoder>;
 
 export declare function bytesToBase64(bytes: Uint8Array): string;
 export declare function base64ToBytes(b64: string): Uint8Array;
@@ -88,7 +98,33 @@ export declare class StreamReader implements AsyncIterable<Payload> {
   [Symbol.asyncIterator](): AsyncIterator<Payload>;
 }
 
+/** Live health and directional performance metrics for one active transport path. */
+export interface PathInfo {
+  transport: TransportKind;
+  group: string;
+  healthy: boolean;
+  rttMs?: number;
+  jitterMs?: number;
+  txBytesPerSec: number;
+  rxBytesPerSec: number;
+  queuedBytes: number;
+}
+
+/** @internal */
+export declare function normalizePathInfo(raw: Record<string, unknown>): PathInfo;
+
+/** Current connection and the last change to the active path. */
+export interface ConnectionInfo {
+  status: "connecting" | "connected" | "recovering" | "disconnected";
+  active: TransportKind | null;
+  standby: TransportKind[];
+  blocked: string[];
+  reason: string;
+  paths: PathInfo[];
+}
+
 export interface PeerInfo {
+  connection?: ConnectionInfo;
   peer_id: string;
   device_id: string;
   serial?: string;

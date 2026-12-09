@@ -1,5 +1,6 @@
 package dev.mobra.connekt.stream
 
+import dev.mobra.connekt.AdvancedConfig
 import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ConnektLogger
@@ -113,10 +114,10 @@ class StreamSessionTest {
             osVersion = "15",
         )
         val config = ConnektConfig(
-            enableAdb = false,
-            enableLan = false,
-            logger = silentLogger,
-            handshakeTimeoutMs = 3_000L,
+            advanced = AdvancedConfig(
+                logger = silentLogger,
+                handshakeTimeoutMs = 3_000L,
+            ),
         )
         val session = SessionManager(identity, config, listOf(MockTransport(conn)))
         session.start()

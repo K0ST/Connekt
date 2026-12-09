@@ -1,3 +1,22 @@
+import { resolve as resolvePath } from "node:path";
+import {
+  FileChannel,
+  filePrefix,
+  fileWindow,
+  validFileName,
+  stopFileTransfers,
+  type FileHandler,
+  type FileProgress,
+  type FileReceipt,
+  type FileResult,
+  type FileSegment,
+  type FileSegmentState,
+  type FileSendOptions,
+  type NativeFileSendArgs,
+  type PathTransferStats,
+} from "./files.ts";
+import { nodeFiles } from "./node-files.ts";
+export type { FileHandler, FileProgress, FileReceipt, FileResult, FileSaveOptions, FileSendOptions, IncomingFile, NativeFileSendArgs } from "./files.ts";
 /** Internal connection to the local Hub. */
 
 import {
@@ -60,18 +79,63 @@ function decodeInbound(raw: string, encoding: PayloadEncoding): Payload {
   return new Payload(textEncoder.encode(raw), "utf8", raw);
 }
 
+function normalizeFileErrorCode(rawCode: string): ErrorCode {
+  if (rawCode === "STREAM_REJECTED") return "REJECTED";
+  if (rawCode === "STREAM_CANCELLED") return "CANCELLED";
+  return rawCode;
+}
+
+export interface AndroidUsbDevice {
+  id: string;
+  name: string;
+  port: string;
+  vendorId: number;
+  productId: number;
+  accessory: boolean;
+  adbInterface: boolean;
+}
+
+export interface PairingCodeOptions {
+  ttlMs?: number;
+  maxUses?: number;
+}
+
+export interface PairingCode {
+  readonly id: string;
+  readonly code: string;
+  readonly qrPayload: string;
+  readonly expiresAt: number;
+  readonly maxUses: number;
+  cancel(): Promise<boolean>;
+}
+
+export interface IncomingPairingRequest {
+  readonly id: string;
+  readonly peerId: string;
+  readonly deviceId: string;
+  readonly packageName: string;
+  readonly appName: string;
+  readonly processName: string;
+  readonly platform: string;
+  readonly model: string;
+  readonly verificationCode: string;
+  readonly expiresAt: number;
+  approve(): Promise<boolean>;
+  reject(): Promise<boolean>;
+}
+
 export interface HealthInfo {
   status: string;
   version: string;
-  web_ui?: boolean;
   uptime_ms: number;
   app_id?: string;
   online_peers: number;
   reconnecting_peers?: number;
   transports: {
+    aoa?: { enabled: boolean };
     adb: { enabled: boolean; reverse_port: number };
     usbmux?: { enabled: boolean; port_range: [number, number] };
-    lan_ws: { enabled: boolean; listen: string; lan_urls?: string[] };
+    lan_ws: { enabled: boolean; listen: string; lan_urls?: string[]; paired_enabled?: boolean; pairing_hub_id?: string; paired_urls?: string[] };
     bonjour?: { enabled: boolean };
   };
 }
@@ -148,7 +212,7 @@ export class InboundStream extends StreamReader {
   ) {
     super(
       (code, reason) => client._terminateInboundStream(streamId, code, reason),
-      streamId, src, channel, meta, maxBufferedBytes, maxBufferedChunks,
+      streamId, src, channel, meta, channel.startsWith(filePrefix) ? fileWindow : maxBufferedBytes, maxBufferedChunks,
     );
   }
 }
@@ -178,6 +242,22 @@ export class ConnektChannel {
     return this.#control._request(to, this.name, data, timeoutMs);
   }
 
+  private files() { return new FileChannel(this.#control, this.name, this.#control._filePlatform); }
+
+  sendFileTo(to: string, source: string, options?: FileSendOptions): Promise<FileReceipt>;
+  sendFileTo(to: readonly string[], source: string, options?: FileSendOptions): Promise<FileResult[]>;
+  sendFileTo(to: TargetInput, source: string, options?: FileSendOptions): Promise<FileReceipt | FileResult[]> {
+    return this.files().send(to, source, options);
+  }
+
+  broadcastFile(source: string, options?: FileSendOptions): Promise<FileResult[]> {
+    return this.files().broadcast(source, options);
+  }
+
+  onFile(handler: FileHandler<string>): Subscription {
+    return this.#control._onFile(this.name, handler, () => this.files().receive(handler));
+  }
+
   /** Opens a 0-RTT unidirectional outbound stream to a single peer, a subset of peers, or `Target.ALL`. */
   openStream(to: TargetInput, meta: StreamMeta = {}): OutboundStream {
     return this.#control._openStream(to, this.name, meta);
@@ -186,6 +266,16 @@ export class ConnektChannel {
   /** Subscribes to incoming `DATA` messages on this channel. Call `cancel()` to unregister. */
   onMessage(listener: MessageListener): Subscription {
     return this.#control._onMessage(this.name, listener);
+  }
+
+  /** Wait for the Hub to confirm that this connection owns the registered handler. */
+  async waitForRegistration(kind: "request" | "stream" | "file", timeoutMs?: number): Promise<void> {
+    if (kind === "file") {
+      const ch = filePrefix + this.name;
+      await Promise.all([this.#control._waitForRegistration(ch, "request", timeoutMs), this.#control._waitForRegistration(ch, "stream", timeoutMs)]);
+      return;
+    }
+    return this.#control._waitForRegistration(this.name, kind, timeoutMs);
   }
 
   /** Registers a handler for requests from Clients on this channel. */
@@ -198,6 +288,8 @@ export class ConnektChannel {
     return this.#control._onStream(this.name, handler);
   }
 }
+
+type PairingRequestListener = (request: IncomingPairingRequest) => void | Promise<void>;
 
 /** HTTP and WebSocket access to the Hub started by this application. */
 export class HubControl {
@@ -220,6 +312,7 @@ export class HubControl {
   private readonly outboundStreams = new Map<number, OutboundStream>();
   private readonly inboundStreams = new Map<number, InboundStream>();
   private readonly peersListeners = new Set<PeersListener>();
+  private readonly pairingRequestListeners = new Set<PairingRequestListener>();
   private readonly pendingCalls = new Map<
     string,
     {
@@ -228,8 +321,39 @@ export class HubControl {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
+  private nativeFileReceiveSupported = false;
+  private readonly fileHandlers = new Map<string, FileHandler<string>>();
+  private readonly pendingFileReceives = new Map<string, {
+    channel: string;
+    src: string;
+    receipt: PromiseWithResolvers<FileReceipt>;
+    progress?: (event: FileProgress) => void;
+    confirming: boolean;
+    cancelled: boolean;
+    cancel: () => void;
+  }>();
+  private nativeFileSendSupported: boolean | null = null;
+  private readonly pendingFileSends = new Map<
+    string,
+    {
+      dst: string;
+      sawProgress: boolean;
+      confirming: boolean;
+      touch: (stage: FileProgress["stage"]) => void;
+      cancelled: boolean;
+      onProgress?: (progress: FileProgress) => void;
+      resolve: (receipt: FileReceipt) => void;
+      reject: (err: Error) => void;
+      cancel: () => void;
+      cleanup: () => void;
+    }
+  >();
 
-  constructor(options: HubControlOptions = {}) {
+  /** @internal Local filesystem operations belong to the process that created this Hub. */
+  readonly _filePlatform: typeof nodeFiles;
+
+  constructor(options: HubControlOptions = {}, filePlatform = nodeFiles) {
+    this._filePlatform = filePlatform;
     this.appId = options.appId?.trim() ?? "";
     this.baseUrl = (options.baseUrl ?? "http://127.0.0.1:9527").replace(/\/+$/, "");
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 5_000;
@@ -268,6 +392,8 @@ export class HubControl {
       ws.binaryType = "arraybuffer";
       this.ws = ws;
       this.connected = false;
+      this.nativeFileSendSupported = null;
+      this.nativeFileReceiveSupported = false;
 
       const failConnect = (err: ConnektError): void => {
         if (settled) return;
@@ -407,12 +533,16 @@ export class HubControl {
             return;
           }
           if (!settled) {
+            this.nativeFileReceiveSupported = this.isLoopbackUrl() && msg.native_file_receive === true;
             // Register only on a Hub that confirmed the expected app ID.
             this.connected = true;
             try {
               this.syncSubscription();
               for (const ch of this.streamHandlers.keys()) {
-                ws.send(JSON.stringify({ action: "register_stream", ch }));
+                ws.send(this.streamRegistration(ch));
+              }
+              if (this.pairingRequestListeners.size > 0) {
+                ws.send(JSON.stringify({ action: "register_pairing_requests" }));
               }
             } catch {
               failConnect(new ConnektError("INTERNAL_ERROR", "Failed to register control handlers"));
@@ -435,10 +565,20 @@ export class HubControl {
   }
 
   private failActiveOperations(reason: string): void {
+    stopFileTransfers(this);
+    for (const pending of this.pendingFileReceives.values()) {
+      pending.receipt.reject(new ConnektError("PEER_OFFLINE", reason));
+    }
+    this.pendingFileReceives.clear();
     for (const [id, pending] of this.pendingCalls) {
       clearTimeout(pending.timer);
       pending.reject(new ConnektError("INTERNAL_ERROR", reason));
       this.pendingCalls.delete(id);
+    }
+    for (const [id, pending] of this.pendingFileSends) {
+      pending.cleanup();
+      pending.reject(new ConnektError("CONFIRMATION_UNKNOWN", reason));
+      this.pendingFileSends.delete(id);
     }
     for (const [sid, stream] of this.outboundStreams) {
       stream._onRemoteClose("PEER_OFFLINE", reason);
@@ -448,6 +588,10 @@ export class HubControl {
       stream._pushClose(false, "PEER_OFFLINE", reason);
       this.inboundStreams.delete(sid);
     }
+    // Also invalidate in-flight HTTP refreshes, even when the old list was empty.
+    const hadPeers = this.peersCache.length > 0;
+    this.peersCache = [];
+    if (hadPeers) this.emitPeers();
   }
 
   /** Closes the Control WebSocket connection cleanly. */
@@ -532,6 +676,91 @@ export class HubControl {
     }
   }
 
+  async listPairedClients(): Promise<string[]> {
+    const result = await this.controlJson<{ peers: string[] }>("pairings", { headers: this.buildHttpHeaders() });
+    return result.peers;
+  }
+
+  async forgetClient(id: string): Promise<boolean> {
+    const result = await this.controlJson<{ forgotten: boolean }>("pairings/" + encodeURIComponent(id), {
+      method: "DELETE", headers: this.buildHttpHeaders(),
+    });
+    return result.forgotten;
+  }
+
+  async createPairingCode(options: PairingCodeOptions = {}): Promise<PairingCode> {
+    const payload: Record<string, unknown> = {};
+    if (options.ttlMs !== undefined) payload.ttl_ms = options.ttlMs;
+    if (options.maxUses !== undefined) payload.max_uses = options.maxUses;
+    const raw = await this.controlJson<{
+      id: string;
+      code: string;
+      qr_payload: string;
+      expires_at_ms: number;
+      max_uses: number;
+    }>("pairing/codes", {
+      method: "POST",
+      headers: this.buildHttpHeaders({ "content-type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    return {
+      id: raw.id,
+      code: raw.code,
+      qrPayload: raw.qr_payload,
+      expiresAt: raw.expires_at_ms,
+      maxUses: raw.max_uses,
+      cancel: async () => {
+        const res = await this.controlJson<{ cancelled: boolean }>(
+          "pairing/codes/" + encodeURIComponent(raw.id),
+          { method: "DELETE", headers: this.buildHttpHeaders() },
+        );
+        return res.cancelled;
+      },
+    };
+  }
+
+  private async respondPairingRequest(id: string, approve: boolean): Promise<boolean> {
+    const action = approve ? "approve" : "reject";
+    try {
+      const res = await this.controlJson<{ ok: boolean }>(
+        `pairing/requests/${encodeURIComponent(id)}/${action}`,
+        { method: "POST", headers: this.buildHttpHeaders() },
+      );
+      return Boolean(res.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  onPairingRequest(listener: PairingRequestListener): Subscription {
+    const wasEmpty = this.pairingRequestListeners.size === 0;
+    this.pairingRequestListeners.add(listener);
+    if (wasEmpty && this.ws && this.ws.readyState === WebSocket.OPEN && this.connected) {
+      this.ws.send(JSON.stringify({ action: "register_pairing_requests" }));
+    }
+    return {
+      cancel: () => {
+        if (!this.pairingRequestListeners.delete(listener)) return;
+        if (this.pairingRequestListeners.size === 0 && this.ws && this.ws.readyState === WebSocket.OPEN && this.connected) {
+          this.ws.send(JSON.stringify({ action: "unregister_pairing_requests" }));
+        }
+      },
+    };
+  }
+
+  async listAndroidUsbDevices(): Promise<AndroidUsbDevice[]> {
+    const result = await this.controlJson<{ devices: AndroidUsbDevice[] }>("android-usb", { headers: this.buildHttpHeaders() });
+    return result.devices;
+  }
+
+  /** Select a device after user action. Android can display a USB permission dialog. */
+  async connectAndroidUsb(id: string): Promise<"adb" | "aoa"> {
+    const result = await this.controlJson<{ mode: "adb" | "aoa" }>("android-usb", {
+      method: "POST", headers: this.buildHttpHeaders({ "content-type": "application/json" }), body: JSON.stringify({ id }),
+    }, 150_000);
+    return result.mode;
+  }
+
   /** Fetches daemon health status via HTTP REST. */
   async health(): Promise<HealthInfo> {
     return this.controlJson<HealthInfo>("health", { headers: this.buildHttpHeaders() });
@@ -576,6 +805,120 @@ export class HubControl {
     }));
   }
 
+  private isLoopbackUrl(): boolean {
+    try {
+      const host = new URL(this.baseUrl).hostname.toLowerCase();
+      return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    } catch {
+      return false;
+    }
+  }
+
+  /** @internal Returns true when native sidecar file_send delegation is available. */
+  canSendFileNative(): boolean {
+    return (
+      this.connected &&
+      this.ws !== null &&
+      this.ws.readyState === WebSocket.OPEN &&
+      this.isLoopbackUrl() &&
+      this.nativeFileSendSupported !== false
+    );
+  }
+
+  /** @internal Delegates a local file send to the native loopback sidecar daemon over the Control WS. */
+  sendFileNative(
+    args: NativeFileSendArgs,
+    onProgress?: (progress: FileProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<FileReceipt> {
+    if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new ConnektError("PEER_OFFLINE", "Control WebSocket is not connected"));
+    }
+    if (!this.isLoopbackUrl()) {
+      return Promise.reject(new ConnektError("FORBIDDEN", "Native file_send requires a loopback Hub"));
+    }
+    if (this.nativeFileSendSupported === false) {
+      return Promise.reject(new ConnektError("INVALID_REQUEST", "Hub does not support native file_send"));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(new ConnektError("CANCELLED", "File transfer cancelled"));
+    }
+    const ws = this.ws;
+    const callId = `fs-${this.callSeq++}`;
+    return new Promise<FileReceipt>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const operationMs = args.timeoutMs ?? 30_000;
+      const queueDeadline = Date.now() + operationMs * 10 + 5_000;
+      const arm = (ms: number) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const entry = this.pendingFileSends.get(callId);
+          if (!entry) return;
+          if (!entry.cancelled && !entry.confirming) entry.cancel();
+          this.pendingFileSends.delete(callId);
+          entry.cleanup();
+          reject(new ConnektError("CONFIRMATION_UNKNOWN", "Hub did not confirm the file result"));
+        }, Math.max(1, Math.min(ms, 2_147_483_647)));
+      };
+      const sendCancel = () => {
+        const entry = this.pendingFileSends.get(callId);
+        if (!entry || entry.cancelled || entry.confirming) return;
+        entry.cancelled = true;
+        arm(2_000);
+        if (this.nativeFileSendSupported !== false && this.ws === ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ action: "file_cancel", call_id: callId }));
+          } catch {
+            // Ignore send races on closing socket.
+          }
+        }
+      };
+      const onAbort = () => sendCancel();
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      this.pendingFileSends.set(callId, {
+        dst: args.dst,
+        sawProgress: false,
+        confirming: false,
+        touch: (stage) => {
+          if (!this.pendingFileSends.get(callId)?.cancelled) {
+            arm(stage === "queued" ? queueDeadline - Date.now() : operationMs + 5_000);
+          }
+        },
+        cancelled: false,
+        onProgress,
+        resolve,
+        reject,
+        cancel: sendCancel,
+        cleanup,
+      });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const payload: Record<string, unknown> = {
+        action: "file_send",
+        call_id: callId,
+        dst: args.dst,
+        ch: args.ch,
+        path: resolvePath(args.path),
+      };
+      if (args.id !== undefined) payload.id = args.id;
+      if (args.name !== undefined) payload.name = args.name;
+      if (args.mime !== undefined) payload.mime = args.mime;
+      if (args.meta !== undefined) payload.meta = args.meta;
+      if (args.timeoutMs !== undefined) payload.timeout_ms = args.timeoutMs;
+      if (args.maxBytesPerSec !== undefined) payload.max_bytes_per_sec = args.maxBytesPerSec;
+      try {
+        arm(queueDeadline - Date.now());
+        ws.send(JSON.stringify(payload));
+      } catch (err) {
+        this.pendingFileSends.delete(callId);
+        cleanup();
+        reject(err instanceof Error ? err : new ConnektError("INTERNAL_ERROR", String(err)));
+      }
+    });
+  }
+
   /** @internal */
   async _send(dst: TargetInput, ch: string, input: PayloadInput): Promise<number> {
     validateTarget(dst);
@@ -596,6 +939,32 @@ export class HubControl {
     return data.delivered_count ?? 0;
   }
 
+  private controlCall(ws: WebSocket, action: Record<string, unknown>, timeoutMs: number): Promise<Payload> {
+    const callId = `ts-${this.callSeq++}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingCalls.delete(callId);
+        reject(new ConnektError("TIMEOUT", `Request timed out after ${timeoutMs}ms`));
+      }, timeoutMs + 500);
+
+      this.pendingCalls.set(callId, { resolve, reject, timer });
+      try {
+        ws.send(JSON.stringify({ ...action, call_id: callId }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingCalls.delete(callId);
+        reject(err);
+      }
+    });
+  }
+
+  /** @internal */
+  async _waitForRegistration(ch: string, kind: "request" | "stream", timeoutMs = this.defaultTimeoutMs): Promise<void> {
+    const ws = this.ws;
+    if (!this.connected || !ws || ws.readyState !== WebSocket.OPEN) throw new ConnektError("PEER_OFFLINE", "Control is offline");
+    await this.controlCall(ws, { action: "registration_status", ch, kind }, timeoutMs);
+  }
+
   /** @internal */
   async _request(
     dst: string,
@@ -606,31 +975,7 @@ export class HubControl {
     validateTarget(dst, true);
     const encoded = encodeOutbound(input);
     if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      const callId = `ts-${this.callSeq++}`;
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.pendingCalls.delete(callId);
-          reject(new ConnektError("TIMEOUT", `Request timed out after ${timeoutMs}ms`));
-        }, timeoutMs + 500);
-
-        this.pendingCalls.set(callId, { resolve, reject, timer });
-        try {
-          this.ws!.send(
-            JSON.stringify({
-              action: "request",
-              call_id: callId,
-              dst,
-              ch,
-              ...encoded,
-              timeout_ms: timeoutMs,
-            }),
-          );
-        } catch (err) {
-          clearTimeout(timer);
-          this.pendingCalls.delete(callId);
-          reject(err);
-        }
-      });
+      return this.controlCall(this.ws, { action: "request", dst, ch, ...encoded, timeout_ms: timeoutMs }, timeoutMs);
     }
 
     const data = await this.controlJson<{
@@ -667,8 +1012,17 @@ export class HubControl {
 
   /** @internal */
   _onRequest(channel: string, handler: RequestHandler): Subscription {
+    const previous = this.requestHandlers.get(channel);
+    if (channel.startsWith(filePrefix) && previous) {
+      throw new ConnektError("INVALID_REQUEST", "File handler already registered");
+    }
     this.requestHandlers.set(channel, handler);
-    this.syncSubscription();
+    try { this.syncSubscription(); }
+    catch (error) {
+      if (previous) this.requestHandlers.set(channel, previous);
+      else this.requestHandlers.delete(channel);
+      throw error;
+    }
     return {
       cancel: () => {
         if (this.requestHandlers.get(channel) === handler) {
@@ -742,12 +1096,108 @@ export class HubControl {
     }
   }
 
+  private streamRegistration(channel: string): string {
+    const native = this.nativeFileReceiveSupported && this.fileHandlers.has(channel);
+    return JSON.stringify({ action: "register_stream", ch: channel, native_file_receive: native || undefined });
+  }
+
+  /** @internal Register both the compatible stream handler and the local Hub file handler. */
+  _onFile(channel: string, handler: FileHandler<string>, register: () => Subscription): Subscription {
+    const key = filePrefix + channel;
+    if (this.fileHandlers.has(key)) throw new ConnektError("INVALID_REQUEST", "File handler already registered");
+    this.fileHandlers.set(key, handler);
+    let sub: Subscription;
+    try { sub = register(); }
+    catch (e) { this.fileHandlers.delete(key); throw e; }
+    return { cancel: () => {
+      if (this.fileHandlers.get(key) !== handler) return;
+      this.fileHandlers.delete(key);
+      for (const pending of this.pendingFileReceives.values()) {
+        if (pending.channel === channel) pending.cancel();
+      }
+      sub.cancel();
+    } };
+  }
+
+  private dispatchFileOffer(msg: Record<string, unknown>): void {
+    const ws = this.ws;
+    const call = msg.call_id;
+    const channel = msg.ch;
+    if (!ws || !this.nativeFileReceiveSupported || typeof call !== "string" || !call ||
+        typeof channel !== "string" || this.pendingFileReceives.has(call)) return;
+    const handler = this.fileHandlers.get(filePrefix + channel);
+    const send = (fields: Record<string, unknown>) => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) throw new ConnektError("PEER_OFFLINE", "Hub disconnected");
+      ws.send(JSON.stringify({ call_id: call, ...fields }));
+    };
+    const sendSafe = (fields: Record<string, unknown>) => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify({ call_id: call, ...fields }));
+      } catch {
+        // Ignore send races on closing socket.
+      }
+    };
+    const name = msg.name, id = msg.id, src = msg.src;
+    const size = msg.size == null ? null : Number(msg.size);
+    if (!handler || typeof id !== "string" || typeof src !== "string" || !validFileName(name) ||
+        (size !== null && (!Number.isSafeInteger(size) || size < 0))) {
+      sendSafe({ action: "file_decide", reason: "Invalid or unhandled file offer" });
+      return;
+    }
+    const receipt = Promise.withResolvers<FileReceipt>();
+    void receipt.promise.catch(() => {});
+    let decided = false;
+    const pending = {
+      channel,
+      src,
+      receipt,
+      progress: undefined as ((p: FileProgress) => void) | undefined,
+      confirming: false,
+      cancelled: false,
+      cancel: () => {
+        if (this.pendingFileReceives.get(call) !== pending || pending.cancelled || pending.confirming) return;
+        pending.cancelled = true;
+        sendSafe({ action: "file_receive_cancel" });
+      },
+    };
+    this.pendingFileReceives.set(call, pending);
+    const reject = (reason = "File declined") => {
+      if (decided || this.pendingFileReceives.get(call) !== pending) return;
+      decided = true;
+      send({ action: "file_decide", reason });
+    };
+    void Promise.resolve().then(() => handler({
+      id, name, src, size, mime: typeof msg.mime === "string" ? msg.mime : null,
+      meta: Object.freeze({ ...(msg.meta as Record<string, string> | undefined) }), reject,
+      saveTo: async (directory, options = {}) => {
+        if (decided || this.pendingFileReceives.get(call) !== pending) {
+          throw new ConnektError("INVALID_REQUEST", "This offer is no longer open");
+        }
+        const limit = options.maxBytes;
+        if (typeof directory !== "string" || !directory || !validFileName(options.name ?? name) ||
+            (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0 || (size !== null && size > limit)))) {
+          reject("Invalid destination or file too large");
+          throw new ConnektError("REJECTED", "Invalid destination or file too large");
+        }
+        decided = true;
+        pending.progress = options.onProgress;
+        send({ action: "file_decide", directory: resolvePath(directory), name: options.name, max_bytes: limit,
+          progress: options.onProgress ? undefined : false });
+        return receipt.promise;
+      },
+    })).then(() => reject(), () => reject("File handler failed")).catch(() => {});
+  }
+
   /** @internal */
   _onStream(channel: string, handler: StreamHandler): Subscription {
-    this.streamHandlers.set(channel, handler);
-    if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ action: "register_stream", ch: channel }));
+    if (channel.startsWith(filePrefix) && this.streamHandlers.has(channel)) {
+      throw new ConnektError("INVALID_REQUEST", "File handler already registered");
     }
+    if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(this.streamRegistration(channel));
+    }
+    this.streamHandlers.set(channel, handler);
     return {
       cancel: () => {
         if (this.streamHandlers.get(channel) === handler) {
@@ -786,9 +1236,161 @@ export class HubControl {
   private handleServerEvent(msg: Record<string, unknown>): void {
     switch (msg.event) {
       case "error": {
+        const errCode = String(msg.err_code ?? "ERROR");
+        const errMsg = String(msg.err_msg ?? "Control action failed");
+        if (
+          errCode === "INVALID_REQUEST" &&
+          /^(?:invalid control JSON: )?unknown variant `file_send`(?:,|$)/.test(errMsg)
+        ) {
+          this.nativeFileSendSupported = false;
+          for (const [callId, pending] of this.pendingFileSends) {
+            if (!pending.sawProgress) {
+              this.pendingFileSends.delete(callId);
+              pending.cleanup();
+              pending.reject(
+                pending.cancelled
+                  ? new ConnektError("CANCELLED", "File transfer cancelled")
+                  : new ConnektError(errCode, errMsg),
+              );
+            }
+          }
+          break;
+        }
         // Registration is asynchronous. A rejected channel has no pending call to notify.
         if (typeof console !== "undefined" && typeof console.warn === "function") {
-          console.warn(`[connekt/hub] ${msg.err_code ?? "ERROR"}: ${msg.err_msg ?? "Control action failed"}`);
+          console.warn(`[connekt/hub] ${errCode}: ${errMsg}`);
+        }
+        break;
+      }
+      case "file_offer":
+        this.dispatchFileOffer(msg);
+        break;
+      case "file_receive_result": {
+        const call = String(msg.call_id);
+        const pending = this.pendingFileReceives.get(call);
+        if (!pending) break;
+        this.pendingFileReceives.delete(call);
+        if (msg.ok && msg.receipt) {
+          pending.receipt.resolve(msg.receipt as FileReceipt);
+        } else {
+          const rawCode = typeof msg.err_code === "string" && msg.err_code ? msg.err_code : "FILE_ERROR";
+          pending.receipt.reject(
+            new ConnektError(normalizeFileErrorCode(rawCode), String(msg.err_msg ?? "File receive failed")),
+          );
+        }
+        break;
+      }
+      case "file_receive_progress":
+      case "file_progress": {
+        const callId = String(msg.call_id ?? "");
+        const sending = msg.event === "file_progress" ? this.pendingFileSends.get(callId) : undefined;
+        const receiving = msg.event === "file_receive_progress" ? this.pendingFileReceives.get(callId) : undefined;
+        if (!sending && !receiving) break;
+        const stage = (
+          msg.stage === "queued" || msg.stage === "sending" || msg.stage === "confirming" || msg.stage === "saved"
+            ? msg.stage
+            : "sending"
+        ) as FileProgress["stage"];
+        if (sending) {
+          sending.sawProgress = true;
+          this.nativeFileSendSupported = true;
+          sending.touch(stage);
+          if (stage === "confirming" || stage === "saved") sending.confirming = true;
+        } else if (receiving) {
+          if (stage === "confirming" || stage === "saved") receiving.confirming = true;
+        }
+        const callback = sending?.onProgress ?? receiving?.progress;
+        if (!callback) break;
+        const rawByPath = (msg.by_path ?? msg.byPath) as Record<string, Record<string, unknown>> | undefined;
+        const byPath: Record<string, PathTransferStats> = {};
+        if (rawByPath && typeof rawByPath === "object") {
+          for (const [k, v] of Object.entries(rawByPath)) {
+            if (v && typeof v === "object") {
+              byPath[k] = {
+                bytes: Number(v.bytes ?? 0),
+                bytesPerSec: Number(v.bytes_per_sec ?? v.bytesPerSec ?? 0),
+              };
+            }
+          }
+        }
+        const rawSegments = Array.isArray(msg.segments) ? msg.segments : [];
+        const segments: FileSegment[] = rawSegments
+          .filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === "object")
+          .map(s => ({
+            start: Number(s.start ?? 0),
+            end: Number(s.end ?? 0),
+            transport: String(s.transport ?? ""),
+            state: (s.state === "resumed" || s.state === "active" ? s.state : "done") as FileSegmentState,
+          }));
+        const totalRaw = msg.total_bytes ?? msg.totalBytes;
+        const progress: FileProgress = {
+          peerId: String(msg.peer_id ?? msg.peerId ?? sending?.dst ?? receiving?.src),
+          stage,
+          bytes: Number(msg.bytes ?? 0),
+          totalBytes: typeof totalRaw === "number" && Number.isFinite(totalRaw) ? totalRaw : null,
+          resumedBytes: Number(msg.resumed_bytes ?? msg.resumedBytes ?? 0),
+          byPath,
+          segments,
+          cancel: sending?.cancel ?? receiving!.cancel,
+        };
+        invokeListener("[connekt/hub] onFileProgress", callback, progress);
+        break;
+      }
+      case "file_send_result": {
+        const callId = String(msg.call_id ?? "");
+        const pending = this.pendingFileSends.get(callId);
+        if (!pending) break;
+        this.pendingFileSends.delete(callId);
+        pending.cleanup();
+        if (msg.ok) {
+          this.nativeFileSendSupported = true;
+          const raw = (msg.receipt && typeof msg.receipt === "object"
+            ? msg.receipt
+            : msg) as Record<string, unknown>;
+          pending.resolve({
+            id: String(raw.id ?? ""),
+            name: String(raw.name ?? ""),
+            size: Number(raw.size ?? 0),
+            sha256: String(raw.sha256 ?? ""),
+          });
+        } else {
+          const rawCode = typeof msg.err_code === "string" && msg.err_code ? msg.err_code : "FILE_ERROR";
+          const code = normalizeFileErrorCode(rawCode);
+          const errMsg = String(msg.err_msg ?? "File transfer failed");
+          if (!pending.sawProgress && rawCode === "FORBIDDEN" &&
+              /^(?:native file_send (?:is loopback-only|disabled)|remote control client cannot use file_send)$/i.test(errMsg)) {
+            this.nativeFileSendSupported = false;
+          }
+          pending.reject(new ConnektError(code, errMsg));
+        }
+        break;
+      }
+      case "pairing_requests_status": {
+        if (!msg.ok && typeof console !== "undefined" && typeof console.warn === "function") {
+          console.warn(`[connekt/hub] ${msg.err_code ?? "ERROR"}: ${msg.err_msg ?? "Pairing request registration failed"}`);
+        }
+        break;
+      }
+      case "pairing_request": {
+        const raw = msg.request as Record<string, unknown> | undefined;
+        if (!raw || typeof raw.id !== "string") break;
+        const id = raw.id;
+        const req: IncomingPairingRequest = {
+          id,
+          peerId: String(raw.peer_id ?? ""),
+          deviceId: String(raw.device_id ?? ""),
+          packageName: String(raw.package_name ?? ""),
+          appName: String(raw.app_name ?? ""),
+          processName: String(raw.process_name ?? ""),
+          platform: String(raw.platform ?? ""),
+          model: String(raw.model ?? ""),
+          verificationCode: String(raw.verification_code ?? ""),
+          expiresAt: Number(raw.expires_at_ms ?? 0),
+          approve: () => this.respondPairingRequest(id, true),
+          reject: () => this.respondPairingRequest(id, false),
+        };
+        for (const listener of Array.from(this.pairingRequestListeners)) {
+          invokeListener("[connekt/hub] onPairingRequest", listener, req);
         }
         break;
       }
@@ -932,10 +1534,11 @@ export class HubControl {
   private async dispatchIncomingRequest(req: IncomingRequest): Promise<void> {
     const handler = this.requestHandlers.get(req.channel);
     const ws = this.ws;
-    if (!handler || !ws || ws.readyState !== WebSocket.OPEN) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
       return;
     }
     try {
+      if (!handler) throw new ConnektError("NO_HANDLER", "Request handler was removed");
       const result = await handler(req);
       const encoded = encodeOutbound(result);
       if (this.ws === ws && ws.readyState === WebSocket.OPEN) {

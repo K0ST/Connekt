@@ -3,7 +3,18 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
+    <uses-feature android:name="android.hardware.usb.accessory" android:required="false" />
+
     <application>
+        <activity android:name="dev.mobra.connekt.internal.UsbAccessoryActivity"
+            android:exported="true" android:noHistory="true" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" />
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED"
+                android:resource="@xml/connekt_usb_accessory" />
+        </activity>
         <provider
             android:name="dev.mobra.connekt.internal.ConnektInitProvider"
             android:authorities="${applicationId}.connekt-init"

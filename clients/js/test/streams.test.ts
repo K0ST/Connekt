@@ -113,10 +113,12 @@ class MockPeerAdapter implements PeerTransportAdapter {
 async function connectMockPeer(): Promise<{ peer: ConnektClient; adapter: MockPeerAdapter }> {
   const adapter = new MockPeerAdapter();
   const peer = new ConnektClient({
-    url: "ws://mock/ws",
-    persistIdentity: false,
-    autoReconnect: false,
-    transportAdapter: adapter,
+    lan: { url: "ws://mock/ws" },
+    advanced: {
+      persistIdentity: false,
+      autoReconnect: false,
+      transportAdapter: adapter,
+    },
   });
   const p = peer.connect();
   await new Promise((r) => setTimeout(r, 10));
@@ -479,10 +481,12 @@ test("B5-JS: ClientOutboundStream.tryWrite is atomic (0 chunks sent on false) fo
     },
   };
   const customPeer = new ConnektClient({
-    url: "ws://mock/ws",
-    persistIdentity: false,
-    autoReconnect: false,
-    transportAdapter: customAdapter,
+    lan: { url: "ws://mock/ws" },
+    advanced: {
+      persistIdentity: false,
+      autoReconnect: false,
+      transportAdapter: customAdapter,
+    },
   });
   const cp = customPeer.connect();
   await new Promise((r) => setTimeout(r, 10));
@@ -551,9 +555,11 @@ test("B5-JS: ClientOutboundStream.tryWrite is atomic (0 chunks sent on false) fo
   globalThis.WebSocket = ControlledMockWebSocket as unknown as typeof WebSocket;
   try {
     const wsPeer = new ConnektClient({
-      url: "ws://mock-ws/ws",
-      persistIdentity: false,
-      autoReconnect: false,
+      lan: { url: "ws://mock-ws/ws" },
+      advanced: {
+        persistIdentity: false,
+        autoReconnect: false,
+      },
     });
     const wp = wsPeer.connect();
     await new Promise((r) => setTimeout(r, 10));
@@ -712,7 +718,7 @@ class AutoAckPeerAdapter extends MockPeerAdapter {
 
 test("Concurrent peer sends share one writable slot and never cross a reconnect", { timeout: 2000 }, async () => {
   const adapter = new AutoAckPeerAdapter();
-  const peer = new ConnektClient({ transportAdapter: adapter, persistIdentity: false });
+  const peer = new ConnektClient({ advanced: { transportAdapter: adapter, persistIdentity: false } });
   const channel = peer.channel("demo");
   let writable = true;
   const delivered: string[] = [];
@@ -742,10 +748,81 @@ test("Concurrent peer sends share one writable slot and never cross a reconnect"
   }
 });
 
+for (const format of ["header", "payload"] as const) {
+  test(`peer list ${format} exposes the Hub's path metrics and preserves legacy peers`, { timeout: 2000 }, async () => {
+    const adapter = new AutoAckPeerAdapter();
+    const client = new ConnektClient({ advanced: { transportAdapter: adapter, persistIdentity: false } });
+    try {
+      await client.connect("ws://roster/ws");
+      const path = {
+        transport: "lan", group: "wifi", healthy: true, rtt_ms: 17, jitter_ms: 3,
+        tx_bytes_per_sec: 256, rx_bytes_per_sec: 64, queued_bytes: 8, future_field: "kept",
+      };
+      const legacy = { peer_id: "legacy" };
+      const peers = [
+        { peer_id: "phone", connection: { paths: [path] } },
+        legacy,
+        { peer_id: "old-hub", connection: { active: "lan" } },
+      ];
+      if (format === "payload") {
+        for (let i = 0; i < 3000; i++) peers.push({ peer_id: `additional-peer-${i}` });
+      }
+      const notified = Promise.withResolvers<typeof client.peers>();
+      client.onPeersChanged(notified.resolve);
+      const payload = new TextEncoder().encode(JSON.stringify({ peers }));
+      if (format === "payload") assert.ok(payload.length > 65535);
+      adapter.inject(encodeFrame(makeFrame({
+        frameType: FrameType.PEER_LIST,
+        headerObj: format === "header" ? { peers } : { body: "peers_json_v1" },
+        payload: format === "payload" ? payload : undefined,
+      })));
+      for (const snapshot of [client.peers, await notified.promise]) {
+        assert.deepEqual(snapshot[0].connection?.paths[0], {
+          ...path, rttMs: 17, jitterMs: 3, txBytesPerSec: 256, rxBytesPerSec: 64, queuedBytes: 8,
+        });
+        assert.deepEqual(snapshot[1], legacy);
+        assert.deepEqual(snapshot[2], peers[2]);
+      }
+    } finally { client.disconnect(); }
+  });
+}
+
+test("large peer snapshots are decoded from a single complete payload", async () => {
+  const adapter = new AutoAckPeerAdapter();
+  const client = new ConnektClient({ advanced: { transportAdapter: adapter, persistIdentity: false } });
+  try {
+    await client.connect("ws://large/ws");
+    assert.ok(adapter.hellos.at(-1)?.caps?.includes("peer_list_payload_v1"));
+    const peers = Array.from({ length: 2000 }, (_, i) => ({ peer_id: "peer-" + i, app_name: "A long application name" }));
+    const payload = new TextEncoder().encode(JSON.stringify({ peers }));
+    assert.ok(payload.length > 65535);
+    adapter.inject(encodeFrame(makeFrame({ frameType: FrameType.PEER_LIST, headerObj: {body: "peers_json_v1"}, payload })));
+    assert.equal(client.peers.length, 2000);
+    assert.equal(client.peers.at(-1)?.peer_id, "peer-1999");
+  } finally { client.disconnect(); }
+});
+
+test("a blocked message send queue enforces both budgets and releases them after its deadline", async () => {
+  const adapter = new AutoAckPeerAdapter();
+  const peer = new ConnektClient({ advanced: { transportAdapter: adapter, persistIdentity: false, sendQueueTimeoutMs: 150 } });
+  try {
+    await peer.connect("ws://a/ws");
+    adapter.canSend = () => false;
+    const channel = peer.channel("queue");
+    const large = channel.send(new Uint8Array(16 * 1024 * 1024));
+    await assert.rejects(channel.send("x"), { code: "QUEUE_FULL" });
+    const many = Array.from({ length: 1023 }, () => channel.send(""));
+    await assert.rejects(channel.send(""), { code: "QUEUE_FULL" });
+    await Promise.all([large, ...many].map(p => assert.rejects(p, { code: "TIMEOUT" })));
+    adapter.canSend = () => true;
+    await channel.send("after");
+  } finally { peer.disconnect(); }
+});
+
 test("A state listener switching Hub supersedes the old automatic retry", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const adapter = new AutoAckPeerAdapter();
-  const peer = new ConnektClient({ transportAdapter: adapter, persistIdentity: false });
+  const peer = new ConnektClient({ advanced: { transportAdapter: adapter, persistIdentity: false } });
   try {
     await peer.connect("ws://a/ws");
     const switched = Promise.withResolvers<void>();
@@ -785,14 +862,14 @@ test("Web Clients share a device ID and Hub URL but keep distinct routes, and ca
   });
   const first = new AutoAckPeerAdapter();
   const second = new AutoAckPeerAdapter();
-  const a = new ConnektClient({ transportAdapter: first });
-  const b = new ConnektClient({ transportAdapter: second });
+  const a = new ConnektClient({ advanced: { transportAdapter: first } });
+  const b = new ConnektClient({ advanced: { transportAdapter: second } });
   const singleton = new AutoAckPeerAdapter();
   let calls = 0;
   const sub = Connekt.channel("notice").onMessage(() => calls++);
   try {
     const url = "ws://mock/ws";
-    await Connekt.connect({ url, persistIdentity: false, transportAdapter: singleton });
+    await Connekt.connect({ lan: { url }, advanced: { persistIdentity: false, transportAdapter: singleton } });
     assert.deepEqual(access, []);
     assert.notEqual(singleton.hellos[0].device_id, "web:existing");
     singleton.inject(encodeFrame(makeFrame({
@@ -808,6 +885,9 @@ test("Web Clients share a device ID and Hub URL but keep distinct routes, and ca
     assert.equal(resolveHubUrl(), url);
     assert.equal(resolveHubUrl(undefined, true, "other-app"), null);
     await a.connect(url);
+    assert.equal(first.hellos.length, 1);
+    a.disconnect();
+    await a.connect();
     assert.equal(first.hellos[0].peer_id, first.hellos[1].peer_id);
   } finally {
     sub.cancel();
@@ -821,7 +901,7 @@ test("Web Clients share a device ID and Hub URL but keep distinct routes, and ca
 
 test("Peer reconnect invalidates old requests, deferred responses, and stream handles even with a shared adapter", async () => {
   const adapter = new AutoAckPeerAdapter();
-  const peer = new ConnektClient({ persistIdentity: false, transportAdapter: adapter });
+  const peer = new ConnektClient({ advanced: { persistIdentity: false, transportAdapter: adapter } });
   const channel = peer.channel("work");
   const gate = Promise.withResolvers<void>();
   channel.onRequest(async (req) => {
@@ -856,7 +936,7 @@ test("Peer reconnect invalidates old requests, deferred responses, and stream ha
 
 test("Peer tryWrite aborts after a partial send and never reports a retryable false", async () => {
   const adapter = new AutoAckPeerAdapter();
-  const peer = new ConnektClient({ persistIdentity: false, transportAdapter: adapter });
+  const peer = new ConnektClient({ advanced: { persistIdentity: false, transportAdapter: adapter } });
   const send = adapter.sendFrame.bind(adapter);
   let chunks = 0;
   adapter.sendFrame = (data) => {
@@ -884,7 +964,7 @@ test("Peer tryWrite aborts after a partial send and never reports a retryable fa
 test("Web Client keeps outgoing odd stream IDs separate from incoming even IDs", async t => {
   t.mock.method(console, "warn", () => {});
   const adapter = new AutoAckPeerAdapter();
-  const client = await ConnektClient.connect({ url: "ws://mock/ws", persistIdentity: false, transportAdapter: adapter });
+  const client = await ConnektClient.connect({ lan: { url: "ws://mock/ws" }, advanced: { persistIdentity: false, transportAdapter: adapter } });
   t.after(() => client.disconnect());
   const channel = client.channel("files");
   const first = channel.openStream();
@@ -919,7 +999,7 @@ test("Web Client keeps outgoing odd stream IDs separate from incoming even IDs",
 test("Peer detects a silent transport, resets the idle deadline on traffic, and reconnects only once", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000 });
   const adapter = new AutoAckPeerAdapter();
-  const peer = new ConnektClient({ url: "ws://mock/ws", persistIdentity: false, transportAdapter: adapter });
+  const peer = new ConnektClient({ lan: { url: "ws://mock/ws" }, advanced: { persistIdentity: false, transportAdapter: adapter } });
   try {
     await peer.connect();
     t.mock.timers.tick(20_000);
@@ -979,7 +1059,7 @@ test("Missing and broadcast request targets fail locally without opening a strea
   await assert.rejects(ch.sendTo(["ok", " "], "hi"), { code: "INVALID_REQUEST" });
   assert.throws(() => ch.openStream([]), { code: "INVALID_REQUEST" });
   const adapter = new AutoAckPeerAdapter();
-  const peer = new ConnektClient({ url: "ws://mock/ws", persistIdentity: false, transportAdapter: adapter });
+  const peer = new ConnektClient({ lan: { url: "ws://mock/ws" }, advanced: { persistIdentity: false, transportAdapter: adapter } });
   try {
     await peer.connect();
     const api = peer.channel("echo");
@@ -1086,7 +1166,7 @@ test("Control write respects the byte budget, serializes writers and sends EOF l
 
 test("Peer writes keep whole files together and abort pending writes on cancellation", { timeout: 2000 }, async () => {
   const adapter = new AutoAckPeerAdapter();
-  const peer = new ConnektClient({ persistIdentity: false, transportAdapter: adapter });
+  const peer = new ConnektClient({ advanced: { persistIdentity: false, transportAdapter: adapter } });
   try {
     await peer.connect("ws://a/ws");
     const out = peer.channel("files").openStream();
@@ -1118,7 +1198,7 @@ test("Peer retries an initial transport failure and bounds a hung socket open", 
     return open(url, callbacks);
   };
   const peer = new ConnektClient({
-    url: "ws://a/ws", handshakeTimeoutMs: 50, persistIdentity: false, transportAdapter: adapter,
+    lan: { url: "ws://a/ws" }, advanced: { handshakeTimeoutMs: 50, persistIdentity: false, transportAdapter: adapter },
   });
   try {
     await assert.rejects(peer.connect(), /refused/);
@@ -1153,7 +1233,7 @@ test("Starting a second stream reader cannot strand the first reader or hang aft
 test("Async peer writes adapt to transports with a small fixed send window", { timeout: 1000 }, async () => {
   const adapter = new AutoAckPeerAdapter();
   adapter.availableSendBytes = () => 19 + 3;
-  const peer = new ConnektClient({ persistIdentity: false, transportAdapter: adapter });
+  const peer = new ConnektClient({ advanced: { persistIdentity: false, transportAdapter: adapter } });
   try {
     await peer.connect("ws://a/ws");
     const out = peer.channel("files").openStream();

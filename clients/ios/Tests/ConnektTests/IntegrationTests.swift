@@ -1,5 +1,7 @@
 import Foundation
 import Network
+import CryptoKit
+import Security
 import XCTest
 @testable import ConnektClient
 
@@ -47,10 +49,12 @@ final class IntegrationTests: XCTestCase {
     }
 
     func testBonjourOffersOnlyMatchingAppIds() {
-        let url = "ws://127.0.0.1:9527/ws"
+        let url = "wss://127.0.0.1:9527/ws"
         let legacy = NWTXTRecord(["lan_urls": url])
-        let named = NWTXTRecord(["lan_urls": url, "app_id": "\u{e9}"])
-        XCTAssertEqual(BonjourHubBrowser.urls(from: legacy, appId: nil), [url])
+        let unscoped = NWTXTRecord(["lan_urls": url, "pairing_hub_id": "h"])
+        let named = NWTXTRecord(["lan_urls": "ws://host/ws," + url, "app_id": "\u{e9}", "pairing_hub_id": "h"])
+        XCTAssertEqual(BonjourHubBrowser.urls(from: unscoped, appId: nil), [url])
+        XCTAssertTrue(BonjourHubBrowser.urls(from: legacy, appId: nil).isEmpty)
         XCTAssertTrue(BonjourHubBrowser.urls(from: legacy, appId: "A").isEmpty)
         XCTAssertTrue(BonjourHubBrowser.urls(from: named, appId: nil).isEmpty)
         XCTAssertTrue(BonjourHubBrowser.urls(from: named, appId: "e\u{301}").isEmpty)
@@ -68,10 +72,9 @@ final class IntegrationTests: XCTestCase {
     private func verifyUsbHandshake(appId: String?) async throws {
         var cfg = ConnektConfig()
         cfg.appId = appId
-        cfg.enableUsb = true
-        if appId == nil { cfg.usbPortRange = 19540...19545 }
-        cfg.enableLan = false
-        cfg.rememberLastLanUrl = false
+        cfg.transports = [.usb]
+        if appId == nil { cfg.advanced.usbPortRange = 19540...19545 }
+        cfg.advanced.rememberLastLanUrl = false
         cfg.appName = "UsbTestIOS"
 
         let client = ConnektClient(config: cfg, ephemeralIdentity: true)
@@ -79,8 +82,8 @@ final class IntegrationTests: XCTestCase {
         defer { client.stop() }
 
         let boundPort = try await waitForValue(timeoutSec: 3.0) { client.session.boundUsbPort }
-        XCTAssertTrue(cfg.usbPortRange.contains(boundPort))
-        let conn = try await replyToUsbHello(port: boundPort, expectedId: appId, replyId: appId, expectedName: cfg.appName)
+        XCTAssertTrue(cfg.effectiveUsbPortRange.contains(boundPort))
+        let conn = try await replyToUsbHello(port: boundPort, expectedId: appId, replyId: appId, expectedName: cfg.appName, wired: true, policy: try ConnectionPolicy(allow: ["usb"]))
         defer { conn.cancel() }
         try await waitUntil(timeoutSec: 3.0) {
             client.state == .connected(activeTransport: .usbmux, allTransports: [.usbmux])
@@ -88,11 +91,35 @@ final class IntegrationTests: XCTestCase {
         XCTAssertTrue(client.isConnected)
     }
 
+    func testOnlyVerifiedUsbCanPairAndForgettingKeepsWiredConnection() async throws {
+        let pin = String(repeating: "1", count: 64)
+        for (wired, requestedHub, enroll) in [(false, pin, false), (true, "", false),
+                                               (true, String(repeating: "2", count: 64), false), (true, pin, true)] {
+            var cfg = ConnektConfig()
+            cfg.appId = UUID().uuidString
+            cfg.advanced.enableLanDiscovery = false
+            let pairing = HubPairing(hubId: pin, tlsSHA256: pin,
+                                     token: String(repeating: "a", count: 64), urls: [])
+            let client = ConnektClient(config: cfg, ephemeralIdentity: true)
+            client.start()
+            defer { client.stop() }
+            let port = try await waitForValue(timeoutSec: 3) { client.session.boundUsbPort }
+            let link = try await replyToUsbHello(port: port, expectedId: cfg.appId, replyId: cfg.appId,
+                                                wired: wired, pairing: pairing, challengedHub: requestedHub)
+            defer { link.cancel() }
+            try await waitUntil(timeoutSec: 3) { client.isConnected }
+            XCTAssertEqual(client.transports.pairedHubIds(), enroll ? [pairing.hubId] : [])
+            XCTAssertEqual(client.transports.forgetHub(pairing.hubId), enroll)
+            XCTAssertTrue(client.transports.pairedHubIds().isEmpty)
+            XCTAssertTrue(client.isConnected)
+        }
+    }
+
     func testUsbPortCollisionStillReachesBothApps() async throws {
         var a = ConnektConfig(), b = ConnektConfig()
         a.appId = "app.208"
         b.appId = "app.352"
-        XCTAssertEqual(a.usbPortRange, b.usbPortRange)
+        XCTAssertEqual(a.effectiveUsbPortRange, b.effectiveUsbPortRange)
         let first = ConnektClient(config: a, ephemeralIdentity: true)
         let second = ConnektClient(config: b, ephemeralIdentity: true)
         first.start()
@@ -111,16 +138,17 @@ final class IntegrationTests: XCTestCase {
         try await waitUntil(timeoutSec: 3) { first.isConnected && second.isConnected }
     }
 
-    private func replyToUsbHello(
-        port: UInt16, expectedId: String?, replyId: String?, expectedName: String? = nil
-    ) async throws -> NWConnection {
-        // Simulate PC UsbmuxTransport dialing into 127.0.0.1:<boundPort>.
-        let nwPort = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
-        let conn = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .tcp)
-        let queue = DispatchQueue(label: "connekt.test.usbmux")
-        conn.start(queue: queue)
+    private func hexData(_ raw: String) -> Data? {
+        var data = Data(), iterator = Array(raw.utf8).makeIterator()
+        while let a = iterator.next() {
+            guard let b = iterator.next(), let value = UInt8(String(decoding: [a, b], as: UTF8.self), radix: 16) else { return nil }
+            data.append(value)
+        }
+        return data
+    }
 
-        let helloFrame: Frame = try await withCheckedThrowingContinuation { cont in
+    private func readFrame(on conn: NWConnection) async throws -> Frame {
+        try await withCheckedThrowingContinuation { cont in
             let decoder = FrameStreamDecoder()
             @Sendable func readMore() {
                 conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, isComplete, err in
@@ -149,6 +177,20 @@ final class IntegrationTests: XCTestCase {
             }
             readMore()
         }
+    }
+
+    private func replyToUsbHello(
+        port: UInt16, expectedId: String?, replyId: String?, expectedName: String? = nil,
+        wired: Bool? = nil, pairing: HubPairing? = nil, challengedHub: String? = nil,
+        policy: ConnectionPolicy? = nil
+    ) async throws -> NWConnection {
+        // Simulate PC UsbmuxTransport dialing into 127.0.0.1:<boundPort>.
+        let nwPort = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+        let conn = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .tcp)
+        let queue = DispatchQueue(label: "connekt.test.usbmux")
+        conn.start(queue: queue)
+
+        let helloFrame = try await readFrame(on: conn)
 
         XCTAssertEqual(helloFrame.type, .hello)
         let hello = try helloFrame.parseHeader(HelloHeader.self)
@@ -157,21 +199,98 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(hello.appId, expectedId)
         if let expectedName { XCTAssertEqual(hello.appName, expectedName) }
 
-        let ack = HelloAckHeader(
+        if pairing != nil, let challengedHub, !challengedHub.isEmpty {
+            XCTAssertTrue(hello.caps?.contains("usb_pairing_v1") == true)
+            XCTAssertNil(hello.pairingToken)
+            let keyBytes = try XCTUnwrap(hexData(hello.pairingPublicKey ?? ""))
+            let publicKey = try P256.Signing.PublicKey(x963Representation: keyBytes)
+            let challenge = PairingChallenge(pairing_hub_id: challengedHub, pairing_challenge: String(repeating: "a", count: 64))
+            let ping = try Frame.withJsonHeader(type: .ping, headerObj: challenge)
+            conn.send(content: try ping.encode(), completion: .contentProcessed { _ in })
+            let pong = try await readFrame(on: conn)
+            XCTAssertEqual(pong.type, .pong)
+            let response = try pong.parseHeader([String: String].self)
+            let der = try XCTUnwrap(response["pairing_signature"].flatMap(hexData))
+            let signature = try P256.Signing.ECDSASignature(derRepresentation: der)
+            XCTAssertTrue(publicKey.isValidSignature(signature, for: try XCTUnwrap(challenge.signedBytes)))
+        }
+        var ack = HelloAckHeader(
             appId: replyId,
             hubId: "pc",
             hubVersion: "0.1.0",
             acceptedPeerId: hello.peerId,
             heartbeatIntervalMs: 10_000,
-            lanUrls: ["ws://127.0.0.1:9527/ws"]
+            lanUrls: ["ws://127.0.0.1:9527/ws"],
+            caps: policy == nil ? nil : [ProtocolConstants.capReliableFailover, ProtocolConstants.capConnectionPolicy],
+            connection: policy,
+            wiredUsb: wired
         )
+        ack.pairing = pairing
         let ackBytes = try Frame.withJsonHeader(type: .helloAck, headerObj: ack).encode()
         conn.send(content: ackBytes, completion: .contentProcessed { _ in })
         return conn
     }
 
     #if os(macOS)
-    private func launchHub(appId: String? = nil) throws -> String {
+    // Invoked in separate processes by tools/check/paired-ios.py. The Rust Hub
+    // requires both the correct capability and a matching TLS-only HELLO credential.
+    func testPairedRustHub() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let app = env["CONNEKT_TEST_PAIR_APP"], app.hasPrefix("dev.connekt.test.swift."),
+              let dir = env["CONNEKT_TEST_PAIR_DIR"],
+              let port = env["CONNEKT_TEST_PAIR_USB_PORT"].flatMap(UInt16.init),
+              let mode = env["CONNEKT_TEST_PAIR_MODE"] else {
+            throw XCTSkip("Run python3 tools/check/paired-ios.py to start the Rust Hub and simulated usbmuxd")
+        }
+        let completionFile = URL(fileURLWithPath: dir).appendingPathComponent(mode + ".passed")
+        var config = ConnektConfig()
+        config.appId = app
+        config.advanced.usbPortRange = port...port
+        if let tlsPort = env["CONNEKT_TEST_PAIR_TLS_PORT"].flatMap(UInt16.init), tlsPort > 0 {
+            config.lan = LanConfig(url: "wss://127.0.0.1:\(tlsPort)/ws")
+        }
+        let client = ConnektClient(config: config)
+        if mode == "cleanup" {
+            for id in client.transports.pairedHubIds() { XCTAssertTrue(client.transports.forgetHub(id)) }
+            // The installation key normally survives forgetting a computer. Delete only
+            // this throwaway test product's key and its two UserDefaults entries.
+            let fields = [Bundle.main.bundleIdentifier ?? "", app, client.peerId]
+            let scope = Data(fields.map { Data($0.utf8).base64EncodedString() }.joined(separator: ".").utf8)
+            let digest = Data(SHA256.hash(data: scope)).base64EncodedString()
+            let item = [kSecClass: kSecClassGenericPassword, kSecAttrAccount: "key",
+                        kSecAttrService: "dev.mobra.connekt.pairing.v1." + digest + ".enrollment"] as CFDictionary
+            XCTAssertTrue([errSecSuccess, errSecItemNotFound].contains(SecItemDelete(item)))
+            let suffix = Data(app.utf8).base64EncodedString()
+            UserDefaults.standard.removeObject(forKey: "dev.mobra.connekt.client-slot." + suffix + ".0")
+            UserDefaults.standard.removeObject(forKey: "dev.mobra.connekt.lan_urls." + suffix)
+            try Data().write(to: completionFile)
+            return
+        }
+        XCTAssertTrue(mode == "enroll" || mode == "reopen")
+        XCTAssertEqual(client.transports.pairedHubIds().count, mode == "enroll" ? 0 : 1)
+        client.start()
+        defer { client.stop() }
+        if mode == "enroll" {
+            try await waitUntil(timeoutSec: 25) {
+                client.connection.active == "usbmux" && client.connection.standby.contains("lan")
+            }
+            XCTAssertEqual(client.transports.pairedHubIds().count, 1)
+            try Data().write(to: URL(fileURLWithPath: dir).appendingPathComponent("unplug"))
+        }
+        try await waitUntil(timeoutSec: 25) { client.connection.active == "lan" }
+        let payload = UUID().uuidString
+        let echo = try await client.channel("proof").request(payload)
+        XCTAssertEqual(echo.text, payload)
+        if mode == "reopen" {
+            let id = try XCTUnwrap(client.transports.pairedHubIds().first)
+            XCTAssertTrue(client.transports.forgetHub(id))
+            try await waitUntil(timeoutSec: 3) { client.connection.active == nil }
+            XCTAssertTrue(client.transports.pairedHubIds().isEmpty)
+        }
+        try Data().write(to: completionFile)
+    }
+
+    func launchHub(appId: String? = nil, allowUsbPolicy: Bool = false) throws -> String {
         let daemonBin = resolveDaemonBinary()
         guard FileManager.default.isExecutableFile(atPath: daemonBin) else {
             throw XCTSkip("connekt-hub binary not built at \(daemonBin)")
@@ -179,14 +298,20 @@ final class IntegrationTests: XCTestCase {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: daemonBin)
-        proc.arguments = [
+        var args = [
             "--listen", "127.0.0.1:0",
-            "--no-adb",
-            "--no-usbmux",
+            "--transports", allowUsbPolicy ? "usb,lan" : "lan",
             "--no-udp-discovery",
             "--no-bonjour",
             "--ready-json",
-        ] + (appId.map { ["--app-id", $0] } ?? [])
+        ]
+        if allowUsbPolicy {
+            args += ["--adb-server", "127.0.0.1:1", "--usbmux-port-start", "1", "--usbmux-port-end", "1"]
+        }
+        if let appId {
+            args += ["--app-id", appId]
+        }
+        proc.arguments = args
         let outPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = Pipe()
@@ -204,8 +329,8 @@ final class IntegrationTests: XCTestCase {
     func testSingletonSwitchDoesNotForwardOldHandlersOrChannels() async throws {
         var a = ConnektConfig()
         a.appId = UUID().uuidString
-        a.enableUsb = false
-        a.rememberLastLanUrl = false
+        a.transports = [.lan]
+        a.advanced.rememberLastLanUrl = false
         let previous = ConnektClient.start(config: a)
         defer { ConnektClient.stop() }
         let oldChannel = ConnektClient.channel("same")
@@ -215,7 +340,7 @@ final class IntegrationTests: XCTestCase {
 
         var b = a
         b.appId = UUID().uuidString
-        b.lanServerUrl = try launchHub(appId: b.appId)
+        b.lan = LanConfig(url: try launchHub(appId: b.appId))
         let next = ConnektClient.start(config: b)
         let remote = ConnektClient(config: b)
         remote.start()
@@ -239,18 +364,18 @@ final class IntegrationTests: XCTestCase {
     func testTwoNamedHubsKeepPeersAndLanConnectionsSeparate() async throws {
         let appA = UUID().uuidString
         let appB = UUID().uuidString
-        let urlA = try launchHub(appId: appA)
+        let urlA = try launchHub(appId: appA, allowUsbPolicy: true)
         let urlB = try launchHub(appId: appB)
         XCTAssertNotEqual(urlA, urlB)
         func makePeer(_ id: String?, _ url: String, usb: Bool = false) -> ConnektClient {
             var cfg = ConnektConfig()
             cfg.appId = id
-            cfg.enableUsb = usb
-            cfg.lanServerUrl = url
-            cfg.rememberLastLanUrl = id != nil
+            cfg.transports = usb ? nil : [.lan]
+            cfg.lan = LanConfig(url: url)
+            cfg.advanced.rememberLastLanUrl = id != nil
             return ConnektClient(config: cfg)
         }
-        let a1 = makePeer(appA, urlA, usb: true), a2 = makePeer(appA, urlA)
+        let a1 = makePeer(appA, urlA, usb: true), a2 = makePeer(appA, urlA, usb: true)
         let b1 = makePeer(appB, urlB), b2 = makePeer(appB, urlB)
         let unnamed = makePeer(nil, urlB)
         let peers = [a1, a2, b1, b2, unnamed]
@@ -299,11 +424,10 @@ final class IntegrationTests: XCTestCase {
         let deviceWsUrl = try launchHub()
 
         var cfgA = ConnektConfig()
-        cfgA.enableUsb = false
-        cfgA.enableLan = true
-        cfgA.lanServerUrl = deviceWsUrl
-        cfgA.enableLanDiscovery = false
-        cfgA.rememberLastLanUrl = false
+        cfgA.transports = [.lan]
+        cfgA.lan = LanConfig(url: deviceWsUrl)
+        cfgA.advanced.enableLanDiscovery = false
+        cfgA.advanced.rememberLastLanUrl = false
         cfgA.appName = "SwiftPeerA"
 
         var cfgB = cfgA
@@ -529,7 +653,7 @@ final class IntegrationTests: XCTestCase {
         throw ConnektError(.timeout, "Timed out reading ready_json from connekt-hub")
     }
 
-    private func waitUntil(timeoutSec: Double, condition: @Sendable () -> Bool) async throws {
+    func waitUntil(timeoutSec: Double, condition: @escaping @Sendable () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeoutSec)
         while Date() < deadline {
             if condition() { return }

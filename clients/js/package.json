@@ -1,6 +1,6 @@
 {
   "name": "@connekt/client",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Connect a web application to a Connekt Hub",
   "type": "module",
   "license": "MIT",
@@ -40,6 +40,6 @@
     "build": "node ../../tools/release/build-js.mjs",
     "prepack": "node ../../tools/release/build-js.mjs",
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "test:unit": "node --experimental-strip-types --test test/protocol.test.ts test/connection.test.ts test/streams.test.ts test/web-demo-security.test.ts"
+    "test:unit": "node --experimental-strip-types --test test/protocol.test.ts test/connection.test.ts test/streams.test.ts"
   }
 }

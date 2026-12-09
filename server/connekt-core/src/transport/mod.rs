@@ -1,4 +1,6 @@
 pub mod adb;
+pub mod aoa;
+pub use aoa::{AndroidUsbConfig, AndroidUsbDevice, AndroidUsbMode, UsbAccessoryIdentity};
 pub mod bonjour;
 pub mod net;
 pub mod tcp;
@@ -50,8 +52,14 @@ pub fn app_usb_base_port(app_id: &str) -> Option<u16> {
 /// Metadata attached by a `Transport` to every newly accepted connection.
 #[derive(Debug, Clone)]
 pub struct ConnectionMeta {
+    /// A locally verified adbd reverse to the dedicated, daemon-owned Android socket.
+    /// Always false on the legacy TCP reverse and on non-ADB links.
+    pub adb_pairing: bool,
+    /// Set only when the local transport verified a physical USB connection.
+    /// Never infer this from the peer-provided HELLO or serial alone.
+    pub wired_usb: bool,
     pub transport: TransportKind,
-    /// Known physical USB serial when the connection arrived through an ADB reverse bridge.
+    /// Device identifier supplied by the host transport, including wireless ADB.
     pub serial: Option<String>,
     /// Optional human-readable remote endpoint address for diagnostics.
     pub remote_addr: Option<String>,
@@ -88,12 +96,32 @@ pub struct InboundConnection {
 ///
 /// Third-party crates can implement this trait and register it via `ConnektHubBuilder::with_transport`.
 #[async_trait]
-pub trait Transport: Send + Sync + 'static {
+pub trait Transport: std::any::Any + Send + Sync + 'static {
     /// Human-readable transport name for logging and diagnostics.
     fn name(&self) -> &str;
 
+    /// Type of connection this listener accepts. A Hub configured with `with_transports`
+    /// rejects custom or undeclared listeners with `InvalidArgument` before they bind or
+    /// discover devices, and skips built-in listeners outside the policy.
+    /// Every incoming connection still has its own metadata checked.
+    fn kind(&self) -> Option<TransportKind> {
+        None
+    }
+
+    /// Local physical resource shared by custom transports, for file scheduling
+    /// and telemetry. Use the same identifier for drivers sharing a bottleneck.
+    /// Only custom kinds can declare a group. Without one they share `custom`.
+    /// Identifiers contain up to 64 ASCII letters, digits, dots, hyphens or
+    /// underscores. This does not change the adapter's permissions or policy.
+    fn physical_group(&self) -> Option<&str> {
+        None
+    }
+
     /// Apply product defaults after all builder options, regardless of call order.
     fn configure_app(&mut self, _app_id: &str) {}
+
+    /// A dedicated paired listener handles mobile devices and their discovery.
+    fn restrict_unpaired_lan(&mut self, _allow_lan_web: bool) {}
 
     /// Reserve resources before any transport starts, returning a LAN WebSocket
     /// endpoint when the listener should be advertised to connected peers.

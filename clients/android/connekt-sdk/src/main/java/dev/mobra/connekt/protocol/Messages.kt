@@ -1,5 +1,7 @@
 package dev.mobra.connekt.protocol
 
+import dev.mobra.connekt.internal.HubPairing
+import dev.mobra.connekt.ConnectionPolicy
 import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.Payload
 import org.json.JSONArray
@@ -12,12 +14,26 @@ data class TransportKind(val wireName: String) {
     val priority: Int
         get() = when (wireName) {
             "adb", "usbmux" -> 100
+            "aoa" -> 90
             "lan" -> 50
             "relay" -> 10
             else -> 25
         }
 
+    internal val policyFamily: String?
+        get() = when (this) {
+            ADB, AOA -> "usb"
+            LAN -> "lan"
+            else -> null
+        }
+
+    internal fun preferenceRank(prefer: List<String>): Int {
+        val position = prefer.indexOf(policyFamily)
+        return if (position >= 0) position else Int.MAX_VALUE
+    }
+
     companion object {
+        val AOA = TransportKind("aoa")
         val ADB = TransportKind("adb")
         val USBMUX = TransportKind("usbmux")
         val LAN = TransportKind("lan")
@@ -137,16 +153,23 @@ internal data class HelloHeader(
     val manufacturer: String,
     val osVersion: String,
     val transport: TransportKind,
-    val sdkVersion: String = "0.3.0",
+    val sdkVersion: String = "0.4.0",
     val sessionId: String = "",
     val caps: List<String> = emptyList(),
     val lastRxSeq: Long = 0L,
+    val streamRxSeqs: Map<Int, Long> = emptyMap(),
     val appId: String = "",
+    val joinHubId: String? = null,
+    val pairingToken: String? = null,
+    val pairingPublicKey: String? = null,
+    val connection: ConnectionPolicy? = null,
 ) {
     fun toJsonString(): String {
         return JSONObject().apply {
             put("peer_id", peerId)
             put("device_id", deviceId)
+            pairingToken?.let { put("pairing_token", it) }
+            pairingPublicKey?.let { put("pairing_public_key", it) }
             put("package_name", packageName)
             put("app_name", appName)
             if (appId.isNotEmpty()) put("app_id", appId)
@@ -159,8 +182,22 @@ internal data class HelloHeader(
             put("transport", transport.wireName)
             put("sdk_version", sdkVersion)
             if (sessionId.isNotEmpty()) put("session_id", sessionId)
+            connection?.let {
+                put("connection", JSONObject().put("allow", JSONArray(it.allow)).put("prefer", JSONArray(it.prefer)))
+            }
+            if (joinHubId != null) {
+                put("path_id", "secondary")
+                put("join_hub_id", joinHubId)
+            }
             if (caps.isNotEmpty()) put("caps", JSONArray(caps))
             if (lastRxSeq > 0L) put("last_rx_seq", lastRxSeq)
+            if (streamRxSeqs.isNotEmpty()) {
+                val obj = JSONObject()
+                for ((sid, seq) in streamRxSeqs) {
+                    if (seq > 0L) obj.put(sid.toString(), seq)
+                }
+                if (obj.length() > 0) put("stream_rx_seqs", obj)
+            }
         }.toString()
     }
 }
@@ -173,11 +210,19 @@ internal data class HelloAckHeader(
     val lanUrls: List<String> = emptyList(),
     val caps: List<String> = emptyList(),
     val lastRxSeq: Long = 0L,
+    val streamRxSeqs: Map<Int, Long> = emptyMap(),
     val resumed: Boolean = false,
     val appId: String = "",
+    val connection: ConnectionPolicy? = null,
+    val wiredUsb: Boolean = false,
+    val pairing: HubPairing? = null,
+    val connectionError: String? = null,
 ) {
     val supportsReliableFailover: Boolean
         get() = caps.contains(ProtocolConstants.CAP_RELIABLE_FAILOVER)
+
+    val supportsMultipath: Boolean
+        get() = supportsReliableFailover && caps.contains(ProtocolConstants.CAP_MULTIPATH_V1)
 
     companion object {
         fun fromJsonString(json: String): HelloAckHeader {
@@ -196,6 +241,38 @@ internal data class HelloAckHeader(
             } else {
                 emptyList()
             }
+            val connection = runCatching {
+                if (!obj.has("connection")) return@runCatching null
+                val policy = obj.getJSONObject("connection")
+                fun names(key: String): List<String> {
+                    val values = policy.getJSONArray(key)
+                    require(values.length() <= 2)
+                    return List(values.length()) { values.get(it) as String }
+                }
+                require(policy.length() == if (policy.has("prefer")) 2 else 1)
+                ConnectionPolicy(names("allow"), if (policy.has("prefer")) names("prefer") else emptyList())
+            }
+            val rejection = when {
+                connection.isFailure -> "INVALID_CONNECTION_POLICY"
+                !obj.has("connection_error") -> null
+                else -> when (val code = obj.opt("connection_error") as? String) {
+                    "NO_COMMON_TRANSPORT", "TRANSPORT_NOT_ALLOWED", "USB_NOT_VERIFIED",
+                    "INVALID_CONNECTION_POLICY", "POLICY_MISMATCH", "PAIRING_REQUIRED", "TLS_REQUIRED" -> code
+                    else -> "INVALID_CONNECTION_POLICY"
+                }
+            }
+            val parsedStreamRxSeqs = buildMap<Int, Long> {
+                val mapObj = obj.optJSONObject("stream_rx_seqs")
+                if (mapObj != null) {
+                    val keys = mapObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val sid = k.toIntOrNull() ?: continue
+                        val seq = mapObj.optLong(k, 0L)
+                        if (seq > 0L) put(sid, seq)
+                    }
+                }
+            }
             return HelloAckHeader(
                 hubId = obj.optString("hub_id", ProtocolConstants.PEER_PC),
                 hubVersion = obj.optString("hub_version", ""),
@@ -204,7 +281,12 @@ internal data class HelloAckHeader(
                 lanUrls = parsedUrls,
                 caps = parsedCaps,
                 lastRxSeq = obj.optLong("last_rx_seq", 0L),
+                streamRxSeqs = parsedStreamRxSeqs,
                 resumed = obj.optBoolean("resumed", false),
+                connection = connection.getOrNull(),
+                wiredUsb = obj.opt("wired_usb") == true,
+                pairing = obj.optJSONObject("pairing")?.let(HubPairing::parse),
+                connectionError = rejection,
                 appId = obj.readAppId(),
             )
         }
@@ -273,9 +355,14 @@ internal data class RouteHeader(
 }
 
 internal object PeerListCodec {
-    fun parsePeers(json: String): List<PeerInfo> {
-        val obj = JSONObject(json)
-        val arr = obj.optJSONArray("peers") ?: return emptyList()
+    fun parsePeers(frame: Frame): List<PeerInfo> {
+        val header = JSONObject(frame.headerAsString())
+        val body = when {
+            !header.has("body") -> header
+            header.getString("body") == "peers_json_v1" -> JSONObject(frame.payload.toString(Charsets.UTF_8))
+            else -> throw IllegalArgumentException("Unsupported peer list format")
+        }
+        val arr = body.getJSONArray("peers")
         return buildList {
             for (i in 0 until arr.length()) {
                 add(PeerInfo.fromJson(arr.getJSONObject(i)))

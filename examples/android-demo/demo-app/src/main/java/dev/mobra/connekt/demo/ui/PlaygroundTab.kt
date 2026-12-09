@@ -60,7 +60,7 @@ private val API_SECTIONS = listOf(
             1 to listOf(
                 ApiEntry("await ConnektHub.create()", "Create a Hub in the Node.js app with @connekt/hub."),
                 ApiEntry("hub.clients / await hub.waitForClient()", "List online Clients or wait for a matching app or tab."),
-                ApiEntry("await ConnektClient.connect({ url })", "Join the Hub from a browser with @connekt/client."),
+                ApiEntry("await ConnektClient.connect({ lan: { url } })", "Join the Hub from a browser with @connekt/client."),
                 ApiEntry("await hub.close()", "Close the Hub when the app exits."),
             ),
             2 to listOf(

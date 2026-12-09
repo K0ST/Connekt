@@ -46,6 +46,8 @@ impl MockPeer {
         let (r, w) = tokio::io::split(hub_side);
         let conn = InboundConnection {
             meta: ConnectionMeta {
+                adb_pairing: false,
+                wired_usb: false,
                 transport: TransportKind::Adb,
                 serial: Some(format!("ser-{peer_id}")),
                 remote_addr: None,
@@ -72,6 +74,7 @@ impl MockPeer {
             session_id: String::new(),
             caps: Vec::new(),
             last_rx_seq: 0,
+            stream_rx_seqs: Default::default(),
         };
         let hello_frame =
             Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).expect("hello");

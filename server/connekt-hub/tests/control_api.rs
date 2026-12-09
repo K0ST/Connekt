@@ -81,6 +81,8 @@ async fn connect_mock_peer(hub: &ConnektHub, peer_id: &str, pkg: &str) -> TcpStr
     hub.accept_connection(into_tcp_frame_connection(
         server,
         ConnectionMeta {
+            adb_pairing: false,
+            wired_usb: false,
             transport: TransportKind::Adb,
             serial: Some("EMU-1".into()),
             remote_addr: Some(remote.to_string()),
@@ -113,6 +115,7 @@ where
         session_id: String::new(),
         caps: Vec::new(),
         last_rx_seq: 0,
+        stream_rx_seqs: Default::default(),
     };
     write_frame(
         &mut client,
@@ -154,18 +157,9 @@ async fn http_rest_health_peers_send_request_and_binary_base64() {
     let daemon = TestDaemon::start().await;
     let http = reqwest::Client::new();
 
-    // 1. Embedded Web UI is served on `/` when `web-ui` feature is enabled (404 in headless builds).
+    // 1. Core runtime does not embed Web Demo UI routes (`/` returns 404).
     let root_resp = http.get(daemon.http_url("/")).send().await.unwrap();
-    #[cfg(feature = "web-ui")]
-    {
-        assert_eq!(root_resp.status(), 200);
-        let html = root_resp.text().await.unwrap();
-        assert!(html.contains("Connekt Debugger"));
-    }
-    #[cfg(not(feature = "web-ui"))]
-    {
-        assert_eq!(root_resp.status(), 404);
-    }
+    assert_eq!(root_resp.status(), 404);
 
     // 2. Health endpoint reports status and 0 online peers initially.
     let health: Value = http
@@ -604,6 +598,7 @@ async fn daemon_unified_port_accepts_lan_device_ws_and_serves_control_api() {
         session_id: String::new(),
         caps: Vec::new(),
         last_rx_seq: 0,
+        stream_rx_seqs: Default::default(),
     };
     let hello_bytes = Frame::with_json_header(FrameType::Hello, &hello, Bytes::new())
         .unwrap()
@@ -1053,7 +1048,7 @@ async fn runtime_serves_mobile_page_and_browser_client_module() {
     let daemon = TestDaemon::start().await;
     let client = reqwest::Client::new();
 
-    // Browser Client SDK is always served (even in headless builds).
+    // Browser Client SDK is always served; demo routes are not embedded in connekt-runtime.
     let sdk = client
         .get(daemon.http_url("/sdk/connekt-client.js"))
         .send()
@@ -1070,50 +1065,15 @@ async fn runtime_serves_mobile_page_and_browser_client_module() {
     assert!(sdk_body.contains("export class ConnektClient {"));
     assert!(sdk_body.contains("export const Connekt ="));
 
-    // Legacy polluted path `/sdk/connekt-renderers.js` must never exist.
-    let legacy_renderers = client
-        .get(daemon.http_url("/sdk/connekt-renderers.js"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(legacy_renderers.status(), 404);
-
-    let mobile = client.get(daemon.http_url("/m")).send().await.unwrap();
-    let file_drop = client
-        .get(daemon.http_url("/demo/file-drop.js"))
-        .send()
-        .await
-        .unwrap();
-    let renderers = client
-        .get(daemon.http_url("/demo/renderers.js"))
-        .send()
-        .await
-        .unwrap();
-
-    #[cfg(feature = "web-ui")]
-    {
-        assert_eq!(mobile.status(), 200);
-        let mobile_body = mobile.text().await.unwrap();
-        assert!(mobile_body.contains("/sdk/connekt-client.js"));
-        assert!(mobile_body.contains("/demo/renderers.js"));
-        assert!(mobile_body.contains("/demo/file-drop.js"));
-        assert_eq!(file_drop.status(), 200);
-        assert!(file_drop
-            .text()
-            .await
-            .unwrap()
-            .contains("class FileDropStore"));
-
-        assert_eq!(renderers.status(), 200);
-        let r_body = renderers.text().await.unwrap();
-        assert!(r_body.contains("drawEmberArena") && r_body.contains("drawNeonPong"));
-    }
-
-    #[cfg(not(feature = "web-ui"))]
-    {
-        assert_eq!(mobile.status(), 404);
-        assert_eq!(file_drop.status(), 404);
-        assert_eq!(renderers.status(), 404);
+    // Legacy or demo routes must never be embedded in the core runtime.
+    for blocked in [
+        "/sdk/connekt-renderers.js",
+        "/m",
+        "/demo/file-drop.js",
+        "/demo/renderers.js",
+    ] {
+        let resp = client.get(daemon.http_url(blocked)).send().await.unwrap();
+        assert_eq!(resp.status(), 404, "unexpected 200 for {blocked}");
     }
 }
 
@@ -1849,6 +1809,8 @@ async fn stalled_phone(wait_ms: u64) -> (TestDaemon, tokio::io::DuplexStream) {
         .accept_connection(connekt_hub::transport::into_stream_frame_connection(
             server,
             ConnectionMeta {
+                adb_pairing: false,
+                wired_usb: false,
                 transport: TransportKind::Adb,
                 serial: Some("EMU-1".into()),
                 remote_addr: None,
@@ -2014,4 +1976,115 @@ async fn upload_disconnect_preserves_queued_eof_and_cancels_unfinished_streams()
         assert_eq!(end.is_error(), !close);
         assert_eq!(daemon.hub.active_stream_count().await, 0);
     }
+}
+
+#[tokio::test]
+async fn native_file_receiver_delivers_local_decisions_and_releases_its_channel() {
+    let daemon = TestDaemon::start().await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(daemon.ws_url()).await.unwrap();
+    assert_eq!(control_event(&mut ws, "peer_list").await["native_file_receive"], true);
+    let wire = "__connekt.file.v1/photos";
+    let mut phone = connect_mock_peer(&daemon.hub, "phone", "app").await;
+    for action in [
+        json!({"action":"subscribe","request_channels":[wire]}),
+        json!({"action":"register_stream","ch":wire,"native_file_receive":true}),
+        json!({"action":"registration_status","kind":"stream","ch":wire,"call_id":"ready"}),
+    ] {
+        ws.send(WsMsg::Text(action.to_string().into())).await.unwrap();
+    }
+    assert_eq!(control_event(&mut ws, "request_result").await["ok"], true);
+    let payload = json!({"op":"offer","id":"file-1","attempt":"a1","name":"test.bin","size":123});
+    let request = Frame::with_json_header(FrameType::Req,
+        &RouteHeader { dst: PEER_PC.into(), ch: wire.into(), ..Default::default() },
+        Bytes::from(payload.to_string())).unwrap().with_req_id(1);
+    write_frame(&mut phone, &request).await.unwrap();
+    let offer = control_event(&mut ws, "file_offer").await;
+    assert_eq!(offer["src"], "phone");
+    assert_eq!(offer["ch"], "photos");
+    assert_eq!(offer["size"], 123);
+    let decision = json!({"action":"file_decide","call_id":offer["call_id"],"reason":"Not now"});
+    ws.send(WsMsg::Text(decision.to_string().into())).await.unwrap();
+    let result = control_event(&mut ws, "file_receive_result").await;
+    assert_eq!(result["err_code"], "STREAM_REJECTED");
+    let reply = recv_non_peer_list(&mut phone).await;
+    let decoded: Value = serde_json::from_slice(&reply.payload).unwrap();
+    assert_eq!(decoded["status"], "rejected");
+    ws.send(WsMsg::Text(json!({"action":"unregister_stream","ch":wire}).to_string().into())).await.unwrap();
+    ws.send(WsMsg::Text(json!({"action":"registration_status","kind":"stream","ch":wire,"call_id":"gone"}).to_string().into())).await.unwrap();
+    assert_eq!(control_event(&mut ws, "request_result").await["ok"], false);
+    daemon.hub.channel("photos").on_file(|file| async move { file.reject("declined") }).await.unwrap();
+}
+
+#[tokio::test]
+async fn native_file_registrations_share_request_ownership_with_other_controllers() {
+    type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+    const WIRE: &str = "__connekt.file.v1/ownership";
+
+    async fn action(ws: &mut Socket, msg: Value) {
+        ws.send(WsMsg::Text(msg.to_string().into())).await.unwrap();
+    }
+    async fn owns(ws: &mut Socket, kind: &str) -> bool {
+        action(ws, json!({"action":"registration_status","call_id":"check","kind":kind,"ch":WIRE})).await;
+        control_event(ws, "request_result").await["ok"].as_bool().unwrap()
+    }
+    async fn register(ws: &mut Socket) -> bool {
+        action(ws, json!({"action":"register_stream","ch":WIRE,"native_file_receive":true})).await;
+        owns(ws, "stream").await
+    }
+
+    let daemon = TestDaemon::start().await;
+    let (mut a, _) = tokio_tungstenite::connect_async(daemon.ws_url()).await.unwrap();
+    let (mut b, _) = tokio_tungstenite::connect_async(daemon.ws_url()).await.unwrap();
+    control_event(&mut a, "peer_list").await;
+    control_event(&mut b, "peer_list").await;
+    let subscribe = json!({"action":"subscribe","request_channels":[WIRE]});
+
+    // If the embedded Rust app already owns the receiver, a failed registration
+    // must release both the stream slot and the provisional request reservation.
+    daemon.hub.channel("ownership").on_file(|f| async move { f.reject("Occupied") }).await.unwrap();
+    assert!(!register(&mut b).await);
+    daemon.hub.remove_file_handler("ownership").await;
+    // A's ordinary request registration predates B's native stream registration.
+    action(&mut a, subscribe.clone()).await;
+    assert!(owns(&mut a, "request").await);
+    assert!(!register(&mut b).await);
+    assert!(owns(&mut a, "request").await);
+    action(&mut a, json!({"action":"subscribe"})).await;
+    assert!(!owns(&mut a, "request").await);
+
+    // The SDK may register the stream before updating its request subscription.
+    // During that interval another controller must still be refused this channel.
+    assert!(register(&mut b).await);
+    action(&mut a, subscribe.clone()).await;
+    assert!(!owns(&mut a, "request").await);
+    action(&mut b, json!({"action":"subscribe","request_channels":[WIRE],"peers":["allowed"]})).await;
+    assert!(owns(&mut b, "request").await);
+
+    let mut excluded = connect_mock_peer(&daemon.hub, "excluded", "app").await;
+    let offer = json!({"op":"offer","id":"doc","attempt":"1","name":"doc.bin","size":1});
+    let request = Frame::with_json_header(FrameType::Req,
+        &RouteHeader { dst: PEER_PC.into(), ch: WIRE.into(), ..Default::default() },
+        Bytes::from(offer.to_string())).unwrap().with_req_id(1);
+    write_frame(&mut excluded, &request).await.unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(2), recv_non_peer_list(&mut excluded)).await.unwrap();
+    let response: Value = serde_json::from_slice(&reply.payload).unwrap();
+    assert_eq!(response["status"], "rejected");
+    assert_eq!(response["reason"], "File receiver is unavailable");
+
+    // Removing only the native stream leaves an explicit request subscription in place.
+    action(&mut b, json!({"action":"unregister_stream","ch":WIRE})).await;
+    assert!(!owns(&mut b, "stream").await);
+    assert!(!register(&mut a).await);
+    action(&mut b, json!({"action":"subscribe"})).await;
+    assert!(!owns(&mut b, "request").await);
+    assert!(register(&mut a).await);
+
+    a.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !register(&mut b).await {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    action(&mut b, subscribe).await;
+    assert!(owns(&mut b, "request").await);
 }

@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:label="Connekt File Lab" android:usesCleartextTraffic="true"
+        android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <provider android:name="dev.mobra.connekt.internal.ConnektInitProvider" tools:node="remove" />
+        <receiver android:name=".AccessoryPermissionResult" android:exported="false" />
+        <provider android:name=".LabDocuments" android:authorities="${applicationId}.documents"
+            android:exported="false" android:grantUriPermissions="false" />
+        <activity android:name="dev.mobra.connekt.internal.UsbAccessoryActivity" tools:node="remove" />
+        <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter><action android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" /></intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_ACCESSORY_ATTACHED" android:resource="@xml/connekt_usb_accessory" />
+        </activity>
+    </application>
+</manifest>

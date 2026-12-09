@@ -9,11 +9,17 @@ pub const PEER_BROADCAST: &str = "*";
 /// Capability token negotiated in `HELLO` / `HELLO_ACK` enabling zero-loss USB <-> Wi-Fi
 /// session migration (`FLAG_HAS_SEQ` + `FrameType::Ack` + replay buffer).
 pub const CAP_RELIABLE_FAILOVER: &str = "reliable_failover";
+/// Negotiates one additional LAN path in the same reliable session.
+pub const CAP_PARALLEL_LINKS: &str = "parallel_links_v1";
+/// Negotiates domain-scoped reliable lanes (Lane 0 + per-stream sequence domains) and concurrent multipath routing.
+pub const CAP_MULTIPATH_V1: &str = "multipath_v1";
+pub(crate) const CAP_PEER_LIST_PAYLOAD: &str = "peer_list_payload_v1";
 
 /// Underlying physical/network transport kind.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TransportKind {
     Adb,
+    Aoa,
     Usbmux,
     Lan,
     Relay,
@@ -21,10 +27,11 @@ pub enum TransportKind {
 }
 
 impl TransportKind {
-    /// Link priority for automatic multi-link selection (`adb/usbmux > lan > custom > relay`).
+    /// Link priority for automatic multi-link selection (`adb/usbmux > aoa > lan > custom > relay`).
     pub fn priority(&self) -> u8 {
         match self {
             Self::Adb | Self::Usbmux => 100,
+            Self::Aoa => 90,
             Self::Lan => 50,
             Self::Custom(_) => 25,
             Self::Relay => 10,
@@ -34,6 +41,7 @@ impl TransportKind {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Adb => "adb",
+            Self::Aoa => "aoa",
             Self::Usbmux => "usbmux",
             Self::Lan => "lan",
             Self::Relay => "relay",
@@ -41,9 +49,18 @@ impl TransportKind {
         }
     }
 
-    /// Returns `true` for physically tethered higher-trust USB transports (`adb` and `usbmux`).
+    /// Whether this transport can carry USB traffic. ADB can also be wireless.
+    /// Only the host transport can verify a cable via `ConnectionMeta::wired_usb`.
     pub fn is_usb(&self) -> bool {
-        matches!(self, Self::Adb | Self::Usbmux)
+        matches!(self, Self::Adb | Self::Aoa | Self::Usbmux)
+    }
+
+    pub(crate) fn policy_path(&self) -> Option<&'static str> {
+        match self {
+            Self::Lan => Some("lan"),
+            kind if kind.is_usb() => Some("usb"),
+            _ => None,
+        }
     }
 }
 
@@ -58,6 +75,7 @@ impl<'de> Deserialize<'de> for TransportKind {
         let s = String::deserialize(deserializer)?;
         Ok(match s.as_str() {
             "adb" => Self::Adb,
+            "aoa" => Self::Aoa,
             "usbmux" => Self::Usbmux,
             "lan" => Self::Lan,
             "relay" => Self::Relay,
@@ -83,6 +101,23 @@ impl<T> AppHeader<T> {
             header,
         }
     }
+}
+
+// A flattened handshake is decoded from Serde's buffered representation, where
+// JSON object keys remain strings. Parse stream IDs explicitly in both directions.
+fn deserialize_stream_rx_seqs<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<u32, u64>, D::Error> {
+    BTreeMap::<String, u64>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(key, seq)| {
+            let id = key.parse::<u32>().map_err(serde::de::Error::custom)?;
+            if key != id.to_string() {
+                return Err(serde::de::Error::custom("expected a decimal stream ID"));
+            }
+            Ok((id, seq))
+        })
+        .collect()
 }
 
 /// JSON header for `HELLO` (Client -> PC).
@@ -114,14 +149,25 @@ pub struct HelloHeader {
     /// Optional capability tokens advertised by the client (e.g. `["reliable_failover"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caps: Vec<String>,
-    /// Highest contiguous `seq` already received from the Hub in this `session_id`.
+    /// Highest contiguous `seq` already received from the Hub in this `session_id` (Lane 0).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub last_rx_seq: u64,
+    /// Optional per-stream highest contiguous `seq` already received (`multipath_v1` resume).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_stream_rx_seqs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub stream_rx_seqs: BTreeMap<u32, u64>,
 }
 
 impl HelloHeader {
     pub fn supports_reliable_failover(&self) -> bool {
         !self.session_id.is_empty() && self.caps.iter().any(|c| c == CAP_RELIABLE_FAILOVER)
+    }
+
+    pub fn supports_multipath(&self) -> bool {
+        self.supports_reliable_failover() && self.caps.iter().any(|c| c == CAP_MULTIPATH_V1)
     }
 }
 
@@ -151,9 +197,16 @@ pub struct HelloAckHeader {
     /// Negotiated capability tokens supported by both Hub and client.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caps: Vec<String>,
-    /// Highest contiguous `seq` already received by the Hub from this client session.
+    /// Highest contiguous `seq` already received by the Hub from this client session (Lane 0).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub last_rx_seq: u64,
+    /// Optional per-stream highest contiguous `seq` already received by the Hub (`multipath_v1`).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_stream_rx_seqs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub stream_rx_seqs: BTreeMap<u32, u64>,
     /// `true` when this connection attached to or resumed an existing live/suspended session.
     #[serde(default, skip_serializing_if = "is_false")]
     pub resumed: bool,
@@ -178,6 +231,8 @@ pub struct PeerInfo {
     pub transports: Vec<TransportKind>,
     pub active_transport: TransportKind,
     pub connected_at_ms: u64,
+    #[serde(default)]
+    pub connection: crate::ConnectionInfo,
 }
 
 /// JSON header for `PEER_LIST` (PC -> Client).

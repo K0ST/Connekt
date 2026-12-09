@@ -10,6 +10,7 @@ import { HubControl, ConnektError } from "../src/control.ts";
 import { ConnektClient, type PeerTransportAdapter, type PeerTransportCallbacks } from "../src/client.ts";
 import { decodeFrame, encodeFrame, FrameType, makeFrame } from "../src/protocol.ts";
 import { spawnDaemon } from "../src/sidecar.ts";
+import { writeMockDaemon } from "./fixtures/mock-daemon.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -325,11 +326,7 @@ test("C4-Node: spawnDaemon enforces startupTimeoutMs across connect phase and re
   const binaryPath = path.join(dir, "hub.sh");
   const pidFile = binaryPath + ".pid";
   const readyFile = binaryPath + ".ready";
-  fs.writeFileSync(
-    binaryPath,
-    '#!/bin/sh\necho $$ > "$0.pid"\ncat "$0.ready"\nexec sleep 30\n',
-    { mode: 0o755 },
-  );
+  writeMockDaemon(binaryPath, 'echo $$ > "$0.pid"\ncat "$0.ready"\nexec sleep 30\n');
 
   // Case 1: Child emits ready JSON pointing to a mock server that closes WS before peer_list
   let closingWsConnected = false;
@@ -393,16 +390,22 @@ test("C4-Node: spawnDaemon succeeds on empty peer_list and rejects promptly if c
   const okSrv = await startMockControlServer((conn) => {
     conn.sendText(JSON.stringify({ event: "peer_list", peers: [] }));
   });
-  fs.writeFileSync(
+  writeMockDaemon(
     scriptPathOk,
-    `#!/bin/sh\necho $$ > ${shQuote(pidFileOk)}\nprintf '%s\\n' ${shQuote(makeReadyJson(okSrv.baseUrl))}\nexec sleep 30\n`,
-    { mode: 0o755 },
+    `echo $$ > ${shQuote(pidFileOk)}\nprintf '%s\\n' ${shQuote(makeReadyJson(okSrv.baseUrl))}\nexec sleep 30\n`,
   );
 
   try {
-    const managed = await spawnDaemon({ binaryPath: scriptPathOk, startupTimeoutMs: 5_000 });
+    const managed = await spawnDaemon({
+      binaryPath: scriptPathOk,
+      startupTimeoutMs: 5_000,
+      pairing: { mode: "optional", dir: path.join(os.tmpdir(), "connekt-test-dir") },
+    });
     try {
       assert.deepEqual(managed.client.peers, []);
+      const args = managed.child.spawnargs;
+      assert.equal(args[args.indexOf("--pairing-mode") + 1], "optional");
+      assert.equal(args[args.indexOf("--pairing-dir") + 1], path.resolve(os.tmpdir(), "connekt-test-dir"));
     } finally {
       await managed.stop();
     }
@@ -417,10 +420,9 @@ test("C4-Node: spawnDaemon succeeds on empty peer_list and rejects promptly if c
 
   // 2. Child exits right after emitting ready JSON while WS server is silent
   const silentSrv = await startMockControlServer(() => {});
-  fs.writeFileSync(
+  writeMockDaemon(
     scriptPathCrash,
-    `#!/bin/sh\nprintf '%s\\n' ${shQuote(makeReadyJson(silentSrv.baseUrl))}\necho 'crashed-after-ready' >&2\nsleep 0.05\nexit 4\n`,
-    { mode: 0o755 },
+    `printf '%s\\n' ${shQuote(makeReadyJson(silentSrv.baseUrl))}\necho 'crashed-after-ready' >&2\nsleep 0.05\nexit 4\n`,
   );
 
   try {
@@ -572,10 +574,9 @@ test("1A-JS: token propagates via Authorization Bearer (HTTP) and ?token= (Contr
     lan_ws_enabled: true,
     auth_token: "auto-gen-token",
   });
-  fs.writeFileSync(
+  writeMockDaemon(
     scriptPath,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > ${shQuote(argsFile)}\nprintf '%s\\n' ${shQuote(readyWithAutoTok)}\nexec sleep 30\n`,
-    { mode: 0o755 },
+    `printf '%s\\n' "$@" > ${shQuote(argsFile)}\nprintf '%s\\n' ${shQuote(readyWithAutoTok)}\nexec sleep 30\n`,
   );
   try {
     // 4a. Explicit token passed -> CLI gets --auth-token and WS uses explicit token
@@ -757,10 +758,12 @@ test("C2-JS Peer: throwing state, peers, message, and sync stream listeners are 
     },
   };
   const peer = new ConnektClient({
-    url: "ws://mock/ws",
-    persistIdentity: false,
-    autoReconnect: false,
-    transportAdapter: adapter,
+    lan: { url: "ws://mock/ws" },
+    advanced: {
+      persistIdentity: false,
+      autoReconnect: false,
+      transportAdapter: adapter,
+    },
   });
   let stateSiblingCalls = 0;
   let peersSiblingCalls = 0;
@@ -888,10 +891,38 @@ test("Control reconnect drops old handler results and a later peer_list replaces
     const actions = sockets.map(socket => socket.sent.map(s => JSON.parse(s)));
     assert.deepEqual(actions.map(list => list.map(m => m.action)), [["subscribe"], ["subscribe", "respond"]]);
     assert.equal(actions[1][1].req_id, 3);
+    const changes: number[] = [];
+    client.onPeersChanged(peers => changes.push(peers.length));
+    sockets[0].dispatchEvent(new Event("close"));
+    assert.equal(client.peers.length, 1, "old connection cannot evict a recovered client");
+    sockets[1].dispatchEvent(new Event("close"));
+    assert.deepEqual(client.peers, []);
+    assert.deepEqual(changes, [0]);
   } finally {
     client.close();
     globalThis.WebSocket = orig;
   }
+});
+
+test("a failed file registration or cancellation releases both handlers", async t => {
+  const srv = await startMockControlServer(conn => conn.sendText('{"event":"peer_list","peers":[]}'));
+  const client = new HubControl({ baseUrl: srv.baseUrl });
+  t.after(async () => { client.close(); await srv.close(); });
+  await client.connect();
+  const channel = client.channel("docs");
+  const register = () => channel.onFile(file => file.reject());
+  let failAt = 1;
+  const send = t.mock.method(WebSocket.prototype, "send", () => {
+    if (--failAt <= 0) throw new Error("socket lost");
+  });
+  assert.throws(register, /socket lost/);
+  failAt = 2;
+  assert.throws(register, /socket lost/);
+  failAt = 3;
+  const subscription = register();
+  assert.throws(() => subscription.cancel(), /socket lost/);
+  send.mock.restore();
+  register().cancel();
 });
 
 test("A rejected control upgrade distinguishes an invalid token from an offline Hub", async () => {
@@ -925,9 +956,10 @@ test("An uncaught exception in a Node host reaps its managed child", { skip: pro
   const srv = await startMockControlServer((conn) => {
     conn.sendText(JSON.stringify({ event: "peer_list", peers: [] }));
   });
-  fs.writeFileSync(script,
-    `#!/bin/sh\necho $$ > ${shQuote(procFile)}\nprintf '%s\\n' ${shQuote(makeReadyJson(srv.baseUrl))}\nexec sleep 30\n`,
-    { mode: 0o755 });
+  writeMockDaemon(
+    script,
+    `echo $$ > ${shQuote(procFile)}\nprintf '%s\\n' ${shQuote(makeReadyJson(srv.baseUrl))}\nexec sleep 30\n`,
+  );
   const sidecar = new URL("../src/sidecar.ts", import.meta.url);
   const source = `import { spawnDaemon } from ${JSON.stringify(sidecar.href)};
     await spawnDaemon({ binaryPath: ${JSON.stringify(script)} });

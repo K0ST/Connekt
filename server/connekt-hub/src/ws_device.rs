@@ -67,11 +67,16 @@ impl FrameWriter for AxumWsFrameWriter {
 
 /// Axum WebSocket upgrade handler accepting LAN Android SDK connections at `/ws`.
 pub async fn device_ws_handler(
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
     ws: WebSocketUpgrade,
     State(state): State<Arc<DaemonState>>,
 ) -> impl IntoResponse {
     if !state.config.lan_ws_enabled {
         return (StatusCode::NOT_FOUND, "LAN WebSocket transport is disabled").into_response();
+    }
+
+    if state.hub.requires_paired_lan() && !remote.ip().to_canonical().is_loopback() {
+        return (StatusCode::FORBIDDEN, "use the paired wireless endpoint").into_response();
     }
 
     ws.max_message_size(MAX_DAEMON_MESSAGE_BYTES)
@@ -80,9 +85,11 @@ pub async fn device_ws_handler(
         let (sink, stream) = socket.split();
         let inbound = InboundConnection {
             meta: ConnectionMeta {
+                adb_pairing: false,
+                wired_usb: false,
                 transport: TransportKind::Lan,
                 serial: None,
-                remote_addr: None,
+                remote_addr: Some(remote.to_string()),
             },
             reader: Box::new(AxumWsFrameReader {
                 stream,

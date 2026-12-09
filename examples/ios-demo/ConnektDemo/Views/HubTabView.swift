@@ -63,7 +63,7 @@ struct HubTabView: View {
                 #if targetEnvironment(simulator)
                 quickLanUrl = store.cachedLanUrls.first ?? "ws://127.0.0.1:9527/ws"
                 #else
-                quickLanUrl = store.cachedLanUrls.first ?? "ws://192.168.1.100:9527/ws"
+                quickLanUrl = store.cachedLanUrls.first(where: { $0.hasPrefix("wss://") }) ?? ""
                 #endif
             }
         }
@@ -313,7 +313,7 @@ struct HubTabView: View {
                 FieldLabel("Attach / Switch LAN WebSocket")
                 Spacer().frame(height: 6)
                 HStack(spacing: 8) {
-                    ConnektTextField(text: $quickLanUrl, placeholder: "ws://192.168.1.10:9527/ws", mono: true)
+                    ConnektTextField(text: $quickLanUrl, placeholder: "wss://computer:port/ws", mono: true)
                     Button("Connect") {
                         store.connectLan(quickLanUrl)
                     }

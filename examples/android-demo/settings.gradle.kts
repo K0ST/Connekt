@@ -16,7 +16,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "connekt-android-demo"
-include(":demo-app")
+include(":demo-app", ":file-lab")
 
 includeBuild("../../clients/android") {
     dependencySubstitution {

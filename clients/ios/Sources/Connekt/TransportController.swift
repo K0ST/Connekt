@@ -7,17 +7,23 @@ public final class TransportController: @unchecked Sendable {
     private let disconnectLanFn: @Sendable () -> Void
     private let cachedLanUrlsFn: @Sendable () -> [String]
     private let clearLanCacheFn: @Sendable () -> Void
+    private let pairedHubIdsFn: @Sendable () -> [String]
+    private let forgetHubFn: @Sendable (String) -> Bool
 
     internal init(
         connectLanFn: @escaping @Sendable (String) -> Void = { _ in },
         disconnectLanFn: @escaping @Sendable () -> Void = {},
         cachedLanUrlsFn: @escaping @Sendable () -> [String] = { [] },
-        clearLanCacheFn: @escaping @Sendable () -> Void = {}
+        clearLanCacheFn: @escaping @Sendable () -> Void = {},
+        pairedHubIdsFn: @escaping @Sendable () -> [String] = { [] },
+        forgetHubFn: @escaping @Sendable (String) -> Bool = { _ in false }
     ) {
         self.connectLanFn = connectLanFn
         self.disconnectLanFn = disconnectLanFn
         self.cachedLanUrlsFn = cachedLanUrlsFn
         self.clearLanCacheFn = clearLanCacheFn
+        self.pairedHubIdsFn = pairedHubIdsFn
+        self.forgetHubFn = forgetHubFn
     }
 
     /// Connects (or switches) the LAN/Relay WebSocket transport using `serverUrl` and caches it.
@@ -25,7 +31,7 @@ public final class TransportController: @unchecked Sendable {
         connectLanFn(serverUrl.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Disconnects and removes the LAN WebSocket transport.
+    /// Disconnects the LAN path and stops its reconnect attempts.
     public func disconnectLan() {
         disconnectLanFn()
     }
@@ -34,6 +40,13 @@ public final class TransportController: @unchecked Sendable {
     public func cachedLanUrls() -> [String] {
         cachedLanUrlsFn()
     }
+
+    /// Stable identities of Hubs paired with this client (via USB or wireless pairing).
+    public func pairedHubIds() -> [String] { pairedHubIdsFn() }
+
+    /// Deletes the saved pairing and disconnects its wireless links. USB remains available.
+    @discardableResult
+    public func forgetHub(_ hubId: String) -> Bool { forgetHubFn(hubId) }
 
     /// Clears all cached PC LAN WebSocket URLs.
     public func clearLanCache() {

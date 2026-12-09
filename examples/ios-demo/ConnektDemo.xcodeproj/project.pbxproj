@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A10000010000000000000001 /* ConnektDemoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* ConnektDemoApp.swift */; };
+		A1F11EAB0000000000000001 /* FileLab.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1F11EAB0000000000000001 /* FileLab.swift */; };
 		A10000020000000000000001 /* ConnektTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000020000000000000001 /* ConnektTheme.swift */; };
 		A10000030000000000000001 /* DemoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* DemoModels.swift */; };
 		A10000040000000000000001 /* DemoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000040000000000000001 /* DemoStore.swift */; };
@@ -32,6 +33,7 @@
 /* Begin PBXFileReference section */
 		B00000010000000000000001 /* ConnektDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ConnektDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000010000000000000001 /* ConnektDemoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnektDemoApp.swift; sourceTree = "<group>"; };
+		B1F11EAB0000000000000001 /* FileLab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileLab.swift; sourceTree = "<group>"; };
 		B10000020000000000000001 /* ConnektTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnektTheme.swift; sourceTree = "<group>"; };
 		B10000030000000000000001 /* DemoModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoModels.swift; sourceTree = "<group>"; };
 		B10000040000000000000001 /* DemoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoStore.swift; sourceTree = "<group>"; };
@@ -77,6 +79,7 @@
 			isa = PBXGroup;
 			children = (
 				B10000010000000000000001 /* ConnektDemoApp.swift */,
+				B1F11EAB0000000000000001 /* FileLab.swift */,
 				C10000030000000000000001 /* Theme */,
 				C10000040000000000000001 /* Models */,
 				C10000050000000000000001 /* Store */,
@@ -241,6 +244,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000010000000000000001 /* ConnektDemoApp.swift in Sources */,
+				A1F11EAB0000000000000001 /* FileLab.swift in Sources */,
 				A10000020000000000000001 /* ConnektTheme.swift in Sources */,
 				A10000030000000000000001 /* DemoModels.swift in Sources */,
 				A10000040000000000000001 /* DemoStore.swift in Sources */,
@@ -262,13 +266,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -281,10 +286,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_VERSION = 5.0;
@@ -297,7 +302,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ConnektDemo/Info.plist;
@@ -306,7 +311,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mobra.connekt.demo;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -322,7 +327,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ConnektDemo/Info.plist;
@@ -331,7 +336,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.4.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mobra.connekt.demo;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

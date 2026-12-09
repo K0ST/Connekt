@@ -2,8 +2,10 @@
 
 import base64
 from collections import deque
+from contextlib import suppress
 import json
 import logging
+import os
 import socket
 import struct
 import threading
@@ -11,10 +13,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
-from typing import Any, Callable, Deque, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Deque, Dict, Iterator, List, Optional, Sequence, Tuple, Union, overload
 
 from ._ws import OPCODE_BINARY, OPCODE_TEXT, SimpleWebSocket, WebSocketUpgradeError
+
+if TYPE_CHECKING:
+    from ._files import FileProgress, FileReceipt, FileResult, IncomingFile, PathInput
 
 _logger = logging.getLogger(__name__)
 
@@ -29,12 +34,43 @@ class Target:
 TargetInput = Union[str, Sequence[str]]
 
 
+class _JsonMethodDescriptor:
+    """Supports `Payload.json(value)` on the class and `payload.json()` on instances."""
+
+    @overload
+    def __get__(self, instance: None, owner: type) -> Callable[[Any], "Payload"]: ...
+
+    @overload
+    def __get__(self, instance: "Payload", owner: type) -> Callable[[], Any]: ...
+
+    def __get__(
+        self,
+        instance: Optional["Payload"],
+        owner: Optional[type] = None,
+    ) -> Callable[..., Any]:
+        if instance is None:
+            cls = owner or Payload
+
+            def encode(value: Any) -> "Payload":
+                encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                return cls.of(encoded)
+
+            return encode
+
+        def decode() -> Any:
+            return json.loads(instance.text)
+
+        return decode
+
+
 class Payload:
     """Unified immutable data carrier wrapping raw bytes with UTF-8 and JSON helpers."""
 
+    EMPTY: ClassVar["Payload"]
+
     def __init__(self, data: bytes, encoding: str = "base64", text: Optional[str] = None) -> None:
         self._bytes = data
-        self.encoding = encoding
+        self._encoding = encoding
         self._text = text
 
     @property
@@ -42,13 +78,16 @@ class Payload:
         return self._bytes
 
     @property
+    def encoding(self) -> str:
+        return self._encoding
+
+    @property
     def text(self) -> str:
         if self._text is None:
             self._text = self._bytes.decode("utf-8", errors="replace")
         return self._text
 
-    def json(self) -> Any:
-        return json.loads(self.text)
+    json = _JsonMethodDescriptor()
 
     def __len__(self) -> int:
         return len(self._bytes)
@@ -57,7 +96,7 @@ class Payload:
         return isinstance(other, Payload) and self._bytes == other._bytes
 
     def __repr__(self) -> str:
-        return f"Payload(size={len(self._bytes)}, encoding={self.encoding!r})"
+        return f"Payload(size={len(self._bytes)}, encoding={self._encoding!r})"
 
     @classmethod
     def of(cls, value: "PayloadInput") -> "Payload":
@@ -68,7 +107,7 @@ class Payload:
         return cls(value, encoding="base64")
 
 
-Payload.EMPTY = Payload(b"", encoding="utf8", text="")  # type: ignore[attr-defined]
+Payload.EMPTY = Payload(b"", encoding="utf8", text="")
 
 PayloadInput = Union[str, bytes, Payload]
 
@@ -99,6 +138,7 @@ class PeerInfo:
     transports: List[str]
     active_transport: str
     connected_at_ms: int
+    connection: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "PeerInfo":
@@ -118,6 +158,7 @@ class PeerInfo:
             transports=list(data.get("transports", [])),
             active_transport=data.get("active_transport", "adb"),
             connected_at_ms=int(data.get("connected_at_ms", 0)),
+            connection=data.get("connection"),
         )
 
 
@@ -140,11 +181,14 @@ class IncomingMessage:
 
 @dataclass
 class IncomingRequest:
+    """A request handler can wait on cancelled when its connection closes."""
+
     req_id: int
     src: str
     channel: str
     payload: Payload
     ts_ms: int
+    cancelled: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
 
     @property
     def text(self) -> str:
@@ -156,11 +200,17 @@ class IncomingRequest:
 
 
 class Subscription:
-    """Cancellable subscription handle."""
+    """Cancellable subscription handle supporting `with` blocks."""
 
     def __init__(self, cancel_fn: Callable[[], None]) -> None:
         self._cancel_fn = cancel_fn
         self._cancelled = False
+
+    def __enter__(self) -> "Subscription":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.cancel()
 
     def cancel(self) -> None:
         if not self._cancelled:
@@ -184,9 +234,64 @@ def _decode_inbound(raw: str, encoding: str) -> Payload:
     return Payload(raw.encode("utf-8"), encoding="utf8", text=raw)
 
 
+@dataclass(frozen=True)
+class PairingCode:
+    """One-time wireless pairing code and QR payload created by the Hub."""
+
+    id: str
+    code: str
+    qr_payload: str
+    expires_at_ms: int
+    max_uses: int
+    _cancel_fn: Callable[[], bool] = field(repr=False, compare=False)
+
+    def cancel(self) -> bool:
+        return self._cancel_fn()
+
+
+@dataclass(frozen=True)
+class IncomingPairingRequest:
+    """Inbound wireless approval pairing request waiting for Hub decision."""
+
+    id: str
+    peer_id: str
+    device_id: str
+    package_name: str
+    app_name: str
+    process_name: str
+    platform: str
+    model: str
+    verification_code: str
+    expires_at_ms: int
+    _approve_fn: Callable[[], bool] = field(repr=False, compare=False)
+    _reject_fn: Callable[[], bool] = field(repr=False, compare=False)
+
+    def approve(self) -> bool:
+        return self._approve_fn()
+
+    def reject(self) -> bool:
+        return self._reject_fn()
+
+
 DEFAULT_STREAM_CHUNK_SIZE = 64 * 1024
 DEFAULT_MAX_INBOUND_STREAM_BUFFER_CHUNKS = 256
 DEFAULT_MAX_INBOUND_STREAM_BUFFER_BYTES = 16 * 1024 * 1024
+_FILE_PREFIX = "__connekt.file.v1/"
+_FILE_WINDOW = 4 * DEFAULT_STREAM_CHUNK_SIZE
+
+
+_FILE_ERROR_CODE_MAP: Dict[str, str] = {
+    "REJECTED": "STREAM_REJECTED",
+    "STREAM_REJECTED": "STREAM_REJECTED",
+    "CANCELLED": "STREAM_CANCELLED",
+    "STREAM_CANCELLED": "STREAM_CANCELLED",
+    "FILE_ERROR": "HANDLER_ERROR",
+    "RECEIVE_ERROR": "HANDLER_ERROR",
+}
+
+
+def _normalize_file_error_code(code: str) -> str:
+    return _FILE_ERROR_CODE_MAP.get(code, code)
 
 
 def _to_raw_bytes(value: PayloadInput) -> bytes:
@@ -310,6 +415,8 @@ class InboundStream:
         self.meta = dict(meta)
         self._max_buffered = max(1, max_buffered_chunks)
         self._max_buffered_bytes = max(1, max_buffered_bytes)
+        if channel.startswith(_FILE_PREFIX):
+            self._max_buffered_bytes = min(self._max_buffered_bytes, _FILE_WINDOW)
         self._chunks: Deque[Payload] = deque()
         self._buffered_bytes = 0
         self._closed = False
@@ -459,6 +566,114 @@ class ConnektChannel:
         """Opens a 0-RTT unidirectional outbound stream to a single peer, sequence of peers, or Target.ALL."""
         return self._client._open_stream(to, self.name, meta or {})
 
+    @overload
+    def send_file_to(
+        self,
+        to: str,
+        source: "PathInput",
+        *,
+        id: Optional[str] = None,
+        name: Optional[str] = None,
+        mime: Optional[str] = None,
+        meta: Optional[Dict[str, str]] = None,
+        timeout_ms: int = 30_000,
+        on_progress: Optional[Callable[["FileProgress"], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        max_bytes_per_sec: Optional[int] = None,
+    ) -> "FileReceipt": ...
+
+    @overload
+    def send_file_to(
+        self,
+        to: Sequence[str],
+        source: "PathInput",
+        *,
+        id: Optional[str] = None,
+        name: Optional[str] = None,
+        mime: Optional[str] = None,
+        meta: Optional[Dict[str, str]] = None,
+        timeout_ms: int = 30_000,
+        on_progress: Optional[Callable[["FileProgress"], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        max_bytes_per_sec: Optional[int] = None,
+    ) -> List["FileResult"]: ...
+
+    def send_file_to(
+        self, to: TargetInput, source: "PathInput", *, id: Optional[str] = None,
+        name: Optional[str] = None, mime: Optional[str] = None, meta: Optional[Dict[str, str]] = None,
+        timeout_ms: int = 30_000,
+        on_progress: Optional[Callable[["FileProgress"], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        max_bytes_per_sec: Optional[int] = None,
+    ) -> Union["FileReceipt", List["FileResult"]]:
+        """Wait for verified save. A sequence returns one result per distinct target."""
+        return self._client._files.send(
+            self._client, self.name, to, source, id=id, name=name, mime=mime, meta=meta,
+            timeout_ms=timeout_ms, on_progress=on_progress, cancel_event=cancel_event,
+            max_bytes_per_sec=max_bytes_per_sec,
+        )
+
+    def broadcast_file(
+        self,
+        source: "PathInput",
+        *,
+        id: Optional[str] = None,
+        name: Optional[str] = None,
+        mime: Optional[str] = None,
+        meta: Optional[Dict[str, str]] = None,
+        timeout_ms: int = 30_000,
+        on_progress: Optional[Callable[["FileProgress"], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        max_bytes_per_sec: Optional[int] = None,
+    ) -> List["FileResult"]:
+        """Send to the clients that are online at the time of this call."""
+        from ._files import _validate_send_options
+        _, file_id, _, metadata = _validate_send_options(
+            self.name,
+            source,
+            id=id,
+            name=name,
+            mime=mime,
+            meta=meta,
+            timeout_ms=timeout_ms,
+            max_bytes_per_sec=max_bytes_per_sec,
+        )
+        peers = [peer.peer_id for peer in self._client.peers if peer.transports]
+        if not peers:
+            return []
+        return self._client._files.send(
+            self._client,
+            self.name,
+            peers,
+            source,
+            id=file_id,
+            name=name,
+            mime=mime,
+            meta=metadata,
+            timeout_ms=timeout_ms,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+            max_bytes_per_sec=max_bytes_per_sec,
+        )
+
+    def wait_for_registration(self, kind: str, timeout_ms: Optional[int] = None) -> None:
+        """Confirm ownership of a request or stream handler on this Hub connection."""
+        if kind not in ("request", "stream", "file"):
+            raise ConnektError("INVALID_REQUEST", "Expected request, stream or file")
+        with self._client._lock:
+            ws = self._client._ws
+        if ws is None:
+            raise ConnektError("PEER_OFFLINE", "Control is offline")
+        timeout = timeout_ms if timeout_ms is not None else self._client.default_timeout_ms
+        channel = _FILE_PREFIX + self.name if kind == "file" else self.name
+        for action in (("request", "stream") if kind == "file" else (kind,)):
+            self._client._control_call(ws, {"action": "registration_status", "ch": channel, "kind": action}, timeout)
+
+    def on_file(self, handler: Callable[["IncomingFile"], None]) -> Subscription:
+        """Register a receiver. Call save_to or reject for each incoming file."""
+        from ._files import on_file
+        return on_file(self._client, self.name, handler)
+
     def on_message(self, listener: Callable[[IncomingMessage], None]) -> Subscription:
         """Subscribes to incoming DATA messages on this channel. Call `cancel()` to unregister."""
         return self._client._on_message(self.name, listener)
@@ -472,6 +687,56 @@ class ConnektChannel:
         return self._client._on_stream(self.name, handler)
 
 
+class _PendingRequest:
+    __slots__ = ("event", "result", "error")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.result: Optional[Payload] = None
+        self.error: Optional[ConnektError] = None
+
+
+class _PendingFileTransfer:
+    __slots__ = (
+        "call_id",
+        "dst",
+        "file_id",
+        "name",
+        "on_progress",
+        "cancel_fn",
+        "event",
+        "result",
+        "error",
+        "receive_channel",
+        "last_activity",
+        "progressed",
+        "confirming",
+    )
+
+    def __init__(
+        self,
+        call_id: str,
+        dst: str,
+        file_id: str,
+        name: str,
+        on_progress: Optional[Callable[["FileProgress"], None]],
+        cancel_fn: Callable[[], None],
+    ) -> None:
+        self.call_id = call_id
+        self.receive_channel: Optional[str] = None
+        self.dst = dst
+        self.file_id = file_id
+        self.name = name
+        self.on_progress = on_progress
+        self.cancel_fn = cancel_fn
+        self.event = threading.Event()
+        self.result: Optional["FileReceipt"] = None
+        self.error: Optional[ConnektError] = None
+        self.last_activity = time.monotonic()
+        self.progressed = False
+        self.confirming = False
+
+
 class ControlConnection:
     """HTTP and WebSocket access to the Hub started by this application."""
 
@@ -482,6 +747,8 @@ class ControlConnection:
         token: Optional[str] = None,
         app_id: Optional[str] = None,
     ) -> None:
+        from ._files import FileCoordinator
+        self._files = FileCoordinator()
         self.base_url = base_url.rstrip("/")
         self.default_timeout_ms = default_timeout_ms
         trimmed_token = token.strip() if isinstance(token, str) else ""
@@ -506,7 +773,25 @@ class ControlConnection:
         self._outbound_streams: Dict[int, OutboundStream] = {}
         self._inbound_streams: Dict[int, InboundStream] = {}
         self._stream_seq = 1
+        self._request_stops: set[threading.Event] = set()
+        self._request_slots = threading.BoundedSemaphore(64)
+        self._stream_slots = threading.BoundedSemaphore(64)
+        self._messages: Dict[tuple, Deque[Tuple[IncomingMessage, list, list]]] = {}
+        self._ready_messages: Deque[tuple] = deque()
+        self._message_count = 0
+        self._message_bytes = 0
+        self._message_workers = 0
+        self._message_rejections = 0
+        self._call_seq = 0
+        self._pending_requests: Dict[str, _PendingRequest] = {}
+        self._pending_file_sends: Dict[str, _PendingFileTransfer] = {}
+        self._native_file_send_supported = True
+        self._native_file_receive_supported = False
+        self._native_receivers: Dict[str, Callable[["IncomingFile"], None]] = {}
+        self._pending_file_receives: Dict[str, _PendingFileTransfer] = {}
         self._peers_listeners: List[Callable[[List[PeerInfo]], None]] = []
+        self._pairing_request_listeners: List[Callable[[IncomingPairingRequest], None]] = []
+        self._pairing_subscription_lock = threading.Lock()
 
     def __enter__(self) -> "ControlConnection":
         self.connect()
@@ -523,6 +808,49 @@ class ControlConnection:
     def channel(self, name: str) -> ConnektChannel:
         return ConnektChannel(self, name)
 
+    def _is_loopback(self) -> bool:
+        host = (urllib.parse.urlparse(self.base_url).hostname or "").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def _can_use_native_file_send(self) -> bool:
+        if not self._is_loopback():
+            return False
+        with self._lock:
+            return self._ws is not None and self._native_file_send_supported
+
+    def _drain_pending_calls_locked(self) -> Tuple[List[_PendingRequest], List[_PendingFileTransfer]]:
+        for stop in self._request_stops:
+            stop.set()
+        self._request_stops.clear()
+        self._messages.clear()
+        self._ready_messages.clear()
+        self._message_count = 0
+        self._message_bytes = 0
+        pending_reqs = list(self._pending_requests.values())
+        pending_files = list(self._pending_file_sends.values()) + list(self._pending_file_receives.values())
+        self._pending_file_receives.clear()
+        self._native_file_receive_supported = False
+        self._pending_requests.clear()
+        self._pending_file_sends.clear()
+        return pending_reqs, pending_files
+
+    @staticmethod
+    def _fail_pending_calls(
+        pending_reqs: List[_PendingRequest],
+        pending_files: List[_PendingFileTransfer],
+        err: ConnektError,
+    ) -> None:
+        for req in pending_reqs:
+            if req.error is None:
+                req.error = err
+            req.event.set()
+        for fsend in pending_files:
+            if fsend.error is None:
+                fsend.error = err if fsend.receive_channel else ConnektError(
+                    "CONFIRMATION_UNKNOWN", f"Hub did not confirm the file result: {err}"
+                )
+            fsend.event.set()
+
     def _begin_connect_attempt(self) -> int:
         superseded_err = ConnektError(
             "CLOSED",
@@ -531,6 +859,7 @@ class ControlConnection:
         with self._lock:
             self._connect_gen += 1
             gen = self._connect_gen
+            self._native_file_send_supported = True
             old_ws = self._ws
             old_thread = self._reader_thread
             self._ws = None
@@ -539,10 +868,16 @@ class ControlConnection:
             in_streams = list(self._inbound_streams.values())
             self._outbound_streams.clear()
             self._inbound_streams.clear()
+            pending_reqs, pending_files = self._drain_pending_calls_locked()
             pending_cancels = list(self._pending_connect_cancels.values())
             self._pending_connect_cancels.clear()
             in_flight_sockets = list(self._in_flight_ws.values())
             self._in_flight_ws.clear()
+        self._fail_pending_calls(
+            pending_reqs,
+            pending_files,
+            ConnektError("PEER_OFFLINE", "Control WebSocket closed"),
+        )
         self._finish_teardown(
             old_ws,
             old_thread,
@@ -666,15 +1001,17 @@ class ControlConnection:
         def _register_handlers() -> None:
             # Send only after checking the Hub's first snapshot. Keep the socket
             # private until the registrations match even if handlers change mid-send.
-            registered: set[str] = set()
+            registered: Dict[str, str] = {}
             advertised: Optional[str] = None
+            pairing_registered = False
             while True:
                 with self._lock:
                     if self._connect_gen != gen or self._reader_thread is not threading.current_thread():
                         raise ConnektError("CLOSED", "ControlConnection closed during connect handshake")
-                    desired = set(self._stream_handlers)
+                    desired = {ch: self._stream_registration(ch) for ch in self._stream_handlers}
+                    desired_pairing = bool(self._pairing_request_listeners)
                     subscription = self._subscription_json()
-                    if desired == registered and subscription == advertised:
+                    if desired == registered and subscription == advertised and desired_pairing == pairing_registered:
                         self._in_flight_ws.pop(gen, None)
                         self._ws = ws
                         return
@@ -683,11 +1020,16 @@ class ControlConnection:
                 if subscription != advertised:
                     ws.send_text(subscription)
                     advertised = subscription
-                for ch in registered - desired:
+                for ch in registered.keys() - desired.keys():
                     ws.send_text(json.dumps({"action": "unregister_stream", "ch": ch}))
-                for ch in desired - registered:
-                    ws.send_text(json.dumps({"action": "register_stream", "ch": ch}))
+                for ch, registration in desired.items():
+                    if registered.get(ch) != registration:
+                        ws.send_text(registration)
                 registered = desired
+                if desired_pairing != pairing_registered:
+                    action = "register_pairing_requests" if desired_pairing else "unregister_pairing_requests"
+                    ws.send_text(json.dumps({"action": action}))
+                    pairing_registered = desired_pairing
 
         def _read_loop() -> None:
             nonlocal ready_ok, ready_error
@@ -728,6 +1070,10 @@ class ControlConnection:
                         if any(not isinstance(p.peer_id, str) or not p.peer_id.strip() for p in parsed):
                             raise ValueError("peer_list contains an invalid peer ID")
                         if not ready_ok:
+                            with self._lock:
+                                if self._connect_gen != gen:
+                                    break
+                                self._native_file_receive_supported = self._is_loopback() and msg.get("native_file_receive") is True
                             _register_handlers()
                         with self._lock:
                             if self._connect_gen != gen or self._ws is not ws:
@@ -763,22 +1109,35 @@ class ControlConnection:
                         ready_event.set()
                 with self._lock:
                     self._in_flight_ws.pop(gen, None)
+                    lost_peers = False
                     if self._ws is ws:
                         self._ws = None
+                        lost_peers = bool(self._peers)
+                        self._peers = []
                         out_streams = list(self._outbound_streams.values())
                         in_streams = list(self._inbound_streams.values())
                         self._outbound_streams.clear()
                         self._inbound_streams.clear()
+                        pending_reqs, pending_files = self._drain_pending_calls_locked()
                     else:
                         out_streams = []
                         in_streams = []
+                        pending_reqs = []
+                        pending_files = []
                     if self._reader_thread is threading.current_thread():
                         self._reader_thread = None
+                self._fail_pending_calls(
+                    pending_reqs,
+                    pending_files,
+                    ConnektError("PEER_OFFLINE", "Control WebSocket closed"),
+                )
                 for s in out_streams:
                     s._on_remote_close("PEER_OFFLINE", "Control WebSocket closed")
                 for s in in_streams:
                     s._push_close(False, "PEER_OFFLINE", "Control WebSocket closed")
                 ws.close()
+                if lost_peers:
+                    self._emit_peers([], expected_gen=gen)
 
         thread = threading.Thread(target=_read_loop, name="connekt-control-ws", daemon=True)
         try:
@@ -843,13 +1202,21 @@ class ControlConnection:
                 in_streams = list(self._inbound_streams.values())
                 self._outbound_streams.clear()
                 self._inbound_streams.clear()
+                pending_reqs, pending_files = self._drain_pending_calls_locked()
             else:
                 out_streams = []
                 in_streams = []
+                pending_reqs = []
+                pending_files = []
             if thread is None or self._reader_thread is thread:
                 if thread is None:
                     thread = self._reader_thread
                 self._reader_thread = None
+        self._fail_pending_calls(
+            pending_reqs,
+            pending_files,
+            ConnektError("PEER_OFFLINE", "Control WebSocket closed"),
+        )
         for s in out_streams:
             s._on_remote_close("PEER_OFFLINE", "Control WebSocket closed")
         for s in in_streams:
@@ -866,10 +1233,12 @@ class ControlConnection:
                 pass
 
     def close(self) -> None:
+        self._files.close()
         close_err = ConnektError("CLOSED", "ControlConnection closed during connect")
         with self._lock:
             self._connect_gen += 1
             ws = self._ws
+            self._peers = []
             thread = self._reader_thread
             self._ws = None
             self._reader_thread = None
@@ -877,10 +1246,16 @@ class ControlConnection:
             in_streams = list(self._inbound_streams.values())
             self._outbound_streams.clear()
             self._inbound_streams.clear()
+            pending_reqs, pending_files = self._drain_pending_calls_locked()
             pending_cancels = list(self._pending_connect_cancels.values())
             self._pending_connect_cancels.clear()
             in_flight_sockets = list(self._in_flight_ws.values())
             self._in_flight_ws.clear()
+        self._fail_pending_calls(
+            pending_reqs,
+            pending_files,
+            ConnektError("PEER_OFFLINE", "Control WebSocket closed"),
+        )
         self._finish_teardown(
             ws,
             thread,
@@ -890,6 +1265,88 @@ class ControlConnection:
             in_flight_sockets,
             close_err,
         )
+
+    def list_android_usb_devices(self) -> List[Dict[str, Any]]:
+        return self._http_json("GET", "/api/v1/android-usb")["devices"]
+
+    def list_paired_clients(self) -> List[str]:
+        return self._http_json("GET", "/api/v1/pairings")["peers"]
+
+    def forget_client(self, peer_id: str) -> bool:
+        path = "/api/v1/pairings/" + urllib.parse.quote(peer_id, safe="")
+        return self._http_json("DELETE", path)["forgotten"]
+
+    def create_pairing_code(
+        self,
+        *,
+        ttl_ms: Optional[int] = None,
+        max_uses: Optional[int] = None,
+    ) -> PairingCode:
+        body: Dict[str, Any] = {}
+        if ttl_ms is not None:
+            body["ttl_ms"] = ttl_ms
+        if max_uses is not None:
+            body["max_uses"] = max_uses
+        raw = self._http_json("POST", "/api/v1/pairing/codes", body)
+        code_id = str(raw["id"])
+
+        def _cancel() -> bool:
+            path = "/api/v1/pairing/codes/" + urllib.parse.quote(code_id, safe="")
+            return bool(self._http_json("DELETE", path).get("cancelled", False))
+
+        return PairingCode(
+            id=code_id,
+            code=str(raw["code"]),
+            qr_payload=str(raw["qr_payload"]),
+            expires_at_ms=int(raw["expires_at_ms"]),
+            max_uses=int(raw["max_uses"]),
+            _cancel_fn=_cancel,
+        )
+
+    def _respond_pairing_request(self, request_id: str, approve: bool) -> bool:
+        action = "approve" if approve else "reject"
+        path = "/api/v1/pairing/requests/" + urllib.parse.quote(request_id, safe="") + "/" + action
+        try:
+            return bool(self._http_json("POST", path).get("ok", False))
+        except ConnektError:
+            return False
+
+    def on_pairing_request(
+        self,
+        listener: Callable[[IncomingPairingRequest], None],
+    ) -> Subscription:
+        with self._pairing_subscription_lock:
+            with self._lock:
+                was_empty = not self._pairing_request_listeners
+                self._pairing_request_listeners.append(listener)
+                ws = self._ws
+            if was_empty and ws is not None:
+                try:
+                    ws.send_text(json.dumps({"action": "register_pairing_requests"}))
+                except Exception:
+                    with self._lock:
+                        if listener in self._pairing_request_listeners:
+                            self._pairing_request_listeners.remove(listener)
+                    raise
+
+        def _cancel() -> None:
+            with self._pairing_subscription_lock:
+                with self._lock:
+                    if listener not in self._pairing_request_listeners:
+                        return
+                    self._pairing_request_listeners.remove(listener)
+                    now_empty = not self._pairing_request_listeners
+                    cur_ws = self._ws
+                if now_empty and cur_ws is not None:
+                    try:
+                        cur_ws.send_text(json.dumps({"action": "unregister_pairing_requests"}))
+                    except OSError:
+                        pass
+
+        return Subscription(_cancel)
+
+    def connect_android_usb(self, device_id: str) -> str:
+        return self._http_json("POST", "/api/v1/android-usb", {"id": device_id}, http_timeout=150.0)["mode"]
 
     def health(self) -> Dict[str, Any]:
         return self._http_json("GET", "/api/v1/health")
@@ -966,6 +1423,28 @@ class ControlConnection:
             raise ConnektError(resp.get("err_code", "INTERNAL_ERROR"), resp.get("err_msg", "send failed"))
         return int(resp.get("delivered_count", 0))
 
+    def _control_call(self, ws: SimpleWebSocket, action: Dict[str, Any], timeout_ms: int) -> Payload:
+        with self._lock:
+            if ws is not self._ws:
+                raise ConnektError("PEER_OFFLINE", "Control connection changed")
+            self._call_seq += 1
+            call_id = f"req-{self._call_seq}"
+            pending = _PendingRequest()
+            self._pending_requests[call_id] = pending
+        try:
+            try:
+                ws.send_text(json.dumps({**action, "call_id": call_id}))
+            except OSError as exc:
+                raise ConnektError("PEER_OFFLINE", f"Control WebSocket write failed: {exc}") from exc
+            if not pending.event.wait(timeout=max(0.001, timeout_ms / 1000.0) + 2.0):
+                raise ConnektError("TIMEOUT", "Timed out waiting for Hub")
+            if pending.error is not None:
+                raise pending.error
+            return pending.result if pending.result is not None else Payload.EMPTY
+        finally:
+            with self._lock:
+                self._pending_requests.pop(call_id, None)
+
     def _request(
         self,
         dst: str,
@@ -977,6 +1456,11 @@ class ControlConnection:
             raise ConnektError("INVALID_REQUEST", "Choose one connected peer for a request")
         enc, raw = _encode_outbound(value)
         effective_timeout = timeout_ms if timeout_ms is not None else self.default_timeout_ms
+        with self._lock:
+            ws = self._ws
+        if ws is not None:
+            return self._control_call(ws, {"action": "request", "dst": dst, "ch": ch, "payload_encoding": enc,
+                                           "payload": raw, "timeout_ms": effective_timeout}, effective_timeout)
         resp = self._http_json(
             "POST",
             "/api/v1/request",
@@ -992,6 +1476,96 @@ class ControlConnection:
         if not resp.get("ok"):
             raise ConnektError(resp.get("err_code", "INTERNAL_ERROR"), resp.get("err_msg", "request failed"))
         return _decode_inbound(resp.get("payload", ""), resp.get("payload_encoding", "utf8"))
+
+    def send_file_native(
+        self,
+        dst: str,
+        ch: str,
+        path: "PathInput",
+        *,
+        id: str,
+        name: str,
+        mime: Optional[str] = None,
+        meta: Optional[Dict[str, str]] = None,
+        timeout_ms: int = 30_000,
+        max_bytes_per_sec: Optional[int] = None,
+        on_progress: Optional[Callable[["FileProgress"], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        secondary_cancel: Optional[threading.Event] = None,
+    ) -> "FileReceipt":
+        if any(event is not None and event.is_set() for event in (cancel_event, secondary_cancel)):
+            raise ConnektError("STREAM_CANCELLED", "File transfer cancelled")
+        cancel_sent = threading.Event()
+        with self._lock:
+            ws = self._ws
+            if ws is None:
+                raise ConnektError("PEER_OFFLINE", "Control WebSocket is not connected")
+            self._call_seq += 1
+            call_id = f"file-{self._call_seq}"
+
+            def _send_cancel() -> None:
+                with self._lock:
+                    if cancel_sent.is_set() or pending.confirming or pending.event.is_set():
+                        return
+                    cancel_sent.set()
+                    cur_ws = self._ws
+                if cur_ws is ws:
+                    with suppress(OSError, ConnektError):
+                        cur_ws.send_text(json.dumps({"action": "file_cancel", "call_id": call_id}))
+
+            pending = _PendingFileTransfer(call_id, dst, id, name, on_progress, _send_cancel)
+            self._pending_file_sends[call_id] = pending
+
+        action_payload: Dict[str, Any] = {
+            "action": "file_send",
+            "call_id": call_id,
+            "dst": dst,
+            "ch": ch,
+            "path": os.path.abspath(os.fspath(path)),
+            "id": id,
+            "name": name,
+            "mime": mime,
+            "meta": dict(meta) if meta else {},
+            "timeout_ms": timeout_ms,
+            "max_bytes_per_sec": max_bytes_per_sec if max_bytes_per_sec is not None else 0,
+        }
+        try:
+            try:
+                ws.send_text(json.dumps(action_payload))
+            except Exception as exc:
+                if isinstance(exc, OSError):
+                    raise ConnektError("PEER_OFFLINE", f"Control WebSocket write failed: {exc}") from exc
+                raise
+
+            idle_limit = max(5.0, (timeout_ms / 1000.0) + 5.0)
+            queue_deadline = time.monotonic() + 10 * timeout_ms / 1000.0 + 5.0
+            cancel_deadline: Optional[float] = None
+            while not pending.event.wait(timeout=0.02):
+                is_cancelled = (
+                    cancel_sent.is_set()
+                    or (cancel_event is not None and cancel_event.is_set())
+                    or (secondary_cancel is not None and secondary_cancel.is_set())
+                )
+                if is_cancelled:
+                    _send_cancel()
+                    if cancel_deadline is None:
+                        cancel_deadline = time.monotonic() + 2.0
+                    elif time.monotonic() >= cancel_deadline:
+                        raise ConnektError("CONFIRMATION_UNKNOWN", "Hub did not confirm cancellation")
+                else:
+                    deadline = pending.last_activity + idle_limit if pending.progressed else queue_deadline
+                    if time.monotonic() >= deadline:
+                        _send_cancel()
+                        raise ConnektError("CONFIRMATION_UNKNOWN", "Hub did not confirm the file result")
+
+            if pending.error is not None:
+                raise pending.error
+            if pending.result is None:
+                raise ConnektError("INTERNAL_ERROR", "Missing file transfer receipt")
+            return pending.result
+        finally:
+            with self._lock:
+                self._pending_file_sends.pop(call_id, None)
 
     def _on_message(self, ch: str, listener: Callable[[IncomingMessage], None]) -> Subscription:
         with self._lock:
@@ -1010,11 +1584,22 @@ class ControlConnection:
     def _on_request(self, ch: str, handler: Callable[[IncomingRequest], PayloadInput]) -> Subscription:
         with self._request_subscription_lock:
             with self._lock:
+                previous = self._req_handlers.get(ch)
+                if previous is not None and ch.startswith(_FILE_PREFIX):
+                    raise ConnektError("INVALID_REQUEST", "File handler already registered")
                 self._req_handlers[ch] = handler
                 ws = self._ws
                 subscription = self._subscription_json()
             if ws is not None:
-                ws.send_text(subscription)
+                try:
+                    ws.send_text(subscription)
+                except Exception:
+                    with self._lock:
+                        if previous is None:
+                            self._req_handlers.pop(ch, None)
+                        else:
+                            self._req_handlers[ch] = previous
+                    raise
 
         def _cancel() -> None:
             with self._request_subscription_lock:
@@ -1095,13 +1680,35 @@ class ControlConnection:
             except OSError:
                 pass
 
-    def _on_stream(self, ch: str, handler: Callable[[InboundStream], None]) -> Subscription:
+    def _stream_registration(self, ch: str) -> str:
+        registration: Dict[str, Any] = {"action": "register_stream", "ch": ch}
+        if self._native_file_receive_supported and ch in self._native_receivers:
+            registration["native_file_receive"] = True
+        return json.dumps(registration)
+
+    def _on_stream(self, ch: str, handler: Callable[[InboundStream], None],
+                   native_file_handler: Optional[Callable[["IncomingFile"], None]] = None) -> Subscription:
         with self._stream_subscription_lock:
             with self._lock:
+                previous = self._stream_handlers.get(ch)
+                if previous is not None and ch.startswith(_FILE_PREFIX):
+                    raise ConnektError("INVALID_REQUEST", "File handler already registered")
                 self._stream_handlers[ch] = handler
+                if native_file_handler is not None:
+                    self._native_receivers[ch] = native_file_handler
+                registration = self._stream_registration(ch)
                 ws = self._ws
             if ws is not None:
-                ws.send_text(json.dumps({"action": "register_stream", "ch": ch}))
+                try:
+                    ws.send_text(registration)
+                except Exception:
+                    with self._lock:
+                        self._native_receivers.pop(ch, None)
+                        if previous is None:
+                            self._stream_handlers.pop(ch, None)
+                        else:
+                            self._stream_handlers[ch] = previous
+                    raise
 
         def _cancel() -> None:
             with self._stream_subscription_lock:
@@ -1109,7 +1716,12 @@ class ControlConnection:
                     if self._stream_handlers.get(ch) is not handler:
                         return
                     del self._stream_handlers[ch]
+                    self._native_receivers.pop(ch, None)
+                    pending = [item for item in self._pending_file_receives.values() if item.receive_channel == ch]
                     cur_ws = self._ws
+                for item in pending:
+                    with suppress(OSError, ConnektError):
+                        item.cancel_fn()
                 if cur_ws is not None:
                     try:
                         cur_ws.send_text(json.dumps({"action": "unregister_stream", "ch": ch}))
@@ -1178,8 +1790,10 @@ class ControlConnection:
     def _warn_callback_error(self, context: str, exc: Exception) -> None:
         _logger.warning("[connekt] %s listener raised: %s", context, exc)
 
-    def _emit_peers(self, snapshot: List[PeerInfo]) -> None:
+    def _emit_peers(self, snapshot: List[PeerInfo], expected_gen: Optional[int] = None) -> None:
         with self._lock:
+            if expected_gen is not None and self._connect_gen != expected_gen:
+                return
             listeners = list(self._peers_listeners)
         for fn in listeners:
             try:
@@ -1187,11 +1801,263 @@ class ControlConnection:
             except Exception as exc:
                 self._warn_callback_error("on_peers_changed", exc)
 
+    @property
+    def message_handler_rejections(self) -> int:
+        """Messages omitted from local callbacks after the bounded callback queue filled."""
+        with self._lock:
+            return self._message_rejections
+
+    def _deliver_messages(self) -> None:
+        while True:
+            with self._lock:
+                if not self._ready_messages:
+                    self._message_workers -= 1
+                    return
+                key = self._ready_messages.popleft()
+                queue = self._messages[key]
+                incoming, any_listeners, ch_listeners = queue.popleft()
+                self._message_bytes -= len(incoming.bytes)
+                self._message_count -= 1
+            for label, listeners in (("on_any_message", any_listeners), (f"on_message({incoming.channel})", ch_listeners)):
+                for fn in listeners:
+                    try:
+                        fn(incoming)
+                    except Exception as exc:
+                        self._warn_callback_error(label, exc)
+            with self._lock:
+                if self._messages.get(key) is queue:
+                    if queue:
+                        self._ready_messages.append(key)
+                    else:
+                        del self._messages[key]
+
+    def _dispatch_file_offer(self, msg: Dict[str, Any], expected_gen: Optional[int]) -> None:
+        from ._files import _NativeIncomingFile, _valid_name, _valid_count, _valid_meta
+        call, channel = msg.get("call_id"), msg.get("ch")
+        if not isinstance(call, str) or not call or not isinstance(channel, str):
+            return
+        key = _FILE_PREFIX + channel
+        with self._lock:
+            ws = self._ws
+            if (ws is None or not self._native_file_receive_supported or call in self._pending_file_receives
+                    or (expected_gen is not None and expected_gen != self._connect_gen)):
+                return
+            handler = self._native_receivers.get(key)
+            def send(action: str, **fields: Any) -> None:
+                with self._lock:
+                    if self._ws is not ws or self._pending_file_receives.get(call) is not pending:
+                        raise ConnektError("PEER_OFFLINE", "File offer is no longer active")
+                ws.send_text(json.dumps({"action": action, "call_id": call, **fields}))
+
+            cancel_sent = False
+
+            def cancel_receive() -> None:
+                nonlocal cancel_sent
+                with self._lock:
+                    if (
+                        cancel_sent
+                        or pending.confirming
+                        or pending.event.is_set()
+                        or self._ws is not ws
+                        or self._pending_file_receives.get(call) is not pending
+                    ):
+                        return
+                    cancel_sent = True
+                with suppress(OSError, ConnektError):
+                    ws.send_text(json.dumps({"action": "file_receive_cancel", "call_id": call}))
+
+            pending = _PendingFileTransfer(call, msg.get("src"), msg.get("id"), msg.get("name"), None,
+                                           cancel_receive)
+            pending.receive_channel = key
+            self._pending_file_receives[call] = pending
+        if (not handler or not isinstance(msg.get("src"), str) or not isinstance(msg.get("id"), str)
+                or not _valid_name(msg.get("name")) or not _valid_meta(msg.get("meta", {}))
+                or (msg.get("size") is not None and not _valid_count(msg["size"]))):
+            with suppress(OSError, ConnektError):
+                send("file_decide", reason="Invalid or unhandled file offer")
+            return
+        offer = _NativeIncomingFile(msg, pending, send)
+        def invoke() -> None:
+            try:
+                handler(offer)
+            except Exception as exc:
+                self._warn_callback_error("on_file", exc)
+            finally:
+                with suppress(ConnektError, OSError):
+                    offer.reject("File not accepted")
+
+        threading.Thread(target=invoke, name="connekt-file-offer", daemon=True).start()
+
     def _handle_event(self, msg: Dict[str, Any], expected_gen: Optional[int] = None) -> None:
         event = msg.get("event")
         if event == "error":
             # Registration errors arrive after on_request/on_stream has returned.
-            _logger.warning("%s: %s", msg.get("err_code", "ERROR"), msg.get("err_msg", "Control action failed"))
+            err_code = str(msg.get("err_code", "ERROR"))
+            err_msg = str(msg.get("err_msg", "Control action failed"))
+            if err_code == "INVALID_REQUEST" and err_msg.removeprefix("invalid control JSON: ").split(",", 1)[0] == "unknown variant `file_send`":
+                _logger.debug("%s: %s", err_code, err_msg)
+                with self._lock:
+                    if expected_gen is not None and self._connect_gen != expected_gen:
+                        return
+                    self._native_file_send_supported = False
+                    unprogressed = [
+                        p for p in self._pending_file_sends.values() if not p.progressed
+                    ]
+                    for p in unprogressed:
+                        self._pending_file_sends.pop(p.call_id, None)
+                err = ConnektError("INVALID_REQUEST", err_msg)
+                for p in unprogressed:
+                    p.error = err
+                    p.event.set()
+            else:
+                _logger.warning("%s: %s", err_code, err_msg)
+        elif event == "request_result":
+            call_id = msg.get("call_id")
+            if isinstance(call_id, str):
+                with self._lock:
+                    if expected_gen is not None and self._connect_gen != expected_gen:
+                        return
+                    pending = self._pending_requests.pop(call_id, None)
+                if pending is not None:
+                    if msg.get("ok"):
+                        pending.result = _decode_inbound(
+                            str(msg.get("payload", "")),
+                            str(msg.get("payload_encoding", "utf8")),
+                        )
+                    else:
+                        pending.error = ConnektError(
+                            str(msg.get("err_code") or "INTERNAL_ERROR"),
+                            str(msg.get("err_msg") or "request failed"),
+                        )
+                    pending.event.set()
+        elif event == "file_offer":
+            self._dispatch_file_offer(msg, expected_gen)
+        elif event in ("file_progress", "file_receive_progress"):
+            call_id = msg.get("call_id")
+            if isinstance(call_id, str):
+                data = msg.get("progress") if isinstance(msg.get("progress"), dict) else msg
+                stage = str(data.get("stage", "sending")).lower()
+                with self._lock:
+                    if expected_gen is not None and self._connect_gen != expected_gen:
+                        return
+                    operations = self._pending_file_sends if event == "file_progress" else self._pending_file_receives
+                    pending_file = operations.get(call_id)
+                    if pending_file is not None:
+                        pending_file.last_activity = time.monotonic()
+                        if stage != "queued":
+                            pending_file.progressed = True
+                        if stage in ("confirming", "saved"):
+                            pending_file.confirming = True
+                if pending_file is not None:
+                    from ._files import FileProgress, FileSegment, PathTransferStats
+                    if pending_file.on_progress is not None:
+                        peer_id = str(data.get("peer_id") or pending_file.dst)
+                        sent_bytes = int(data.get("bytes", 0))
+                        total_raw = data.get("total_bytes")
+                        total_bytes = (
+                            int(total_raw)
+                            if isinstance(total_raw, int) and not isinstance(total_raw, bool)
+                            else None
+                        )
+                        resumed_bytes = int(data.get("resumed_bytes", 0))
+                        by_path: Dict[str, PathTransferStats] = {}
+                        raw_by_path = data.get("by_path")
+                        if isinstance(raw_by_path, dict):
+                            for k, v in raw_by_path.items():
+                                if isinstance(v, dict):
+                                    by_path[str(k)] = PathTransferStats(
+                                        bytes=int(v.get("bytes", 0)),
+                                        bytes_per_sec=int(v.get("bytes_per_sec", 0)),
+                                    )
+                        segments: List[FileSegment] = []
+                        raw_segments = data.get("segments")
+                        if isinstance(raw_segments, list):
+                            for item in raw_segments:
+                                if isinstance(item, dict):
+                                    segments.append(
+                                        FileSegment(
+                                            start=int(item.get("start", 0)),
+                                            end=int(item.get("end", 0)),
+                                            transport=str(item.get("transport", "")),
+                                            state=str(item.get("state", "done")).lower(),
+                                        )
+                                    )
+                        cancel_fn = pending_file.cancel_fn if stage in ("queued", "sending") else None
+                        progress = FileProgress(
+                            peer_id=peer_id,
+                            stage=stage,
+                            bytes=sent_bytes,
+                            total_bytes=total_bytes,
+                            resumed_bytes=resumed_bytes,
+                            by_path=by_path,
+                            segments=segments,
+                            _cancel=cancel_fn,
+                        )
+                        with suppress(Exception):
+                            pending_file.on_progress(progress)
+        elif event in ("file_send_result", "file_receive_result"):
+            call_id = msg.get("call_id")
+            if isinstance(call_id, str):
+                with self._lock:
+                    if expected_gen is not None and self._connect_gen != expected_gen:
+                        return
+                    operations = self._pending_file_sends if event == "file_send_result" else self._pending_file_receives
+                    pending_file = operations.pop(call_id, None)
+                if pending_file is not None:
+                    if msg.get("ok"):
+                        from ._files import FileReceipt
+                        raw_rcpt = msg.get("receipt") if isinstance(msg.get("receipt"), dict) else msg
+                        pending_file.result = FileReceipt(
+                            id=str(raw_rcpt.get("id", pending_file.file_id)),
+                            name=str(raw_rcpt.get("name", pending_file.name)),
+                            size=int(raw_rcpt.get("size", 0)),
+                            sha256=str(raw_rcpt.get("sha256", "")),
+                        )
+                    else:
+                        raw_code = str(msg.get("err_code") or "INTERNAL_ERROR")
+                        code = _normalize_file_error_code(raw_code)
+                        err_msg = str(msg.get("err_msg") or "File transfer failed")
+                        if event == "file_send_result" and raw_code == "FORBIDDEN" and not pending_file.progressed and err_msg.lower() in (
+                            "native file_send is loopback-only", "native file_send disabled", "remote control client cannot use file_send",
+                        ):
+                            with self._lock:
+                                self._native_file_send_supported = False
+                        pending_file.error = ConnektError(code, err_msg)
+                    pending_file.event.set()
+        elif event == "pairing_requests_status":
+            if not msg.get("ok"):
+                _logger.warning(
+                    "%s: %s",
+                    msg.get("err_code", "ERROR"),
+                    msg.get("err_msg", "Pairing request registration failed"),
+                )
+        elif event == "pairing_request":
+            raw = msg.get("request")
+            if isinstance(raw, dict) and isinstance(raw.get("id"), str):
+                req_id = raw["id"]
+                req = IncomingPairingRequest(
+                    id=req_id,
+                    peer_id=str(raw.get("peer_id", "")),
+                    device_id=str(raw.get("device_id", "")),
+                    package_name=str(raw.get("package_name", "")),
+                    app_name=str(raw.get("app_name", "")),
+                    process_name=str(raw.get("process_name", "")),
+                    platform=str(raw.get("platform", "")),
+                    model=str(raw.get("model", "")),
+                    verification_code=str(raw.get("verification_code", "")),
+                    expires_at_ms=int(raw.get("expires_at_ms", 0)),
+                    _approve_fn=lambda rid=req_id: self._respond_pairing_request(rid, True),
+                    _reject_fn=lambda rid=req_id: self._respond_pairing_request(rid, False),
+                )
+                with self._lock:
+                    if expected_gen is not None and self._connect_gen != expected_gen:
+                        return
+                    listeners = list(self._pairing_request_listeners)
+                for fn in listeners:
+                    try:
+                        fn(req)
+                    except Exception as exc:
+                        self._warn_callback_error("on_pairing_request", exc)
         elif event == "peer_online":
             peer = PeerInfo.from_dict(msg["peer"])
             with self._lock:
@@ -1231,16 +2097,26 @@ class ControlConnection:
                     return
                 any_listeners = list(self._any_msg_listeners)
                 ch_listeners = list(self._msg_listeners.get(incoming.channel, []))
-            for fn in any_listeners:
-                try:
-                    fn(incoming)
-                except Exception as exc:
-                    self._warn_callback_error("on_any_message", exc)
-            for fn in ch_listeners:
-                try:
-                    fn(incoming)
-                except Exception as exc:
-                    self._warn_callback_error(f"on_message({incoming.channel})", exc)
+                if not any_listeners and not ch_listeners:
+                    return
+                if self._message_count >= 1024 or self._message_bytes + len(incoming.bytes) > 16 * 1024 * 1024:
+                    self._message_rejections += 1
+                    return
+                # Global observers retain arrival order. Channel-only subscribers
+                # can run independently, with order preserved per sender/channel.
+                key = (self._connect_gen,) if any_listeners else (self._connect_gen, incoming.src, incoming.channel)
+                queue = self._messages.get(key)
+                if queue is None:
+                    queue = self._messages[key] = deque()
+                    self._ready_messages.append(key)
+                queue.append((incoming, any_listeners, ch_listeners))
+                self._message_count += 1
+                self._message_bytes += len(incoming.bytes)
+                start = bool(self._ready_messages) and self._message_workers < 4
+                if start:
+                    self._message_workers += 1
+            if start:
+                threading.Thread(target=self._deliver_messages, daemon=True).start()
         elif event == "request":
             enc = str(msg.get("payload_encoding", "utf8"))
             payload = _decode_inbound(str(msg.get("payload", "")), enc)
@@ -1256,12 +2132,25 @@ class ControlConnection:
                     return
                 handler = self._req_handlers.get(incoming_req.channel)
                 ws = self._ws
+                accepted = handler is not None and ws is not None and self._request_slots.acquire(blocking=False)
+                if accepted:
+                    self._request_stops.add(incoming_req.cancelled)
             if handler is not None and ws is not None:
-                threading.Thread(
-                    target=self._run_request_handler,
-                    args=(ws, handler, incoming_req),
-                    daemon=True,
-                ).start()
+                if not accepted:
+                    ws.send_text(json.dumps({"action": "respond", "req_id": incoming_req.req_id, "dst": incoming_req.src,
+                                             "ch": incoming_req.channel, "ok": False, "err_code": "QUEUE_FULL",
+                                             "err_msg": "Too many active request handlers"}))
+                    return
+
+                def run_request() -> None:
+                    try:
+                        self._run_request_handler(ws, handler, incoming_req)
+                    finally:
+                        with self._lock:
+                            self._request_stops.discard(incoming_req.cancelled)
+                        self._request_slots.release()
+
+                threading.Thread(target=run_request, daemon=True).start()
         elif event == "stream_open":
             sid = msg.get("stream_id")
             if not isinstance(sid, int) or sid <= 0 or sid % 2:
@@ -1279,6 +2168,10 @@ class ControlConnection:
                 stream.reject(f"no stream handler registered for channel '{ch}'")
                 return
 
+            if not self._stream_slots.acquire(blocking=False):
+                stream.reject("Too many active stream handlers")
+                return
+
             def _run_stream() -> None:
                 try:
                     handler(stream)
@@ -1287,8 +2180,11 @@ class ControlConnection:
                     if not stream.is_finished:
                         stream.cancel("stream handler raised")
                 finally:
-                    if not stream.is_finished:
-                        stream.cancel("stream handler returned before EOF")
+                    try:
+                        if not stream.is_finished:
+                            stream.cancel("stream handler returned before EOF")
+                    finally:
+                        self._stream_slots.release()
 
             threading.Thread(target=_run_stream, daemon=True).start()
         elif event == "stream_close":
@@ -1313,7 +2209,11 @@ class ControlConnection:
         req: IncomingRequest,
     ) -> None:
         try:
+            if req.cancelled.is_set():
+                return
             result = handler(req)
+            if req.cancelled.is_set():
+                return
             enc, raw = _encode_outbound(result)
             try:
                 ws.send_text(

@@ -20,6 +20,7 @@ final class ApiContractTests: XCTestCase {
         XCTAssertEqual(Target.pc, "pc")
         XCTAssertEqual(Target.all, "*")
         XCTAssertEqual(TransportKind.adb.priority, 100)
+        XCTAssertEqual(TransportKind.aoa.priority, 90)
         XCTAssertEqual(TransportKind.usbmux.priority, 100)
         XCTAssertEqual(TransportKind.lan.priority, 50)
         XCTAssertEqual(TransportKind.relay.priority, 10)
@@ -41,7 +42,8 @@ final class ApiContractTests: XCTestCase {
         XCTAssertEqual(Payload.of("abc").text, "abc")
         XCTAssertEqual(Payload.of(Data([1, 2, 3])).size, 3)
         XCTAssertEqual(defaultStreamChunkSize, 64 * 1024)
-        XCTAssertEqual(ProtocolConstants.sdkVersion, "0.3.0")
+        // check_versions.py compares this value to VERSION in the full checkout.
+        XCTAssertFalse(ProtocolConstants.sdkVersion.isEmpty)
         XCTAssertEqual(ProtocolConstants.capReliableFailover, "reliable_failover")
 
         // Subscription default-arg symmetry with ConnektClientNoOp.Subscription.
@@ -67,61 +69,67 @@ final class ApiContractTests: XCTestCase {
         XCTAssertNil(cfg.appId)
         cfg.appId = "  com.example.productA\n"
         XCTAssertEqual(cfg.appId, "com.example.productA")
-        XCTAssertEqual(cfg.usbPortRange, 34191...34200)
+        XCTAssertEqual(cfg.effectiveUsbPortRange, 34191...34200)
         cfg.appId = "\u{e9}"
-        XCTAssertEqual(cfg.usbPortRange, 33388...33397)
+        XCTAssertEqual(cfg.effectiveUsbPortRange, 33388...33397)
         cfg.appId = "e\u{301}"
-        XCTAssertEqual(cfg.usbPortRange, 31606...31615)
+        XCTAssertEqual(cfg.effectiveUsbPortRange, 31606...31615)
         cfg.appId = "\u{200B}"
         XCTAssertFalse(appIdsMatch(cfg.appId, nil))
         cfg.appId = " \t "
         XCTAssertNil(cfg.appId)
-        XCTAssertEqual(cfg.usbPortRange, 19530...19539)
-        cfg.usbPortRange = 19530...19539
+        XCTAssertEqual(cfg.effectiveUsbPortRange, 19530...19539)
+        cfg.advanced.usbPortRange = 19530...19539
         cfg.appId = "com.example.productB"
-        XCTAssertEqual(cfg.usbPortRange, 19530...19539)
+        XCTAssertEqual(cfg.effectiveUsbPortRange, 19530...19539)
     }
 
     func testConfigDefaultsCoverAllFieldsIncludingReliableFailoverKnobs() {
         var cfg = ConnektConfig()
-        XCTAssertTrue(cfg.enableUsb)
-        XCTAssertEqual(cfg.usbPortRange, 19530...19539)
-        XCTAssertFalse(cfg.enableLan)
-        XCTAssertEqual(cfg.lanAutoSwitch, .hotStandby)
-        XCTAssertNil(cfg.lanServerUrl)
-        XCTAssertTrue(cfg.enableLanDiscovery)
-        XCTAssertTrue(cfg.rememberLastLanUrl)
+        XCTAssertNil(cfg.transports)
+        XCTAssertTrue(cfg.allowUsb)
+        XCTAssertTrue(cfg.allowLan)
+        XCTAssertTrue(cfg.pairingRequired)
+        XCTAssertEqual(cfg.pairingMethods, [.usb, .code, .approval])
+        XCTAssertNil(cfg.lan)
+        XCTAssertNil(cfg.pairing)
         XCTAssertNil(cfg.appName)
-        XCTAssertEqual(cfg.maxReconnectDelayMs, 5_000)
-        XCTAssertEqual(cfg.handshakeTimeoutMs, 5_000)
-        XCTAssertEqual(cfg.defaultRequestTimeoutMs, 5_000)
-        XCTAssertEqual(cfg.readTimeoutMs, 35_000)
-        XCTAssertEqual(cfg.sessionResumeTimeoutMs, 10_000)
-        XCTAssertEqual(cfg.replayMaxBytes, 4 * 1024 * 1024)
-        XCTAssertEqual(cfg.ackStallTimeoutMs, 800)
+        XCTAssertEqual(cfg.requestTimeoutMs, 5_000)
+        XCTAssertNil(cfg.advanced.usbPortRange)
+        XCTAssertEqual(cfg.effectiveUsbPortRange, 19530...19539)
+        XCTAssertTrue(cfg.advanced.enableLanDiscovery)
+        XCTAssertTrue(cfg.advanced.rememberLastLanUrl)
+        XCTAssertEqual(cfg.advanced.maxReconnectDelayMs, 5_000)
+        XCTAssertEqual(cfg.advanced.handshakeTimeoutMs, 5_000)
+        XCTAssertEqual(cfg.advanced.readTimeoutMs, 35_000)
+        XCTAssertEqual(cfg.advanced.sessionResumeTimeoutMs, 10_000)
+        XCTAssertEqual(cfg.advanced.replayMaxBytes, 4 * 1024 * 1024)
+        XCTAssertEqual(cfg.advanced.ackStallTimeoutMs, 800)
 
         // Verify every single field is publicly mutable.
-        cfg.enableUsb = false
-        cfg.usbPortRange = 19540...19549
-        cfg.enableLan = true
-        cfg.lanAutoSwitch = .onUsbDisconnect
-        cfg.lanServerUrl = "ws://127.0.0.1:9527/ws"
-        cfg.enableLanDiscovery = false
-        cfg.rememberLastLanUrl = false
+        cfg.transports = [.lan]
+        cfg.lan = LanConfig(url: "ws://127.0.0.1:9527/ws")
+        cfg.pairing = PairingConfig(mode: .optional)
         cfg.appName = "ParityApp"
-        cfg.maxReconnectDelayMs = 2_000
-        cfg.handshakeTimeoutMs = 3_000
-        cfg.defaultRequestTimeoutMs = 4_000
-        cfg.readTimeoutMs = 15_000
-        cfg.sessionResumeTimeoutMs = 12_000
-        cfg.replayMaxBytes = 2 * 1024 * 1024
-        cfg.ackStallTimeoutMs = 1_200
-        cfg.logger = SilentTestLogger()
+        cfg.requestTimeoutMs = 4_000
+        cfg.advanced.usbPortRange = 19540...19549
+        cfg.advanced.enableLanDiscovery = false
+        cfg.advanced.rememberLastLanUrl = false
+        cfg.advanced.maxReconnectDelayMs = 2_000
+        cfg.advanced.handshakeTimeoutMs = 3_000
+        cfg.advanced.readTimeoutMs = 15_000
+        cfg.advanced.sessionResumeTimeoutMs = 12_000
+        cfg.advanced.replayMaxBytes = 2 * 1024 * 1024
+        cfg.advanced.ackStallTimeoutMs = 1_200
+        cfg.advanced.logger = SilentTestLogger()
 
-        XCTAssertEqual(cfg.sessionResumeTimeoutMs, 12_000)
-        XCTAssertEqual(cfg.replayMaxBytes, 2 * 1024 * 1024)
-        XCTAssertEqual(cfg.ackStallTimeoutMs, 1_200)
-        XCTAssertEqual(cfg.lanAutoSwitch, .onUsbDisconnect)
+        XCTAssertFalse(cfg.allowUsb)
+        XCTAssertTrue(cfg.allowLan)
+        XCTAssertFalse(cfg.pairingRequired)
+        XCTAssertEqual(cfg.pairingMethods, [.code, .approval])
+        XCTAssertEqual(cfg.advanced.sessionResumeTimeoutMs, 12_000)
+        XCTAssertEqual(cfg.advanced.replayMaxBytes, 2 * 1024 * 1024)
+        XCTAssertEqual(cfg.advanced.ackStallTimeoutMs, 1_200)
     }
 
     func testPreStartListenerRegistrationAndLifecycle() async {
@@ -145,13 +153,13 @@ final class ApiContractTests: XCTestCase {
         XCTAssertFalse(ch.postTo(["p1"], Payload.of("hello")))
 
         let client = ConnektClient.start { cfg in
-            XCTAssertTrue(cfg.enableUsb)
-            XCTAssertFalse(cfg.enableLan)
-            XCTAssertEqual(cfg.usbPortRange, 19530...19539)
+            XCTAssertTrue(cfg.allowUsb)
+            XCTAssertTrue(cfg.allowLan)
+            XCTAssertEqual(cfg.effectiveUsbPortRange, 19530...19539)
             cfg.appName = "DemoIOS"
-            cfg.sessionResumeTimeoutMs = 8_000
-            cfg.replayMaxBytes = 1024 * 1024
-            cfg.ackStallTimeoutMs = 600
+            cfg.advanced.sessionResumeTimeoutMs = 8_000
+            cfg.advanced.replayMaxBytes = 1024 * 1024
+            cfg.advanced.ackStallTimeoutMs = 600
         }
         XCTAssertEqual(ConnektClient.state, .connecting)
         XCTAssertEqual(client.peerId, ConnektClient.peerId)
@@ -202,15 +210,24 @@ final class ApiContractTests: XCTestCase {
     func testAllStateAndPeerObserversFinishWhenClientIsReleased() async {
         var client: ConnektClient? = ConnektClient()
         let finished = expectation(description: "Observers finish when the client is released")
-        finished.expectedFulfillmentCount = 4
+        finished.expectedFulfillmentCount = 6
         var consumers: [Task<Void, Never>] = []
         for _ in 0..<2 {
             let states = client!.stateStream
+            let connections = client!.connectionStream
             let peers = client!.peersStream
             consumers.append(Task {
                 var snapshots: [ConnectionState] = []
                 for await state in states { snapshots.append(state) }
                 XCTAssertEqual(snapshots, [.disconnected])
+                finished.fulfill()
+            })
+            consumers.append(Task {
+                var snapshots: [ConnectionInfo] = []
+                for await info in connections { snapshots.append(info) }
+                XCTAssertEqual(snapshots.count, 1)
+                XCTAssertEqual(snapshots.first?.status, "disconnected")
+                XCTAssertEqual(snapshots.first?.reason, "disconnected")
                 finished.fulfill()
             })
             consumers.append(Task {
@@ -223,5 +240,48 @@ final class ApiContractTests: XCTestCase {
         client = nil
         await fulfillment(of: [finished], timeout: 0.5)
         for consumer in consumers { consumer.cancel() }
+    }
+
+    func testClosureInitializerAndConnectionStreamEmitTransitions() async {
+        let client = ConnektClient { cfg in
+            cfg.appId = "closure-init-test"
+            cfg.transports = [.lan]
+            cfg.advanced.enableLanDiscovery = false
+            cfg.advanced.rememberLastLanUrl = false
+        }
+        var iterator = client.connectionStream.makeAsyncIterator()
+        let initial = await iterator.next()
+        XCTAssertEqual(initial?.status, "disconnected")
+        XCTAssertEqual(initial?.blocked, ["usb"])
+        XCTAssertEqual(initial?.reason, "disconnected")
+
+        client.start()
+        defer { client.stop() }
+        let started = await iterator.next()
+        XCTAssertEqual(started?.status, "disconnected")
+        XCTAssertEqual(started?.reason, "connecting")
+
+        var staticIterator = ConnektClient.connectionStream.makeAsyncIterator()
+        let staticInitial = await staticIterator.next()
+        XCTAssertNotNil(staticInitial)
+    }
+
+    func testFileReceiptResultEquatableAndOptionsMaxBytesPerSec() {
+        let r1 = FileReceipt(id: "id-1", name: "photo.jpg", size: 1024, sha256: "deadbeef")
+        let r2 = FileReceipt(id: "id-1", name: "photo.jpg", size: 1024, sha256: "deadbeef")
+        XCTAssertEqual(r1, r2)
+
+        let res1 = FileResult(peerId: "peer-1", status: .saved, receipt: r1)
+        let res2 = FileResult(peerId: "peer-1", status: .saved, receipt: r2, error: nil)
+        let resErr = FileResult(peerId: "peer-1", status: .failed, error: ConnektError(.timeout, "timed out"))
+        XCTAssertEqual(res1, res2)
+        XCTAssertNotEqual(res1, resErr)
+        XCTAssertEqual(FileProgress.Stage.sending, .sending)
+
+        var opts = FileSendOptions(maxBytesPerSec: 256 * 1024) { _ in }
+        XCTAssertEqual(opts.maxBytesPerSec, 256 * 1024)
+        opts.maxBytesPerSec = 0
+        XCTAssertEqual(opts.maxBytesPerSec, 0)
+        XCTAssertNil(FileSendOptions().maxBytesPerSec)
     }
 }

@@ -254,10 +254,12 @@ test("Protocol: malformed frames and header errors throw structured ConnektError
 test("Peer protocol handling: logs diagnostic warnings on malformed frames and remains operational for v1/v2 replies", async () => {
   const adapter = new MockPeerAdapter();
   const peer = new ConnektClient({
-    url: "ws://mock/ws",
-    persistIdentity: false,
-    autoReconnect: false,
-    transportAdapter: adapter,
+    lan: { url: "ws://mock/ws" },
+    advanced: {
+      persistIdentity: false,
+      autoReconnect: false,
+      transportAdapter: adapter,
+    },
   });
 
   const warnings: string[] = [];
@@ -362,15 +364,17 @@ test("8A: ConnektClientOptions.onProtocolError receives malformed frame errors a
   const captured: ConnektError[] = [];
   let shouldThrow = false;
   const peer = new ConnektClient({
-    url: "ws://mock/ws",
-    persistIdentity: false,
-    autoReconnect: false,
-    transportAdapter: adapter,
-    onProtocolError: (err) => {
-      captured.push(err);
-      if (shouldThrow) {
-        throw new Error("user callback exploded");
-      }
+    lan: { url: "ws://mock/ws" },
+    advanced: {
+      persistIdentity: false,
+      autoReconnect: false,
+      transportAdapter: adapter,
+      onProtocolError: (err) => {
+        captured.push(err);
+        if (shouldThrow) {
+          throw new Error("user callback exploded");
+        }
+      },
     },
   });
 
@@ -445,7 +449,7 @@ test("Peer only delivers messages, requests and streams after a matching handsha
   ] as const) {
     const adapter = new MockPeerAdapter();
     const peer = new ConnektClient({
-      appId: "alpha", autoReconnect: false, persistIdentity: false, transportAdapter: adapter,
+      appId: "alpha", advanced: { autoReconnect: false, persistIdentity: false, transportAdapter: adapter },
     });
     t.after(() => peer.disconnect());
     const seen: string[] = [];

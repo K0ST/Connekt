@@ -1,7 +1,11 @@
 package dev.mobra.connekt.transport
 
+import dev.mobra.connekt.AdvancedConfig
 import dev.mobra.connekt.ConnektConfig
-import dev.mobra.connekt.LanAutoSwitch
+import dev.mobra.connekt.LanConfig
+import dev.mobra.connekt.PairingConfig
+import dev.mobra.connekt.PairingMode
+import dev.mobra.connekt.Transport
 import dev.mobra.connekt.internal.LanEndpointStore
 import dev.mobra.connekt.shouldStartLanImmediately
 import dev.mobra.connekt.protocol.HelloAckHeader
@@ -17,12 +21,25 @@ import org.junit.Test
 class LanAutoSwitchTest {
 
     @Test
-    fun disablingAutomaticLanIgnoresDiscoveryAndCachedEndpoints() {
-        val off = ConnektConfig(enableLan = true, lanAutoSwitch = LanAutoSwitch.OFF)
-        assertFalse(off.shouldStartLanImmediately)
-        assertFalse(off.copy(enableAdb = false).shouldStartLanImmediately)
-        assertTrue(off.copy(lanServerUrl = "ws://host/ws").shouldStartLanImmediately)
-        assertTrue(off.copy(lanAutoSwitch = LanAutoSwitch.HOT_STANDBY).shouldStartLanImmediately)
+    fun lanStartsOnlyWhenAllowedAndAppIdDerivesExpectedUsbPort() {
+        val usbOnly = ConnektConfig(transports = listOf(Transport.USB))
+        assertFalse(usbOnly.shouldStartLanImmediately)
+        assertTrue(ConnektConfig().shouldStartLanImmediately)
+        assertTrue(ConnektConfig(transports = listOf(Transport.LAN)).shouldStartLanImmediately)
+        assertTrue(
+            ConnektConfig(
+                lan = LanConfig(url = "ws://host/ws"),
+                pairing = PairingConfig(mode = PairingMode.OPTIONAL),
+            ).shouldStartLanImmediately,
+        )
+        assertEquals(19527, ConnektConfig().effectiveAdbPort)
+        assertEquals(63153, ConnektConfig(appId = "  com.example.a  ").effectiveAdbPort)
+        assertEquals(36962, ConnektConfig(appId = "com.example.b").effectiveAdbPort)
+        assertEquals(30945, ConnektConfig(appId = "\u4f60\u597d").effectiveAdbPort)
+        assertEquals(
+            19527,
+            ConnektConfig(appId = "com.example.a", advanced = AdvancedConfig(adbReversePort = 19527)).effectiveAdbPort,
+        )
     }
 
     @Test

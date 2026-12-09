@@ -13,47 +13,89 @@ object Connekt {
     private val disconnectedState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
 
     class ConfigBuilder {
-        var enableAdb: Boolean = true
         var appId: String? = null
-        private var explicitAdbPort: Int? = null
-        var adbReversePort: Int
-            get() = explicitAdbPort ?: defaultAdbPort(appId)
-            set(value) { explicitAdbPort = value }
-        var enableLan: Boolean = false
-        var lanAutoSwitch: LanAutoSwitch = LanAutoSwitch.HOT_STANDBY
-        var lanServerUrl: String? = null
-        var enableLanDiscovery: Boolean = true
-        var rememberLastLanUrl: Boolean = true
-        var lanDiscoveryPort: Int = 19528
         var appName: String? = null
-        var maxReconnectDelayMs: Long = 5_000L
-        var handshakeTimeoutMs: Long = 5_000L
-        var defaultRequestTimeoutMs: Long = 5_000L
-        var readTimeoutMs: Int = 35_000
-        var sessionResumeTimeoutMs: Long = 10_000L
-        var replayMaxBytes: Int = 4 * 1024 * 1024
-        var ackStallTimeoutMs: Long = 800L
-        var logger: ConnektLogger = AndroidConnektLogger
+        var transports: List<Transport>? = null
+        var lan: LanConfig? = null
+        var pairing: PairingConfig? = null
+        var usb: UsbConfig? = null
+        var requestTimeoutMs: Long = 5_000L
+        var advanced: AdvancedConfig = AdvancedConfig()
+
+        class LanBuilder {
+            var url: String? = null
+            internal fun build() = LanConfig(url = url)
+        }
+
+        class PairingBuilder {
+            var mode: PairingMode = PairingMode.REQUIRED
+            var methods: List<PairingMethod>? = null
+            internal fun build() = PairingConfig(mode = mode, methods = methods)
+        }
+
+        class UsbBuilder {
+            var mode: UsbMode = UsbMode.AUTO
+            var accessory: UsbAccessoryIdentity = UsbAccessoryIdentity()
+            internal fun build() = UsbConfig(mode = mode, accessory = accessory)
+        }
+
+        class AdvancedBuilder {
+            var adbReversePort: Int? = null
+            var lanDiscoveryPort: Int = 19528
+            var enableLanDiscovery: Boolean = true
+            var rememberLastLanUrl: Boolean = true
+            var maxReconnectDelayMs: Long = 5_000L
+            var handshakeTimeoutMs: Long = 5_000L
+            var readTimeoutMs: Int = 35_000
+            var sessionResumeTimeoutMs: Long = 10_000L
+            var replayMaxBytes: Int = 4 * 1024 * 1024
+            var ackStallTimeoutMs: Long = 800L
+            var maxTransferBytesPerSec: Long = 0L
+            var maxReorderBufferBytes: Long = 8L * 1024L * 1024L
+            var logger: ConnektLogger = AndroidConnektLogger
+
+            internal fun build() = AdvancedConfig(
+                adbReversePort = adbReversePort,
+                lanDiscoveryPort = lanDiscoveryPort,
+                enableLanDiscovery = enableLanDiscovery,
+                rememberLastLanUrl = rememberLastLanUrl,
+                maxReconnectDelayMs = maxReconnectDelayMs,
+                handshakeTimeoutMs = handshakeTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                sessionResumeTimeoutMs = sessionResumeTimeoutMs,
+                replayMaxBytes = replayMaxBytes,
+                ackStallTimeoutMs = ackStallTimeoutMs,
+                maxTransferBytesPerSec = maxTransferBytesPerSec,
+                maxReorderBufferBytes = maxReorderBufferBytes,
+                logger = logger,
+            )
+        }
+
+        fun lan(configure: LanBuilder.() -> Unit) {
+            lan = LanBuilder().apply(configure).build()
+        }
+
+        fun pairing(configure: PairingBuilder.() -> Unit) {
+            pairing = PairingBuilder().apply(configure).build()
+        }
+
+        fun usb(configure: UsbBuilder.() -> Unit) {
+            usb = UsbBuilder().apply(configure).build()
+        }
+
+        fun advanced(configure: AdvancedBuilder.() -> Unit) {
+            advanced = AdvancedBuilder().apply(configure).build()
+        }
 
         fun build(): ConnektConfig = ConnektConfig(
-            enableAdb = enableAdb,
             appId = appId,
-            adbReversePort = explicitAdbPort,
-            enableLan = enableLan,
-            lanAutoSwitch = lanAutoSwitch,
-            lanServerUrl = lanServerUrl,
-            enableLanDiscovery = enableLanDiscovery,
-            rememberLastLanUrl = rememberLastLanUrl,
-            lanDiscoveryPort = lanDiscoveryPort,
             appName = appName,
-            maxReconnectDelayMs = maxReconnectDelayMs,
-            handshakeTimeoutMs = handshakeTimeoutMs,
-            defaultRequestTimeoutMs = defaultRequestTimeoutMs,
-            readTimeoutMs = readTimeoutMs,
-            sessionResumeTimeoutMs = sessionResumeTimeoutMs,
-            replayMaxBytes = replayMaxBytes,
-            ackStallTimeoutMs = ackStallTimeoutMs,
-            logger = logger,
+            transports = transports,
+            lan = lan,
+            pairing = pairing,
+            usb = usb,
+            requestTimeoutMs = requestTimeoutMs,
+            advanced = advanced,
         )
     }
 
@@ -61,7 +103,7 @@ object Connekt {
     @JvmOverloads
     fun init(
         context: Context,
-        config: ConnektConfig = ConnektConfig(),
+        config: ConnektConfig? = null,
         extraTransports: List<TransportClient> = emptyList(),
     ): ConnektClient = ConnektClient.init(context, config, extraTransports)
 
@@ -81,6 +123,10 @@ object Connekt {
     val isConnected: Boolean = false
 
     @JvmStatic
+    val connection: ConnectionInfo
+        get() = ConnektClient.getInstance()?.connection ?: ConnectionInfo()
+
+    @JvmStatic
     val state: StateFlow<ConnectionState> = disconnectedState
 
     @JvmStatic
@@ -94,4 +140,21 @@ object Connekt {
 
     @JvmStatic
     fun onAnyMessage(listener: (IncomingMessage) -> Unit): Subscription = Subscription {}
+
+    @JvmStatic
+    fun onConnectionChanged(listener: (ConnectionInfo) -> Unit): Subscription = Subscription {}
+
+    suspend fun discoverHubs(timeoutMs: Long = 2_500L): List<DiscoveredHubInfo> = emptyList()
+
+    suspend fun pairWithCode(
+        codeOrQr: String,
+        target: DiscoveredHubInfo? = null,
+        timeoutMs: Long = 15_000L,
+    ): PairedHub = throw ConnektException(ErrorCode.PEER_OFFLINE, "Connekt no-op SDK is active")
+
+    suspend fun requestPairing(
+        hub: DiscoveredHubInfo,
+        onVerificationCode: ((String) -> Unit)? = null,
+        timeoutMs: Long = 65_000L,
+    ): PairedHub = throw ConnektException(ErrorCode.PEER_OFFLINE, "Connekt no-op SDK is active")
 }

@@ -58,6 +58,21 @@ pub enum ConnektError {
     #[error("Invalid argument: {0}")]
     InvalidArgument(String),
 
+    #[error("File rejected: {0}")]
+    FileRejected(String),
+
+    #[error("File transfer cancelled")]
+    FileCancelled,
+
+    #[error("QUEUE_FULL: too many file transfers waiting")]
+    FileQueueFull,
+
+    #[error("CONFIRMATION_UNKNOWN: could not confirm the save of file '{0}'")]
+    ConfirmationUnknown(String),
+
+    #[error("File transfer failed: {0}")]
+    FileTransfer(String),
+
     #[error("Connection or hub closed")]
     Closed,
 }

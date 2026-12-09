@@ -11,11 +11,11 @@ import { spawnDaemon } from "../src/sidecar.ts";
 async function setup(t: TestContext) {
   const hub = await spawnDaemon({
     binaryPath: fileURLToPath(new URL("../../../server/target/debug/connekt-hub", import.meta.url)),
-    noAdb: true, noUsbmux: true, noUdpDiscovery: true, noBonjour: true,
+    transports: ["lan"], enableUdpDiscovery: false, enableBonjour: false,
   });
   const links = [new BrowserWsAdapter(), new BrowserWsAdapter(), new BrowserWsAdapter()];
   const peers = links.map((transportAdapter) => new ConnektClient({
-    packageName: "test.mesh", persistIdentity: false, maxReconnectDelayMs: 100, transportAdapter,
+    packageName: "test.mesh", advanced: { persistIdentity: false, maxReconnectDelayMs: 100, transportAdapter },
   }));
   const observer = new HubControl({ baseUrl: hub.ready.http_url });
   t.after(async () => {
@@ -180,4 +180,24 @@ test("Python and a Web peer exchange a binary stream and a nested request", { ti
   await promisify(execFile)("python3", ["-B", script, url, peer.peerId], {
     env: { ...process.env, PYTHONPATH: pythonSdk }, timeout: 15_000,
   });
+});
+
+test("the Hub confirms request, stream and file registration for its actual owner", async t => {
+  const hub = await spawnDaemon({
+    binaryPath: fileURLToPath(new URL("../../../server/target/debug/connekt-hub", import.meta.url)),
+    transports: ["lan"], enableBonjour: false, enableUdpDiscovery: false,
+  });
+  const second = new HubControl({ baseUrl: hub.ready.http_url, token: hub.ready.auth_token });
+  t.after(async () => { second.close(); await hub.stop(); });
+  await second.connect();
+  const first = hub.client.channel("ownership"), other = second.channel("ownership");
+  const holder = first.onFile(file => file.reject());
+  await first.waitForRegistration("file", 1000);
+  const duplicate = other.onFile(file => file.reject());
+  await assert.rejects(other.waitForRegistration("file", 1000), {code: "NO_HANDLER"});
+  duplicate.cancel();
+  holder.cancel();
+  await assert.rejects(first.waitForRegistration("file", 1000), {code: "NO_HANDLER"});
+  other.onFile(file => file.reject());
+  await other.waitForRegistration("file", 1000);
 });

@@ -31,6 +31,8 @@ async fn hello(
         header["caps"] = json!([CAP_RELIABLE_FAILOVER]);
     }
     let meta = ConnectionMeta {
+        adb_pairing: false,
+        wired_usb: false,
         transport,
         serial: None,
         remote_addr: None,

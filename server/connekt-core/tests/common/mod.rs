@@ -88,6 +88,7 @@ pub struct PipeHandle {
     pub blocked: Arc<AtomicBool>,
     pub gate: Arc<Notify>,
     pub ack: HelloAckHeader,
+    pub ack_json: serde_json::Value,
 }
 
 impl PipeHandle {
@@ -102,10 +103,13 @@ impl PipeHandle {
 }
 
 pub struct ConnectOpts<'a> {
+    /// Extra or deliberately malformed fields for handshake negotiation tests.
+    pub hello_fields: Option<serde_json::Value>,
     pub peer_id: &'a str,
     pub session_id: &'a str,
     pub transport: TransportKind,
     pub reliable: bool,
+    pub unverified_usb: bool,
     pub last_rx_seq: u64,
     pub blackhole_after: Option<usize>,
     pub fail_after_blackhole: Option<usize>,
@@ -116,6 +120,8 @@ pub struct ConnectOpts<'a> {
 impl<'a> ConnectOpts<'a> {
     pub fn reliable(peer_id: &'a str, session_id: &'a str, transport: TransportKind) -> Self {
         Self {
+            hello_fields: None,
+            unverified_usb: false,
             peer_id,
             session_id,
             transport,
@@ -130,6 +136,8 @@ impl<'a> ConnectOpts<'a> {
 
     pub fn legacy(peer_id: &'a str, transport: TransportKind) -> Self {
         Self {
+            hello_fields: None,
+            unverified_usb: false,
             peer_id,
             session_id: "",
             transport,
@@ -164,6 +172,8 @@ pub async fn start_handshake_with_opts(
 
     let conn = InboundConnection {
         meta: ConnectionMeta {
+            adb_pairing: !opts.unverified_usb && opts.transport == TransportKind::Adb,
+            wired_usb: opts.transport.is_usb() && !opts.unverified_usb,
             transport: opts.transport.clone(),
             serial: if opts.transport == TransportKind::Adb {
                 Some("SER-USB-01".into())
@@ -207,7 +217,12 @@ pub async fn start_handshake_with_opts(
             vec![]
         },
         last_rx_seq: opts.last_rx_seq,
+        stream_rx_seqs: Default::default(),
     };
+    let mut hello = serde_json::to_value(hello).unwrap();
+    if let Some(serde_json::Value::Object(fields)) = opts.hello_fields {
+        hello.as_object_mut().unwrap().extend(fields);
+    }
     let hello_frame =
         Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).expect("encode hello");
     write_frame(&mut client_side, &hello_frame)
@@ -249,6 +264,7 @@ pub async fn connect_pipe(hub: &ConnektHub, opts: ConnectOpts<'_>) -> PipeHandle
         blocked,
         gate,
         ack,
+        ack_json: ack_frame.parse_header().unwrap(),
     }
 }
 

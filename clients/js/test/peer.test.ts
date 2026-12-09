@@ -15,7 +15,10 @@ import {
   Payload as PeerPayload,
   resolveHubUrl,
   Target as PeerTarget,
+  type ConnectionInfo,
   type IncomingMessage,
+  type PeerTransportAdapter,
+  type PeerTransportCallbacks,
 } from "../src/client.ts";
 import {
   decodeFrame,
@@ -78,7 +81,7 @@ test("H5 Peer offline guards and URL resolution work cleanly before connect()", 
   assert.strictEqual(resolveHubUrl(" ws://192.168.1.10:9527/ws "), "ws://192.168.1.10:9527/ws");
   assert.strictEqual(resolveHubUrl(), null);
 
-  const peer = new ConnektClient({ persistIdentity: false });
+  const peer = new ConnektClient({ advanced: { persistIdentity: false } });
   const ch = peer.channel("chat");
   assert.strictEqual(peer.isConnected, false);
   assert.deepEqual(peer.state, { status: "disconnected" });
@@ -100,17 +103,18 @@ test("H5 Peer offline guards and URL resolution work cleanly before connect()", 
 test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob streams", async () => {
   const daemon = await spawnDaemon({
     binaryPath: DAEMON_BIN,
-    noAdb: true,
-    noUsbmux: true,
-    noUdpDiscovery: true,
-    noBonjour: true,
+    transports: ["lan"],
+    enableUdpDiscovery: false,
+    enableBonjour: false,
   });
 
   const peerB = new ConnektClient({
     appName: "WebPeerB",
     packageName: "test.h5.b",
-    persistIdentity: false,
-    autoReconnect: false,
+    advanced: {
+      persistIdentity: false,
+      autoReconnect: false,
+    },
   });
 
   // Register singleton handlers BEFORE Connekt.connect() to verify pre-connect preservation!
@@ -163,11 +167,13 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
   try {
     // Connect both H5 Peers (singleton Connekt + standalone peerB) to real connekt-hub /ws
     await Connekt.connect({
-      url: daemon.ready.device_ws_url,
+      lan: { url: daemon.ready.device_ws_url },
       appName: "WebPeerA",
       packageName: "test.h5.a",
-      persistIdentity: false,
-      autoReconnect: false,
+      advanced: {
+        persistIdentity: false,
+        autoReconnect: false,
+      },
     });
     await peerB.connect(daemon.ready.device_ws_url);
 
@@ -304,12 +310,12 @@ test("End-to-end: H5 Peers <-> PC Control DATA, P2P RPC, and 0-RTT binary Blob s
 
 test("Named and default Hubs isolate requests, broadcasts and control clients", async () => {
   const start = (appId?: string) => spawnDaemon({
-    appId, binaryPath: DAEMON_BIN, noAdb: true, noUsbmux: true, noUdpDiscovery: true, noBonjour: true,
+    appId, binaryPath: DAEMON_BIN, transports: ["lan"], enableUdpDiscovery: false, enableBonjour: false,
   });
   const ids = ["alpha + one", "beta", ""];
   const hubs: Awaited<ReturnType<typeof start>>[] = [];
   const peers = ids.map((appId) => new ConnektClient({
-    appId: appId || undefined, persistIdentity: false, autoReconnect: false,
+    appId: appId || undefined, advanced: { persistIdentity: false, autoReconnect: false },
   }));
   const received: string[][] = ids.map(() => []);
   try {
@@ -325,7 +331,7 @@ test("Named and default Hubs isolate requests, broadcasts and control clients", 
       assert.equal(await hub.client.channel("notice").broadcast(String(i)), 1);
       assert.equal((await peers[i].channel("same").request("hello")).text, `${i}:hello`);
       for (const id of ids.filter((id) => id !== ids[i])) {
-        const wrong = new ConnektClient({ appId: id, autoReconnect: false, persistIdentity: false });
+        const wrong = new ConnektClient({ appId: id, advanced: { autoReconnect: false, persistIdentity: false } });
         const control = new HubControl({ baseUrl: hub.ready.http_url, appId: id });
         try {
           await assert.rejects(wrong.connect(hub.ready.device_ws_url));
@@ -344,4 +350,83 @@ test("Named and default Hubs isolate requests, broadcasts and control clients", 
     peers.forEach((p) => p.disconnect());
     await Promise.all(hubs.map((hub) => hub.stop()));
   }
+});
+
+test("onConnectionChanged emits immediately on subscribe, tracks transitions and recovery, and supports unsub() and cancel()", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  let callbacks: PeerTransportCallbacks | undefined;
+  let open = false;
+  const adapter: PeerTransportAdapter = {
+    kind: "lan",
+    get isOpen() { return open; },
+    async connect(_url, cb) {
+      callbacks = cb;
+      open = true;
+    },
+    disconnect() {
+      open = false;
+    },
+    sendFrame() {},
+    canSend() { return open; },
+  };
+  const client = new ConnektClient({
+    lan: { url: "ws://mock/ws" },
+    advanced: { persistIdentity: false, autoReconnect: true, maxReconnectDelayMs: 5_000, transportAdapter: adapter },
+  });
+  const events: ConnectionInfo[] = [];
+  const throwingUnsub = client.onConnectionChanged(() => {
+    throw new Error("listener error");
+  });
+  const unsub: () => void = client.onConnectionChanged((info) => events.push(info));
+  const subEvents: ConnectionInfo[] = [];
+  const sub = client.onConnectionChanged((info) => subEvents.push(info));
+
+  // Immediate snapshot upon subscription.
+  assert.equal(events.length, 1);
+  assert.equal(events[0].status, "disconnected");
+  assert.equal(events[0].active, null);
+  assert.deepEqual(events[0].blocked, ["usb"]);
+  assert.deepEqual(events[0].paths, []);
+  assert.ok(warn.mock.callCount() >= 1);
+
+  const connecting = client.connect();
+  await new Promise((r) => setTimeout(r, 10));
+  callbacks!.onFrame(
+    encodeFrame(
+      makeFrame({
+        frameType: FrameType.HELLO_ACK,
+        headerObj: { accepted_peer_id: client.peerId, hub_id: "hub-1", heartbeat_interval_ms: 10_000 },
+      }),
+    ),
+  );
+  await connecting;
+
+  // Drop transport while autoReconnect is true -> should transition directly to recovering.
+  open = false;
+  callbacks!.onClose("dropped");
+
+  // Unsubscribe first handle by calling it directly, second via .cancel().
+  throwingUnsub();
+  unsub();
+  unsub(); // idempotent
+  client.disconnect();
+  sub.cancel();
+  sub.cancel(); // idempotent
+
+  assert.deepEqual(events.map((e) => e.status), ["disconnected", "connecting", "connected", "recovering"]);
+  assert.equal(events[2].active, "lan");
+  assert.equal(events[2].paths.length, 1);
+  assert.equal(events[2].paths[0].transport, "lan");
+  assert.equal(events[2].paths[0].healthy, true);
+  assert.equal(events[3].reason, "all_links_lost");
+  assert.deepEqual(events[3].paths, []);
+  assert.deepEqual(subEvents.map((e) => e.status), ["disconnected", "connecting", "connected", "recovering", "disconnected"]);
+
+  // Singleton Connekt facade also emits immediately and unsubscribes cleanly.
+  Connekt.disconnect();
+  const singletonEvents: ConnectionInfo[] = [];
+  const stopSingleton: () => void = Connekt.onConnectionChanged((info) => singletonEvents.push(info));
+  assert.equal(singletonEvents.length, 1);
+  assert.equal(singletonEvents[0].status, "disconnected");
+  stopSingleton();
 });

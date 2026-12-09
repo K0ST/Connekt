@@ -9,6 +9,7 @@ use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -33,6 +34,10 @@ pub struct DiscoveryBeacon {
     pub hub_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lan_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_hub_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairing_methods: Vec<String>,
 }
 
 impl DiscoveryBeacon {
@@ -47,6 +52,8 @@ impl DiscoveryBeacon {
             ws_port,
             hub_name: hub_name.into(),
             lan_urls,
+            pairing_hub_id: None,
+            pairing_methods: Vec::new(),
         }
     }
 }
@@ -166,6 +173,29 @@ pub fn spawn_udp_discovery_for_app(
     shutdown: CancellationToken,
     app_id: &str,
 ) {
+    spawn_discovery(
+        listener,
+        path,
+        hub_name,
+        discovery_port,
+        interval,
+        shutdown,
+        app_id,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_discovery(
+    listener: SocketAddr,
+    path: String,
+    hub_name: String,
+    discovery_port: u16,
+    interval: Duration,
+    shutdown: CancellationToken,
+    app_id: &str,
+    pairing: Option<Arc<crate::pairing::Pairing>>,
+) {
     let app_id = app_id.trim().to_owned();
     let SocketAddr::V4(addr) = listener else {
         return;
@@ -175,16 +205,20 @@ pub fn spawn_udp_discovery_for_app(
         return;
     }
     let ws_port = addr.port();
+    let notify = pairing.as_ref().map(|p| p.discovery_notify());
     tokio::spawn(async move {
         let beacon = || {
-            AppHeader::new(
-                &app_id,
-                DiscoveryBeacon::with_urls(
-                    ws_port,
-                    hub_name.clone(),
-                    bound_lan_ws_urls(listener, &path),
-                ),
-            )
+            let urls = if pairing.is_some() {
+                crate::pairing::secure_urls(listener)
+            } else {
+                bound_lan_ws_urls(listener, &path)
+            };
+            let mut beacon = DiscoveryBeacon::with_urls(ws_port, hub_name.clone(), urls);
+            if let Some(p) = &pairing {
+                beacon.pairing_hub_id = Some(p.id.clone());
+                beacon.pairing_methods = p.active_wireless_methods();
+            }
+            AppHeader::new(&app_id, beacon)
         };
         let broadcasts = || {
             if ip.is_unspecified() {
@@ -220,51 +254,90 @@ pub fn spawn_udp_discovery_for_app(
             return;
         }
 
-        let initial_urls = bound_lan_ws_urls(listener, &path);
-        let initial_brds = broadcasts();
         info!(
             discovery_port,
             ws_port,
             listening_probes,
-            lan_urls = ?initial_urls,
-            broadcast_targets = ?initial_brds,
             "LAN UDP discovery broadcaster started"
         );
 
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut recv_buf = [0u8; 1024];
+        let mut payload = Vec::new();
+        let mut cached_urls: Vec<String> = Vec::new();
+
+        async fn send_broadcast(
+            socket: &UdpSocket,
+            bytes: &[u8],
+            broadcasts: &[std::net::Ipv4Addr],
+            discovery_port: u16,
+        ) {
+            for &brd_ip in broadcasts {
+                let target: SocketAddr = (brd_ip, discovery_port).into();
+                if let Err(err) = socket.send_to(bytes, target).await {
+                    debug!(target = %target, error = %err, "directed UDP discovery send failed");
+                }
+            }
+            let global_target: SocketAddr = ([255, 255, 255, 255], discovery_port).into();
+            if let Err(err) = socket.send_to(bytes, global_target).await {
+                debug!(target = %global_target, error = %err, "global UDP discovery send failed");
+            }
+        }
 
         loop {
+            let wait_notify = async {
+                match &notify {
+                    Some(n) => n.notified().await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             tokio::select! {
                 _ = shutdown.cancelled() => break,
                 _ = ticker.tick() => {
-                    let beacon = beacon();
-                    let Ok(payload) = serde_json::to_vec(&beacon) else {
+                    let built = beacon();
+                    cached_urls = built.header.lan_urls.clone();
+                    payload.clear();
+                    if serde_json::to_writer(&mut payload, &built).is_err() {
+                        payload.clear();
                         continue;
-                    };
-                    // Send to each physical LAN subnet broadcast first (avoids VPN/TUN routing blackholes).
-                    for brd_ip in broadcasts() {
-                        let target: SocketAddr = (brd_ip, discovery_port).into();
-                        if let Err(err) = socket.send_to(&payload, target).await {
-                            debug!(target = %target, error = %err, "directed UDP discovery send failed");
-                        }
                     }
-                    // Also send global limited broadcast as compatibility fallback.
-                    let global_target: SocketAddr = ([255, 255, 255, 255], discovery_port).into();
-                    if let Err(err) = socket.send_to(&payload, global_target).await {
-                        debug!(target = %global_target, error = %err, "global UDP discovery send failed");
-                    }
+                    let addrs = broadcasts();
+                    send_broadcast(&socket, &payload, &addrs, discovery_port).await;
                 }
-                recv_res = socket.recv_from(&mut recv_buf), if listening_probes => {
+                _ = wait_notify => {
+                    let built = beacon();
+                    cached_urls = built.header.lan_urls.clone();
+                    payload.clear();
+                    if serde_json::to_writer(&mut payload, &built).is_err() {
+                        payload.clear();
+                        continue;
+                    }
+                    let addrs = broadcasts();
+                    send_broadcast(&socket, &payload, &addrs, discovery_port).await;
+                }
+                recv_res = socket.recv_from(&mut recv_buf), if listening_probes && !payload.is_empty() => {
                     if let Ok((len, src_addr)) = recv_res {
                         if let Ok(probe) = serde_json::from_slice::<AppHeader<DiscoveryProbe>>(&recv_buf[..len]) {
                             if probe.header.is_valid() && probe.app_id.trim() == app_id {
-                                let beacon = beacon();
-                                if let Ok(payload) = serde_json::to_vec(&beacon) {
+                                // Refresh active pairing_methods on the cached address list without
+                                // re-enumerating network interfaces on every unicast probe.
+                                if let Some(p) = &pairing {
+                                    let mut fresh = DiscoveryBeacon::with_urls(
+                                        ws_port,
+                                        hub_name.clone(),
+                                        cached_urls.clone(),
+                                    );
+                                    fresh.pairing_hub_id = Some(p.id.clone());
+                                    fresh.pairing_methods = p.active_wireless_methods();
+                                    let mut reply = Vec::with_capacity(payload.len() + 32);
+                                    if serde_json::to_writer(&mut reply, &AppHeader::new(&app_id, fresh)).is_ok() {
+                                        let _ = socket.send_to(&reply, src_addr).await;
+                                    }
+                                } else {
                                     let _ = socket.send_to(&payload, src_addr).await;
-                                    debug!(peer = %src_addr, "replied unicast to LAN discovery probe");
                                 }
+                                debug!(peer = %src_addr, "replied unicast to LAN discovery probe");
                             }
                         }
                     }
@@ -275,13 +348,15 @@ pub fn spawn_udp_discovery_for_app(
 }
 
 /// `FrameReader` backed by the read half of a `tokio_tungstenite` WebSocket stream.
-pub struct WsFrameReader {
-    stream: SplitStream<WebSocketStream<TcpStream>>,
+pub struct WsFrameReader<S = TcpStream> {
+    stream: SplitStream<WebSocketStream<S>>,
     max_payload_len: usize,
 }
 
 #[async_trait]
-impl FrameReader for WsFrameReader {
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static> FrameReader
+    for WsFrameReader<S>
+{
     async fn read_frame(&mut self) -> Result<Option<Frame>> {
         loop {
             match self.stream.next().await {
@@ -308,12 +383,14 @@ impl FrameReader for WsFrameReader {
 }
 
 /// `FrameWriter` backed by the write half of a `tokio_tungstenite` WebSocket stream.
-pub struct WsFrameWriter {
-    sink: SplitSink<WebSocketStream<TcpStream>, Message>,
+pub struct WsFrameWriter<S = TcpStream> {
+    sink: SplitSink<WebSocketStream<S>, Message>,
 }
 
 #[async_trait]
-impl FrameWriter for WsFrameWriter {
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static> FrameWriter
+    for WsFrameWriter<S>
+{
     async fn write_frame(&mut self, frame: &Frame) -> Result<()> {
         let encoded = frame.encode()?;
         self.sink
@@ -329,8 +406,10 @@ impl FrameWriter for WsFrameWriter {
 }
 
 /// Wraps an upgraded `tokio_tungstenite` WebSocket stream into an [`InboundConnection`].
-pub fn into_ws_frame_connection(
-    ws: WebSocketStream<TcpStream>,
+pub fn into_ws_frame_connection<
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+>(
+    ws: WebSocketStream<S>,
     meta: ConnectionMeta,
     disconnect: CancellationToken,
 ) -> InboundConnection {
@@ -348,6 +427,7 @@ pub fn into_ws_frame_connection(
 
 /// LAN WebSocket support for Rust apps embedding the Hub.
 pub struct LanWsTransport {
+    local_only: bool,
     app_id: String,
     config: LanWsConfig,
     fixed_listener: bool,
@@ -359,6 +439,7 @@ impl LanWsTransport {
         Self {
             config,
             app_id: String::new(),
+            local_only: false,
             fixed_listener: false,
             listener: None,
         }
@@ -381,6 +462,16 @@ impl Default for LanWsTransport {
 
 #[async_trait]
 impl Transport for LanWsTransport {
+    fn restrict_unpaired_lan(&mut self, allow_unpaired: bool) {
+        self.local_only = !allow_unpaired;
+        if !allow_unpaired {
+            self.config.enable_udp_discovery = false;
+        }
+    }
+    fn kind(&self) -> Option<TransportKind> {
+        Some(TransportKind::Lan)
+    }
+
     fn configure_app(&mut self, app_id: &str) {
         self.app_id = app_id.trim().to_owned();
         if !self.fixed_listener
@@ -437,6 +528,7 @@ impl Transport for LanWsTransport {
                 accept_res = listener.accept() => {
                     match accept_res {
                         Ok((stream, remote_addr)) => {
+                            if self.local_only && !remote_addr.ip().to_canonical().is_loopback() { continue; }
                             let _ = stream.set_nodelay(true);
                             let expected_path = self.config.ws_path.clone();
                             let tx = inbound_tx.clone();
@@ -454,6 +546,8 @@ impl Transport for LanWsTransport {
                                 match tokio_tungstenite::accept_hdr_async(stream, callback).await {
                                     Ok(ws) => {
                                         let meta = ConnectionMeta {
+                                            adb_pairing: false,
+                                            wired_usb: false,
                                             transport: TransportKind::Lan,
                                             serial: None,
                                             remote_addr: Some(remote_addr.to_string()),

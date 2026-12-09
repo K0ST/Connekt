@@ -1,3 +1,4 @@
+pub use crate::connection::CAP_CONNECTION_POLICY;
 pub mod frame;
 pub mod messages;
 
@@ -7,7 +8,7 @@ pub use frame::{
 };
 pub use messages::{
     AppHeader, HelloAckHeader, HelloHeader, PeerInfo, PeerListHeader, RouteHeader, TransportKind,
-    CAP_RELIABLE_FAILOVER, PEER_BROADCAST, PEER_PC,
+    CAP_MULTIPATH_V1, CAP_PARALLEL_LINKS, CAP_RELIABLE_FAILOVER, PEER_BROADCAST, PEER_PC,
 };
 
 // The Hub uses even IDs in the upper half of the positive i32 range.

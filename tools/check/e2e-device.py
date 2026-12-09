@@ -244,10 +244,9 @@ def main() -> int:
     with spawn_daemon(
         binary_path=str(daemon_bin),
         listen="127.0.0.1:0",
-        no_adb=False,
-        no_usbmux=True,
-        no_bonjour=True,
-        no_udp_discovery=True,
+        transports=["usb"],
+        enable_bonjour=False,
+        enable_udp_discovery=False,
     ) as daemon:
         client = daemon.client
         launched = maybe_install_and_launch(

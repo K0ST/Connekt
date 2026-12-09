@@ -65,7 +65,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun parseLanQrPayload(raw: String): String? {
     val trimmed = raw.trim()
+    if (trimmed.startsWith("connekt://pair", ignoreCase = true)) return trimmed
     if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) return trimmed
+    val pin = trimmed.replace("-", "").replace(" ", "")
+    if (pin.length == 6 && pin.all(Char::isDigit)) return pin
     if (trimmed.startsWith("{")) {
         val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
         val candidate = obj.optString("ws", "").ifBlank { obj.optString("url", "") }.trim()
@@ -121,9 +124,9 @@ fun QrConnectDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Connect over Wi-Fi", style = ConnektType.heading, color = c.text1)
+                    Text("Wireless Pairing / Wi-Fi", style = ConnektType.heading, color = c.text1)
                     Text(
-                        "Scan the QR code on PC Web UI or enter URL",
+                        "Scan a Connekt pairing QR, enter a 6-digit code, or paste URL",
                         style = ConnektType.caption,
                         color = c.text2,
                     )
@@ -147,7 +150,7 @@ fun QrConnectDialog(
                             if (parsed != null) {
                                 onConnectUrl(parsed)
                             } else {
-                                scanError = "Not an Connekt ws:// QR code"
+                                scanError = "Not a Connekt pairing or ws:// QR code"
                             }
                         },
                         onCameraError = { msg -> scanError = msg },
@@ -193,7 +196,7 @@ fun QrConnectDialog(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Manual LAN URL", style = ConnektType.caption, color = c.text2)
+                Text("6-Digit Code, Pairing URI, or LAN URL", style = ConnektType.caption, color = c.text2)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -202,18 +205,18 @@ fun QrConnectDialog(
                         InputField(
                             value = manualUrl,
                             onValueChange = { manualUrl = it; scanError = null },
-                            placeholder = "ws://192.168.1.10:9527/ws",
+                            placeholder = "482-915 or connekt://pair?...",
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                     PrimaryButton(
-                        text = "Connect",
+                        text = "Pair / Go",
                         onClick = {
                             val parsed = parseLanQrPayload(manualUrl)
                             if (parsed != null) {
                                 onConnectUrl(parsed)
                             } else {
-                                scanError = "Enter a valid ws:// or wss:// URL"
+                                scanError = "Enter a 6-digit code, connekt://pair URI, or ws:// URL"
                             }
                         },
                     )

@@ -84,27 +84,25 @@ jobs:
           npm --prefix docs ci
           make docs-build
 
-      - name: Run Rust server workspace tests (full + headless)
-        run: |
-          cargo test --manifest-path server/Cargo.toml --workspace
-          cargo test --manifest-path server/Cargo.toml -p connekt-runtime --no-default-features
+      - name: Run Rust server workspace tests
+        run: cargo test --manifest-path server/Cargo.toml --workspace
 
-      - name: Verify an npm install with the Linux Hub and restore the full Hub for client tests
+      - name: Verify an npm install with the Linux Hub and build the Web Demo binary
         run: |
-          cargo build --manifest-path server/Cargo.toml -p connekt-runtime --no-default-features
+          cargo build --manifest-path server/Cargo.toml -p connekt-runtime -p connekt-web-demo
           python3 tools/release/npm_packages.py pack "$RUNNER_TEMP/npm-hub" --headless server/target/debug/connekt-hub
-          cargo build --manifest-path server/Cargo.toml -p connekt-runtime
-          python3 tools/release/verify-npm.py "$RUNNER_TEMP/npm-hub" --full-hub server/target/debug/connekt-hub
+          npm install --prefix "$RUNNER_TEMP/connekt-types" --ignore-scripts --no-audit --no-fund typescript@5.9.3 @types/node@22.20.7
+          python3 tools/release/verify-npm.py "$RUNNER_TEMP/npm-hub" --full-hub server/target/debug/connekt-web-demo --type-tools "$RUNNER_TEMP/connekt-types/node_modules"
 
-      - name: Run Node.js Hub and Web Client tests
-        working-directory: clients/js
-        run: npm test
+      - name: Run Node.js Hub, Web Client, and Web Demo tests
+        run: |
+          npm --prefix clients/js test
+          node --experimental-strip-types --test examples/web-demo/test/*.test.ts
 
       - name: Check device and browser test scripts without hardware
         run: |
           python3 -B tools/check/test_e2e_device.py -v
-          node --check tools/check/e2e-browser.mjs
-          node --check tools/check/device-matrix.mjs
+          node --experimental-vm-modules tools/check/check-runner-imports.mjs
           node --test tools/check/test_device_lab.mjs
 
       - name: Run Python Hub SDK tests
@@ -147,6 +145,7 @@ jobs:
             :demo-app:testAppBDebugUnitTest \
             :demo-app:lintAppADebug \
             :demo-app:lintAppBDebug \
+            :file-lab:assembleDebug \
             :demo-app:assembleAppADebug \
             :demo-app:assembleAppBDebug \
             :demo-app:assembleAppARelease \
@@ -189,8 +188,9 @@ jobs:
         run: |
           swift test --package-path .
           swift test --package-path clients/ios
+          python3 tools/check/paired-ios.py --loopback
 
       - name: Build the iOS Demo and test the shipped Web Demo in Chrome
         run: |
           make ios-sim
-          node tools/check/e2e-browser.mjs server/target/debug/connekt-hub
+          make check-browser

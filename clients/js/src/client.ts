@@ -1,3 +1,15 @@
+import { FileChannel, filePrefix, fileWindow, stopFileTransfers, type FileReceipt, type FileResult, type FileSendOptions } from "./files.ts";
+import { webFiles, webFileHandler, type FileHandler } from "./web-files.ts";
+export type {
+  FileProgress,
+  FileReceipt,
+  FileResult,
+  FileSegment,
+  FileSegmentState,
+  FileSendOptions,
+  PathTransferStats,
+} from "./files.ts";
+export type { WebFileDestination, FileHandler, IncomingFile, FileSaveOptions } from "./web-files.ts";
 /**
  * Browser Client SDK (`@connekt/client`).
  *
@@ -16,6 +28,7 @@ import {
   StreamReader,
   StreamWriter,
   invokeListener,
+  normalizePathInfo,
   Payload,
   Target,
   toRawBytes,
@@ -23,6 +36,8 @@ import {
   type ErrorCode,
   type PayloadEncoding,
   type PayloadInput,
+  type ConnectionInfo,
+  type PathInfo,
   type PeerInfo,
   type StreamMeta,
   type Subscription,
@@ -53,6 +68,8 @@ export {
   type ErrorCode,
   type PayloadEncoding,
   type PayloadInput,
+  type ConnectionInfo,
+  type PathInfo,
   type PeerInfo,
   type StreamMeta,
   type Subscription,
@@ -112,6 +129,7 @@ export type MessageListener = (msg: IncomingMessage) => void;
 export type RequestHandler = (req: IncomingRequest) => PayloadInput | Promise<PayloadInput>;
 export type StreamHandler = (stream: InboundStream) => void | Promise<void>;
 export type StateListener = (state: ConnectionState) => void;
+export type ConnectionListener = (info: ConnectionInfo) => void;
 export type PeersListener = (peers: PeerInfo[]) => void;
 
 export interface PeerTransportCallbacks {
@@ -140,7 +158,7 @@ export interface PeerTransportAdapter {
 }
 
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
-const SDK_VERSION = "0.3.0";
+const SDK_VERSION = "0.4.0";
 const INBOUND_IDLE_TIMEOUT_MS = 30_000;
 
 /** Standard WebSocket adapter sending/receiving raw `CK v1` binary frames. */
@@ -240,31 +258,120 @@ export class BrowserWsAdapter implements PeerTransportAdapter {
   }
 }
 
-export interface ConnektClientOptions {
-  appId?: string;
+export interface LanConfig {
   /**
-   * Explicit Hub WebSocket URL (e.g. `"ws://192.168.1.10:9527/ws"`).
+   * Explicit Hub LAN WebSocket URL (e.g. `"ws://192.168.1.10:9527/ws"`).
    * When omitted, resolved automatically in order:
    * 1. URL query `?hub=...`
    * 2. Same-origin `ws(s)://${location.host}/ws`
    * 3. `localStorage` cached Hub URL
    */
   url?: string;
-  /** Display name reported in HELLO (defaults to `document.title` or `"Web Client"`). */
-  appName?: string;
-  /** Logical package/app identifier (defaults to `location.hostname` or `"web.page"`). */
-  packageName?: string;
+}
+
+export interface ClientPairingConfig {
+  /** `"required"` rejects non-loopback plaintext `ws://` URLs; `"optional"` (default in browser) allows direct LAN `ws://`. */
+  mode?: "required" | "optional";
+}
+
+export interface ConnektClientAdvancedOptions {
   /** Share a device ID and remember the last Hub URL in localStorage. Each instance has its own peerId. */
   persistIdentity?: boolean;
   /** Auto-reconnect with exponential backoff on disconnect (default: `true`). */
   autoReconnect?: boolean;
   maxReconnectDelayMs?: number;
   handshakeTimeoutMs?: number;
-  defaultRequestTimeoutMs?: number;
+  /** Maximum time an ordinary send may wait for writable capacity, in milliseconds (default 30,000). */
+  sendQueueTimeoutMs?: number;
+  /** Allow a known file of at most 64 KiB to overlap one ordinary file to the same peer. */
+  concurrentSmallFiles?: boolean;
   /** Optional custom transport for testing or a WebView bridge. */
   transportAdapter?: PeerTransportAdapter;
   /** Optional diagnostic hook invoked when a malformed inbound wire frame or header is dropped. */
   onProtocolError?: (err: ConnektError) => void;
+}
+
+export interface ConnektClientOptions {
+  appId?: string;
+  /** Display name reported in HELLO (defaults to `document.title` or `"Web Client"`). */
+  appName?: string;
+  /** Logical package/app identifier (defaults to `location.hostname` or `"web.page"`). */
+  packageName?: string;
+  /** Explicit LAN endpoint configuration. */
+  lan?: LanConfig;
+  /** LAN pairing policy (reserved for wireless pairing). */
+  pairing?: ClientPairingConfig;
+  /** Default RPC request timeout in milliseconds (default: `5000`). */
+  requestTimeoutMs?: number;
+  /** Low-level reconnect, identity, and transport overrides. */
+  advanced?: ConnektClientAdvancedOptions;
+}
+
+function validateClientOptions(options: ConnektClientOptions): void {
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+    throw new ConnektError("INVALID_REQUEST", "Expected ConnektClientOptions object");
+  }
+  const allowedTop = ["appId", "appName", "packageName", "lan", "pairing", "requestTimeoutMs", "advanced"];
+  if (Object.keys(options).some((k) => !allowedTop.includes(k))) {
+    throw new ConnektError("INVALID_REQUEST", "Unknown option passed to ConnektClient");
+  }
+  if (options.lan !== undefined) {
+    if (!options.lan || typeof options.lan !== "object" || Array.isArray(options.lan) ||
+        Object.keys(options.lan).some((k) => k !== "url")) {
+      throw new ConnektError("INVALID_REQUEST", "lan supports only url");
+    }
+  }
+  if (options.pairing !== undefined) {
+    const pairing = options.pairing as Record<string, unknown>;
+    if (!options.pairing || typeof options.pairing !== "object" || Array.isArray(options.pairing) ||
+        Object.keys(options.pairing).some((k) => k !== "mode" && k !== "code")) {
+      throw new ConnektError("INVALID_REQUEST", "pairing supports only mode");
+    }
+    if (options.pairing.mode !== undefined && options.pairing.mode !== "required" && options.pairing.mode !== "optional") {
+      throw new ConnektError("INVALID_REQUEST", "pairing.mode must be required or optional");
+    }
+    if (pairing.code !== undefined) {
+      throw new ConnektError("INVALID_REQUEST", "pairing.code is reserved for wireless pairing and not yet implemented");
+    }
+  }
+  if (options.requestTimeoutMs !== undefined &&
+      (typeof options.requestTimeoutMs !== "number" || !Number.isFinite(options.requestTimeoutMs) || options.requestTimeoutMs <= 0)) {
+    throw new ConnektError("INVALID_REQUEST", "requestTimeoutMs must be a positive number");
+  }
+  if (options.advanced !== undefined) {
+    const allowedAdv = [
+      "persistIdentity",
+      "autoReconnect",
+      "maxReconnectDelayMs",
+      "handshakeTimeoutMs",
+      "sendQueueTimeoutMs",
+      "concurrentSmallFiles",
+      "transportAdapter",
+      "onProtocolError",
+    ];
+    if (!options.advanced || typeof options.advanced !== "object" || Array.isArray(options.advanced) ||
+        Object.keys(options.advanced).some((k) => !allowedAdv.includes(k))) {
+      throw new ConnektError("INVALID_REQUEST", "Unknown property in advanced options");
+    }
+    if (options.advanced.concurrentSmallFiles !== undefined && typeof options.advanced.concurrentSmallFiles !== "boolean") {
+      throw new ConnektError("INVALID_REQUEST", "Expected a boolean concurrentSmallFiles");
+    }
+    const timeout = options.advanced.sendQueueTimeoutMs;
+    if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) {
+      throw new ConnektError("INVALID_REQUEST", "Expected a positive sendQueueTimeoutMs");
+    }
+  }
+}
+
+function isPlainRemoteWsUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "ws:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]";
+  } catch {
+    return false;
+  }
 }
 
 const STORAGE_DEVICE_ID_KEY = "connekt.client.device_id";
@@ -383,6 +490,17 @@ export function resolveHubUrl(explicitUrl?: string, useCache = true, appId = "")
   }
 }
 
+function connectionKey(info: ConnectionInfo): string {
+  return [
+    info.status,
+    info.active ?? "",
+    info.standby.join(","),
+    info.blocked.join(","),
+    info.reason,
+    info.paths.map((p) => `${p.transport}:${p.group}:${p.healthy}`).join(","),
+  ].join("|");
+}
+
 function buildTargetFields(to: TargetInput): { dst: string; dsts?: string[] } {
   validateTarget(to);
   if (typeof to === "string") {
@@ -435,6 +553,7 @@ class ClientInboundStream extends StreamReader implements InboundStream {
     super(
       (code, reason) => client._terminateInboundStream(streamId, channel, code, reason),
       streamId, src, channel, meta,
+      channel.startsWith(filePrefix) ? fileWindow : undefined,
     );
   }
 
@@ -508,6 +627,26 @@ export class ConnektClientChannel {
     return this.requestTo(Target.PC, data, timeoutMs);
   }
 
+  private files() { return new FileChannel(this.#clientProvider(), this.name, webFiles); }
+
+  sendFile(source: Blob, options?: FileSendOptions): Promise<FileReceipt> {
+    return this.sendFileTo(Target.PC, source, options);
+  }
+
+  sendFileTo(to: string, source: Blob, options?: FileSendOptions): Promise<FileReceipt>;
+  sendFileTo(to: readonly string[], source: Blob, options?: FileSendOptions): Promise<FileResult[]>;
+  sendFileTo(to: TargetInput, source: Blob, options?: FileSendOptions): Promise<FileReceipt | FileResult[]> {
+    return this.files().send(to, source, options);
+  }
+
+  broadcastFile(source: Blob, options?: FileSendOptions): Promise<FileResult[]> {
+    return this.files().broadcast(source, options);
+  }
+
+  onFile(handler: FileHandler): Subscription {
+    return this.files().receive(webFileHandler(handler));
+  }
+
   /** Opens a 0-RTT unidirectional outbound stream. Defaults `to = Target.PC`. */
   openStream(to: TargetInput = Target.PC, meta: StreamMeta = {}): OutboundStream {
     return this.#clientProvider()._openStream(this.name, to, meta);
@@ -547,8 +686,10 @@ export class ConnektClient {
   private lastFrameAt = 0;
   private connectionGeneration = 0;
   private verifiedGeneration = -1;
-  private activeConnectAttempts = 0;
+  private opening: { url: string; promise: Promise<void> } | null = null;
   private pendingSend: Promise<void> | null = null;
+  private sendBudget = { items: 0, bytes: 0 };
+  private receiptHub: string | null = null;
 
   private reqSeq = 1;
   private streamSeq = 1;
@@ -575,7 +716,9 @@ export class ConnektClient {
   private readonly requestHandlers = new Map<string, RequestHandler>();
   private readonly streamHandlers = new Map<string, StreamHandler>();
   private readonly stateListeners = new Set<StateListener>();
+  private readonly connectionListeners = new Set<ConnectionListener>();
   private readonly peersListeners = new Set<PeersListener>();
+  private lastEmittedConnectionKey: string | null = null;
 
   /** Create an independent Client. A failed initial connection leaves no retry timer. */
   static async connect(options: ConnektClientOptions = {}): Promise<ConnektClient> {
@@ -590,16 +733,41 @@ export class ConnektClient {
   }
 
   constructor(options: ConnektClientOptions = {}) {
-    this.options = { ...options };
+    validateClientOptions(options);
+    this.options = {
+      ...options,
+      lan: options.lan ? { ...options.lan } : undefined,
+      pairing: options.pairing ? { ...options.pairing } : undefined,
+      advanced: options.advanced ? { ...options.advanced } : undefined,
+    };
   }
 
   get isConnected(): boolean {
     return this.currentState.status === "connected";
   }
 
+  get connection(): ConnectionInfo {
+    const state = this.currentState;
+    const status = state.status === "connecting" && this.reconnectAttempt > 0 ? "recovering" : state.status;
+    const active = state.status === "connected" ? state.activeTransport : null;
+    const paths: PathInfo[] = active
+      ? [{
+          transport: active,
+          group: active === "lan" ? "lan" : active === "relay" ? "relay" : "custom",
+          healthy: true,
+          txBytesPerSec: 0,
+          rxBytesPerSec: 0,
+          queuedBytes: 0,
+        }]
+      : [];
+    return { status, active, standby: [], blocked: ["usb"], reason: status === "recovering" ? "all_links_lost" : status, paths };
+  }
+
   get state(): ConnectionState {
     return this.currentState;
   }
+
+  get concurrentSmallFiles(): boolean { return this.options.advanced?.concurrentSmallFiles === true; }
 
   get peers(): PeerInfo[] {
     return [...this.peersCache];
@@ -607,35 +775,40 @@ export class ConnektClient {
 
   /** Connects to PC Hub; resolves once `HELLO_ACK` completes (auto-reconnect continues in background). */
   async connect(url?: string): Promise<void> {
-    const resolved = resolveHubUrl(url ?? this.options.url, this.options.persistIdentity !== false, this.options.appId);
+    const persistIdentity = this.options.advanced?.persistIdentity !== false;
+    const resolved = resolveHubUrl(url ?? this.activeUrl ?? this.options.lan?.url, persistIdentity, this.options.appId);
     if (!resolved) {
       throw new ConnektError(
         "INVALID_REQUEST",
-        "Unable to resolve Hub WebSocket URL; pass { url } or open with ?hub=ws://<ip>:9527/ws",
+        "Unable to resolve Hub WebSocket URL; pass { lan: { url } } or open with ?hub=ws://<ip>:9527/ws",
       );
     }
+    if (this.options.pairing?.mode === "required" && isPlainRemoteWsUrl(resolved)) {
+      throw new ConnektError(
+        "INVALID_REQUEST",
+        "Non-loopback plaintext ws:// requires pairing.mode = 'optional'",
+      );
+    }
+    if (this.opening?.url === resolved) return this.opening.promise;
+    if (!this.opening && this.shouldRun && this.activeUrl === resolved && this.isConnected) return;
     this.activeUrl = resolved;
     this.shouldRun = true;
     this.reconnectAttempt = 0;
     this.clearReconnectTimer();
 
-    if (this.options.persistIdentity !== false) {
+    if (persistIdentity) {
       this.deviceId ??= this.loadOrCreateDeviceId();
     } else {
       this.deviceId = this.peerId;
     }
 
-    this.activeConnectAttempts++;
-    try {
-      await this.openOnce(resolved);
-    } finally {
-      this.activeConnectAttempts--;
-    }
+    await this.openConnection(resolved);
   }
 
   /** Disconnects from PC Hub and stops background reconnect loops. */
   disconnect(): void {
     this.shouldRun = false;
+    this.opening = null;
     this.connectionGeneration += 1;
     this.clearReconnectTimer();
     this.clearHeartbeatTimer();
@@ -653,34 +826,69 @@ export class ConnektClient {
 
   /** Runtime hub switch (updates cached URL and reconnects cleanly). */
   async switchHub(url: string): Promise<void> {
-    this.options = { ...this.options, url };
+    this.options = { ...this.options, lan: { ...this.options.lan, url } };
     this.disconnect();
     await this.connect(url);
   }
 
   /** @internal */
   _configure(options: ConnektClientOptions): void {
+    validateClientOptions(options);
     const currentId = this.options.appId?.trim() ?? "";
     const appId = options.appId?.trim() ?? currentId;
     if (appId !== currentId) {
       // Handlers and channel references survive disconnect(). Only allow correcting
       // an initial configuration that has never received a matching HELLO_ACK.
-      if (this.verifiedGeneration >= 0 || this.activeConnectAttempts > 0) {
+      if (this.verifiedGeneration >= 0 || this.opening) {
         throw new ConnektError(
           "APP_ID_MISMATCH",
           "Connekt is already bound to another appId. Use a separate ConnektClient for each appId.",
         );
       }
       if (this.shouldRun) this.disconnect();
-      this.options = { ...options, appId };
+      this.options = {
+        ...options,
+        appId,
+        lan: options.lan ? { ...options.lan } : undefined,
+        pairing: options.pairing ? { ...options.pairing } : undefined,
+        advanced: options.advanced ? { ...options.advanced } : undefined,
+      };
       this.deviceId = undefined;
       this.activeUrl = null;
       return;
     }
-    if (options.persistIdentity !== undefined && options.persistIdentity !== this.options.persistIdentity) {
+    const nextAdvanced = options.advanced
+      ? { ...this.options.advanced, ...options.advanced }
+      : this.options.advanced;
+    const nextPairing = options.pairing
+      ? { ...this.options.pairing, ...options.pairing }
+      : this.options.pairing;
+    const changedNonUrl =
+      (options.appName !== undefined && options.appName !== this.options.appName) ||
+      (options.packageName !== undefined && options.packageName !== this.options.packageName) ||
+      (options.requestTimeoutMs !== undefined && options.requestTimeoutMs !== this.options.requestTimeoutMs) ||
+      (options.pairing !== undefined && nextPairing?.mode !== this.options.pairing?.mode) ||
+      (options.advanced !== undefined && (
+        nextAdvanced?.persistIdentity !== this.options.advanced?.persistIdentity ||
+        nextAdvanced?.autoReconnect !== this.options.advanced?.autoReconnect ||
+        nextAdvanced?.maxReconnectDelayMs !== this.options.advanced?.maxReconnectDelayMs ||
+        nextAdvanced?.handshakeTimeoutMs !== this.options.advanced?.handshakeTimeoutMs ||
+        nextAdvanced?.transportAdapter !== this.options.advanced?.transportAdapter ||
+        nextAdvanced?.onProtocolError !== this.options.advanced?.onProtocolError
+      ));
+    if (this.shouldRun && changedNonUrl) this.disconnect();
+    if (options.advanced?.persistIdentity !== undefined &&
+        options.advanced.persistIdentity !== this.options.advanced?.persistIdentity) {
       this.deviceId = undefined;
     }
-    this.options = { ...this.options, ...options, appId };
+    this.options = {
+      ...this.options,
+      ...options,
+      appId,
+      lan: options.lan ? { ...this.options.lan, ...options.lan } : this.options.lan,
+      pairing: nextPairing,
+      advanced: nextAdvanced,
+    };
   }
 
   channel(name: string): ConnektClientChannel {
@@ -695,6 +903,22 @@ export class ConnektClient {
   onStateChanged(listener: StateListener): Subscription {
     this.stateListeners.add(listener);
     return { cancel: () => this.stateListeners.delete(listener) };
+  }
+
+  /**
+   * Subscribes to structured connection state and path changes.
+   * Emits the current `ConnectionInfo` snapshot immediately upon subscription.
+   * The returned handle can be called directly (`unsub()`) or via `unsub.cancel()`.
+   */
+  onConnectionChanged(listener: ConnectionListener): (() => void) & Subscription {
+    this.connectionListeners.add(listener);
+    const snapshot = this.connection;
+    this.lastEmittedConnectionKey = connectionKey(snapshot);
+    invokeListener("[connekt/client] onConnectionChanged", listener, snapshot);
+    const unsubscribe = () => {
+      this.connectionListeners.delete(listener);
+    };
+    return Object.assign(unsubscribe, { cancel: unsubscribe });
   }
 
   onPeersChanged(listener: PeersListener): Subscription {
@@ -729,15 +953,30 @@ export class ConnektClient {
     }
     const gen = this.connectionGeneration;
     const target = buildTargetFields(to);
+    const budget = this.sendBudget;
+    const timeout = this.options.advanced?.sendQueueTimeoutMs ?? 30_000;
+    const deadline = performance.now() + timeout;
+    const maxBytes = 16 * 1024 * 1024;
+    if (budget.items >= 1024 || (typeof data === "string" && data.length > maxBytes - budget.bytes)) {
+      throw new ConnektError("QUEUE_FULL", "Message send queue is full");
+    }
+    const raw = toRawBytes(data);
+    if (raw.byteLength > maxBytes - budget.bytes) throw new ConnektError("QUEUE_FULL", "Message send queue is full");
+    // Snapshot application-owned bytes before the first await. A caller can
+    // resize, detach or transfer its buffer while this send is waiting.
+    const payload = typeof data === "string" ? raw : new Uint8Array(raw);
+    budget.items++;
+    budget.bytes += payload.byteLength;
     // Only the head of the queue waits for capacity. Check and send in the
     // same turn so concurrent callers cannot all claim the same free slot.
     const send = async () => {
       while (gen === this.connectionGeneration && this.isConnected && this.adapter?.isOpen) {
+        if (performance.now() >= deadline) throw new ConnektError("TIMEOUT", "Timed out waiting for message capacity");
         if (this.adapter.canSend()) {
           this.sendWireFrame(makeFrame({
             frameType: FrameType.DATA,
             headerObj: { src: this.peerId, ...target, ch: channel } satisfies RouteHeader,
-            payload: toRawBytes(data),
+            payload,
           }));
           return;
         }
@@ -750,6 +989,8 @@ export class ConnektClient {
     try {
       await current;
     } finally {
+      budget.items--;
+      budget.bytes -= payload.byteLength;
       if (this.pendingSend === current) this.pendingSend = null;
     }
   }
@@ -765,7 +1006,7 @@ export class ConnektClient {
     if (!this.isConnected || !this.adapter?.isOpen) {
       throw new ConnektError("PEER_OFFLINE", "ConnektClient is not connected");
     }
-    const effectiveTimeout = timeoutMs ?? this.options.defaultRequestTimeoutMs ?? 5_000;
+    const effectiveTimeout = timeoutMs ?? this.options.requestTimeoutMs ?? 5_000;
     const reqId = this.allocReqId();
     const frame = makeFrame({
       frameType: FrameType.REQ,
@@ -955,6 +1196,9 @@ export class ConnektClient {
 
   /** @internal */
   _onRequest(channel: string, handler: RequestHandler): Subscription {
+    if (channel.startsWith(filePrefix) && this.requestHandlers.has(channel)) {
+      throw new ConnektError("INVALID_REQUEST", "File handler already registered");
+    }
     this.requestHandlers.set(channel, handler);
     return {
       cancel: () => {
@@ -967,6 +1211,9 @@ export class ConnektClient {
 
   /** @internal */
   _onStream(channel: string, handler: StreamHandler): Subscription {
+    if (channel.startsWith(filePrefix) && this.streamHandlers.has(channel)) {
+      throw new ConnektError("INVALID_REQUEST", "File handler already registered");
+    }
     this.streamHandlers.set(channel, handler);
     return {
       cancel: () => {
@@ -979,14 +1226,30 @@ export class ConnektClient {
 
   // --- Connection & Protocol Engine ---
 
+  private openConnection(url: string): Promise<void> {
+    if (this.opening?.url === url) return this.opening.promise;
+    // Install the pending attempt before a state listener can call connect again.
+    let start!: () => void;
+    const promise = new Promise<void>((resolve, reject) => {
+      start = () => { void this.openOnce(url).then(resolve, reject); };
+    });
+    const clear = () => {
+      if (this.opening?.promise === promise) this.opening = null;
+    };
+    void promise.then(clear, clear);
+    this.opening = { url, promise };
+    start();
+    return promise;
+  }
+
   private async openOnce(url: string): Promise<void> {
     const gen = ++this.connectionGeneration;
     this.clearHeartbeatTimer();
     this.rejectHandshake(new ConnektError("PEER_OFFLINE", "Replaced by new connection attempt"));
 
-    this.failInFlight("Replaced by new connection attempt");
+    this.failInFlight("Replaced by new connection attempt", true);
     this.adapter?.disconnect();
-    const adapter = this.options.transportAdapter ?? new BrowserWsAdapter();
+    const adapter = this.options.advanced?.transportAdapter ?? new BrowserWsAdapter();
     this.adapter = adapter;
     this.setState({ status: "connecting" });
 
@@ -1009,9 +1272,10 @@ export class ConnektClient {
       os_version: env.osVersion,
       transport: adapter.kind,
       sdk_version: SDK_VERSION,
+      caps: ["peer_list_payload_v1"],
     };
 
-    const handshakeTimeout = this.options.handshakeTimeoutMs ?? 5_000;
+    const handshakeTimeout = this.options.advanced?.handshakeTimeoutMs ?? 5_000;
     let ack: HelloAckHeader;
     try {
       ack = await new Promise<HelloAckHeader>((resolve, reject) => {
@@ -1048,7 +1312,7 @@ export class ConnektClient {
       throw new ConnektError("PEER_OFFLINE", "Connection attempt superseded");
     }
     this.reconnectAttempt = 0;
-    if (this.options.persistIdentity !== false) {
+    if (this.options.advanced?.persistIdentity !== false) {
       try { getSafeStorage()?.setItem(storageKey(STORAGE_LAST_HUB_KEY, this.options.appId), url); }
       catch { /* A successful connection does not require writable storage. */ }
     }
@@ -1062,15 +1326,19 @@ export class ConnektClient {
 
   private handleTransportClosed(disconnect = false): void {
     const gen = ++this.connectionGeneration;
+    this.opening = null;
     const adapter = this.adapter;
     this.adapter = null;
     this.clearHeartbeatTimer();
     if (disconnect) adapter?.disconnect();
     this.rejectHandshake(new ConnektError("PEER_OFFLINE", "Transport closed during handshake"));
-    this.failInFlight("Connection closed");
+    this.failInFlight("Connection closed", true);
 
-    if (this.shouldRun && this.options.autoReconnect !== false && this.activeUrl) {
-      this.setState({ status: "connecting" });
+    if (this.shouldRun && this.options.advanced?.autoReconnect !== false && this.activeUrl) {
+      this.currentState = { status: "connecting" };
+      for (const listener of Array.from(this.stateListeners)) {
+        invokeListener("[connekt/client] onStateChanged", listener, this.currentState);
+      }
       // A state listener can synchronously disconnect or start a new connection.
       if (this.connectionGeneration === gen) this.scheduleReconnect();
     } else {
@@ -1082,15 +1350,16 @@ export class ConnektClient {
 
   private scheduleReconnect(): void {
     this.clearReconnectTimer();
-    const maxDelay = this.options.maxReconnectDelayMs ?? 5_000;
+    const maxDelay = this.options.advanced?.maxReconnectDelayMs ?? 5_000;
     const delay = Math.min(500 * Math.pow(2, this.reconnectAttempt), maxDelay);
     this.reconnectAttempt += 1;
+    this.emitConnectionChanged();
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.shouldRun || !this.activeUrl) return;
       // openOnce handles cleanup and schedules at most one retry per attempt.
-      void this.openOnce(this.activeUrl).catch(() => {});
+      void this.openConnection(this.activeUrl).catch(() => {});
     }, delay);
   }
 
@@ -1125,7 +1394,7 @@ export class ConnektClient {
     if (typeof console !== "undefined" && typeof console.warn === "function") {
       console.warn(`[connekt/client] ${context}: ${detail}`);
     }
-    const hook = this.options.onProtocolError;
+    const hook = this.options.advanced?.onProtocolError;
     if (typeof hook === "function") {
       const protocolErr =
         err instanceof ConnektError
@@ -1161,6 +1430,9 @@ export class ConnektClient {
           if (ack.accepted_peer_id !== this.peerId) {
             throw new ConnektError("INVALID_REQUEST", "Hub did not acknowledge this peer ID");
           }
+          const receiptHub = JSON.stringify([this.activeUrl, ack.hub_id, ack.app_id ?? ""]);
+          if (!ack.hub_id || (this.receiptHub !== null && this.receiptHub !== receiptHub)) stopFileTransfers(this);
+          this.receiptHub = receiptHub;
           this.verifiedGeneration = this.connectionGeneration;
           pending.resolve(ack);
         } catch (err) {
@@ -1186,12 +1458,23 @@ export class ConnektClient {
       case FrameType.PEER_LIST: {
         let parsed: PeerListHeader;
         try {
-          parsed = parseFrameHeader<PeerListHeader>(frame);
+          const header = parseFrameHeader<PeerListHeader & { body?: string }>(frame);
+          parsed = header.body === "peers_json_v1" ? JSON.parse(new TextDecoder().decode(frame.payload)) : header;
+          if (!Array.isArray(parsed.peers)) throw new Error("Expected a peer list");
         } catch (err) {
           this.reportProtocolError("ignoring malformed PEER_LIST header", err);
           break;
         }
-        this.peersCache = parsed.peers ?? [];
+        // This decoded snapshot is still private. Add public metric names without
+        // discarding wire fields that older apps or newer Hubs may use.
+        for (const peer of parsed.peers) {
+          const paths: unknown = peer?.connection?.paths;
+          if (!Array.isArray(paths)) continue;
+          for (const path of paths) {
+            if (path && typeof path === "object") Object.assign(path, normalizePathInfo(path));
+          }
+        }
+        this.peersCache = parsed.peers;
         this.emitPeers();
         break;
       }
@@ -1461,7 +1744,9 @@ export class ConnektClient {
     }
   }
 
-  private failInFlight(reason: string): void {
+  private failInFlight(reason: string, keepSaved = false): void {
+    this.sendBudget = { items: 0, bytes: 0 };
+    stopFileTransfers(this, keepSaved);
     this.pendingSend = null;
     for (const [id, pending] of this.pendingReqs) {
       clearTimeout(pending.timer);
@@ -1482,6 +1767,19 @@ export class ConnektClient {
     this.currentState = next;
     for (const listener of Array.from(this.stateListeners)) {
       invokeListener("[connekt/client] onStateChanged", listener, next);
+    }
+    this.emitConnectionChanged();
+  }
+
+  private emitConnectionChanged(): void {
+    const snapshot = this.connection;
+    const key = connectionKey(snapshot);
+    if (key === this.lastEmittedConnectionKey) return;
+    this.lastEmittedConnectionKey = key;
+    if (this.connectionListeners.size === 0) return;
+    for (const listener of Array.from(this.connectionListeners)) {
+      if (!this.connectionListeners.has(listener)) continue;
+      invokeListener("[connekt/client] onConnectionChanged", listener, this.connection);
     }
   }
 
@@ -1519,7 +1817,7 @@ export const Connekt = {
   async connect(options: ConnektClientOptions = {}): Promise<ConnektClient> {
     const client = getDefaultClient();
     client._configure(options);
-    await client.connect(options.url);
+    await client.connect(options.lan?.url);
     return client;
   },
 
@@ -1533,6 +1831,12 @@ export const Connekt = {
 
   get isConnected(): boolean {
     return defaultClient?.isConnected ?? false;
+  },
+
+  get connection(): ConnectionInfo {
+    return defaultClient?.connection ?? {
+      status: "disconnected", active: null, standby: [], blocked: ["usb"], reason: "disconnected", paths: [],
+    };
   },
 
   get state(): ConnectionState {
@@ -1557,6 +1861,10 @@ export const Connekt = {
 
   onStateChanged(listener: StateListener): Subscription {
     return getDefaultClient().onStateChanged(listener);
+  },
+
+  onConnectionChanged(listener: ConnectionListener): (() => void) & Subscription {
+    return getDefaultClient().onConnectionChanged(listener);
   },
 
   onPeersChanged(listener: PeersListener): Subscription {

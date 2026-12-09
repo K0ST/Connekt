@@ -5,7 +5,8 @@ export const actions = {
   connect: 'Connect',
   send: 'Message',
   request: 'Request',
-  stream: 'File',
+  stream: 'Stream',
+  file: 'File',
 }
 
 export type Action = keyof typeof actions
@@ -36,17 +37,15 @@ export const hubs: Sdk[] = [
 
 const hub = await ConnektHub.create();
 console.log(hub.url);`,
-      send: `hub.channel("chat").onMessage(msg => {
-  console.log(msg.text);
-});`,
+      send: `hub.channel("chat").onMessage(msg => console.log(msg.text));`,
       request: `hub.channel("echo").onRequest(req => req.payload);`,
-      stream: `hub.channel("files").onStream(async stream => {
-  let size = 0;
-  for await (const part of stream) {
-    size += part.bytes.length;
+      stream: `hub.channel("camera").onStream(async stream => {
+  for await (const chunk of stream) {
+    console.log("Video bytes", chunk.size);
   }
-  console.log(size);
 });`,
+      file: `const device = await hub.waitForClient();
+await device.channel("assets").sendFile("poster.png");`,
     },
   },
   {
@@ -58,24 +57,22 @@ from connekt_hub import ConnektHub
 
 hub = ConnektHub.create()
 print(hub.url)`,
-      send: `hub.channel("chat").on_message(
-    lambda msg: print(msg.text)
-)`,
-      request: `hub.channel("echo").on_request(
-    lambda req: req.payload
-)`,
-      stream: `def receive(stream):
-    size = sum(len(part.bytes) for part in stream)
-    print(size)
+      send: `hub.channel("chat").on_message(lambda msg: print(msg.text))`,
+      request: `hub.channel("echo").on_request(lambda req: req.payload)`,
+      stream: `def preview(stream):
+    for chunk in stream:
+        print("Video bytes", len(chunk))
 
-hub.channel("files").on_stream(receive)`,
+hub.channel("camera").on_stream(preview)`,
+      file: `device = hub.wait_for_client()
+device.channel("assets").send_file("poster.png")`,
     },
   },
   {
     id: 'rust', label: 'Rust', icon: '#si-rust', guide: '/sdks/rust',
     snippets: {
       install: `cargo add connekt-hub
-cargo add tokio --features macros,rt-multi-thread,signal`,
+cargo add tokio --features macros,rt-multi-thread`,
       connect: client => client === 'web' || client === 'macos'
         ? `use connekt_hub::{ConnektHub, LanWsConfig};
 
@@ -95,14 +92,14 @@ let hub = ConnektHub::create().await?;`,
       request: `hub.channel("echo")
     .on_request(|req| async move { Ok(req.payload) })
     .await;`,
-      stream: `hub.channel("files").on_stream(|mut stream| async move {
-    let mut size = 0;
-    while let Some(part) = stream.recv().await {
-        let Ok(bytes) = part else { return };
-        size += bytes.len();
+      stream: `hub.channel("camera").on_stream(|mut stream| async move {
+    while let Some(Ok(chunk)) = stream.recv().await {
+        println!("Video bytes {}", chunk.len());
     }
-    println!("{size}");
 }).await;`,
+      file: `// Use your Client's ID from hub.list_peers().await.
+hub.channel("assets")
+    .send_file_to("phone-id", "poster.png").await?;`,
     },
   },
 ]
@@ -117,10 +114,14 @@ const swift = {
   request: `let reply = try await ConnektClient.channel("echo")
     .request("ping")
 print(reply.text)`,
-  stream: `let out = try await ConnektClient.channel("files")
-    .openStream(meta: ["filename": "hello.txt"])
-try await out.write("hello")
-out.close()`,
+  stream: `let out = try await ConnektClient.channel("camera").openStream()
+defer { out.close() }
+for try await frame in jpegFrames {
+    try await out.write(frame)
+}`,
+  file: `let inbox = ConnektClient.channel("assets").onFile { file in
+    _ = try await file.save()
+}`,
 }
 
 export const clients: Sdk[] = [
@@ -131,16 +132,18 @@ export const clients: Sdk[] = [
       connect: hub => `import { ConnektClient } from "@connekt/client";
 
 const url = ${hub === 'rust' ? `"ws://${address}/ws"` : 'prompt("Paste the Hub URL")'};
-const client = await ConnektClient.connect({ url });`,
+const client = await ConnektClient.connect({ lan: { url } });`,
       send: `await client.channel("chat").send("Hello");`,
       request: `const reply = await client.channel("echo")
   .request("ping");
 console.log(reply.text);`,
-      stream: `const out = client.channel("files").openStream(
-  undefined, { filename: "hello.txt" }
-);
-await out.write("hello");
+      stream: `const out = client.channel("camera").openStream();
+for await (const frame of jpegFrames) {
+  await out.write(frame);
+}
 out.close();`,
+      file: `const inbox = client.channel("assets")
+  .onFile(file => file.save());`,
     },
   },
   {
@@ -149,7 +152,6 @@ out.close();`,
       install: `// app/build.gradle.kts
 dependencies {
     debugImplementation("dev.mobra:connekt-client:${version}")
-    releaseImplementation("dev.mobra:connekt-client-no-op:${version}")
 }`,
       connect: `import dev.mobra.connekt.ConnektClient
 
@@ -159,11 +161,12 @@ dependencies {
       request: `val reply = ConnektClient.channel("echo")
     .request("ping")
 println(reply.text)`,
-      stream: `val out = ConnektClient.channel("files").openStream(
-    meta = mapOf("filename" to "hello.txt")
-)
-out.write("hello")
-out.close()`,
+      stream: `ConnektClient.channel("camera").openStream().use { out ->
+    jpegFrames.collect { frame -> out.write(frame) }
+}`,
+      file: `val inbox = ConnektClient.channel("assets").onFile {
+    it.save()
+}`,
     },
   },
   {
@@ -183,10 +186,8 @@ ConnektClient.start()`,
       connect: hub => `import ConnektClient
 
 ${hub === 'rust' ? '' : '// Use the port printed by the Hub.\n'}ConnektClient.start {
-    $0.enableUsb = false
-    $0.enableLan = true
-    $0.enableLanDiscovery = false
-    $0.lanServerUrl = "ws://${hub === 'rust' ? address : '127.0.0.1:12345'}/ws"
+    $0.transports = [.lan]
+    $0.lan = LanConfig(url: "ws://${hub === 'rust' ? address : '127.0.0.1:12345'}/ws")
 }`,
     },
   },
@@ -194,13 +195,13 @@ ${hub === 'rust' ? '' : '// Use the port printed by the Hub.\n'}ConnektClient.st
 
 type LangId = Sdk['id']
 const KEYWORDS: Record<LangId, string[]> = {
-  kotlin: ['import', 'val', 'var', 'fun', 'if', 'return', 'to'],
-  ios: ['import', 'let', 'var', 'try', 'await', 'if', 'return'],
-  macos: ['import', 'let', 'var', 'try', 'await', 'if', 'return'],
-  web: ['import', 'from', 'for', 'of', 'const', 'let', 'await', 'async', 'return', 'if'],
+  kotlin: ['import', 'try', 'finally', 'val', 'var', 'fun', 'if', 'return', 'to'],
+  ios: ['import', 'let', 'var', 'try', 'await', 'if', 'guard', 'else', 'for', 'in', 'defer', 'return'],
+  macos: ['import', 'let', 'var', 'try', 'await', 'if', 'guard', 'else', 'for', 'in', 'defer', 'return'],
+  web: ['import', 'from', 'try', 'finally', 'for', 'of', 'const', 'let', 'await', 'async', 'return', 'if'],
   ts: ['import', 'from', 'for', 'of', 'const', 'let', 'await', 'async', 'return', 'if'],
   python: ['import', 'from', 'lambda', 'with', 'as', 'def', 'if', 'return', 'for', 'in'],
-  rust: ['use', 'while', 'let', 'mut', 'async', 'move', 'await'],
+  rust: ['use', 'if', 'else', 'return', 'break', 'while', 'let', 'mut', 'async', 'move', 'await'],
 }
 
 function escapeHtml(input: string): string {

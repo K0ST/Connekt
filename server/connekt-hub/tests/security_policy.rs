@@ -49,6 +49,14 @@ impl PolicyServer {
     /// are exercised over real HTTP/1.1 & WebSocket connections without needing remote interfaces.
     async fn start_with_simulated_ip(config: ControlServerConfig, peer_addr: SocketAddr) -> Self {
         let hub = ConnektHub::builder().start().await.expect("start hub");
+        Self::start_simulated_with_hub(config, peer_addr, hub).await
+    }
+
+    async fn start_simulated_with_hub(
+        config: ControlServerConfig,
+        peer_addr: SocketAddr,
+        hub: ConnektHub,
+    ) -> Self {
         let state = DaemonState::new(hub, config).await;
         let app = build_router(state.clone()).layer(middleware::from_fn(
             move |mut req: Request<Body>, next: Next| async move {
@@ -125,8 +133,8 @@ fn assert_ws_http_status(err: WsError, expected: u16) {
 /// - Real loopback TCP (`127.0.0.1`), IPv6 loopback (`[::1]`), and IPv4-mapped loopback
 ///   (`::ffff:127.0.0.1`) can access Control HTTP & WS routes with zero token.
 /// - Non-loopback IPv4 (`192.168.1.42`) and IPv4-mapped IPv6 (`::ffff:192.168.1.42`) receive
-///   `403 Forbidden` on all Control routes (`/`, `/api/v1/*`, `/api/v1/control`).
-/// - Device-facing routes (`/ws`, `/sdk/connekt-client.js`, `/m`, `/demo/renderers.js`) remain
+///   `403 Forbidden` on all Control routes (`/api/v1/*`, `/api/v1/control`).
+/// - Device-facing routes (`/ws`, `/sdk/connekt-client.js`) remain
 ///   open on LAN without any Control token.
 #[tokio::test]
 async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_keeping_device_routes_open(
@@ -152,12 +160,6 @@ async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_ke
         .unwrap();
     assert!(matches!(first, WsMsg::Text(_)));
 
-    #[cfg(feature = "web-ui")]
-    {
-        let ui = http.get(real_srv.http_url("/")).send().await.unwrap();
-        assert_eq!(ui.status(), 200);
-    }
-
     // 2. Canonical IPv6 loopback (`[::1]`) and IPv4-mapped loopback (`::ffff:127.0.0.1`) allowed.
     for loopback_ip in [
         "[::1]:54321".parse::<SocketAddr>().unwrap(),
@@ -178,7 +180,7 @@ async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_ke
         let srv =
             PolicyServer::start_with_simulated_ip(ControlServerConfig::default(), lan_ip).await;
 
-        for path in ["/api/v1/health", "/api/v1/peers"] {
+        for path in ["/api/v1/health", "/api/v1/peers", "/api/v1/android-usb"] {
             let resp = http.get(srv.http_url(path)).send().await.unwrap();
             assert_eq!(resp.status(), 403, "{lan_ip} GET {path} must be 403");
             let body: Value = resp.json().await.unwrap();
@@ -198,12 +200,6 @@ async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_ke
             .expect_err("LAN control WS must be rejected by default");
         assert_ws_http_status(ws_err, 403);
 
-        #[cfg(feature = "web-ui")]
-        {
-            let ui_resp = http.get(srv.http_url("/")).send().await.unwrap();
-            assert_eq!(ui_resp.status(), 403);
-        }
-
         // Device-facing routes remain OPEN on LAN!
         let sdk_resp = http
             .get(srv.http_url("/sdk/connekt-client.js"))
@@ -212,18 +208,6 @@ async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_ke
             .await
             .unwrap();
         assert_eq!(sdk_resp.status(), 200);
-
-        #[cfg(feature = "web-ui")]
-        {
-            let m_resp = http.get(srv.http_url("/m")).send().await.unwrap();
-            assert_eq!(m_resp.status(), 200);
-            let r_resp = http
-                .get(srv.http_url("/demo/renderers.js"))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(r_resp.status(), 200);
-        }
 
         // Device `/ws` accepts LAN phone/browser WebSocket with a LAN Origin and completes HELLO!
         let mut dev_ws = connect_ws_with_headers(
@@ -250,6 +234,7 @@ async fn default_policy_allows_loopback_and_blocks_non_loopback_control_while_ke
                 session_id: "lan-sess-1".into(),
                 caps: vec![connekt_hub::protocol::CAP_RELIABLE_FAILOVER.into()],
                 last_rx_seq: 0,
+                stream_rx_seqs: Default::default(),
             },
             Bytes::new(),
         )
@@ -401,18 +386,6 @@ async fn lan_control_auto_generates_token_protects_lan_and_keeps_loopback_fricti
     .await
     .expect("LAN WS with ?token= must succeed");
     assert!(matches!(ws_query.next().await.unwrap().unwrap(), WsMsg::Text(_)));
-
-    #[cfg(feature = "web-ui")]
-    {
-        let ui_no_tok = http.get(lan_srv.http_url("/")).send().await.unwrap();
-        assert_eq!(ui_no_tok.status(), 401);
-        let ui_query = http
-            .get(lan_srv.http_url(&format!("/?token={tok}")))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(ui_query.status(), 200);
-    }
 }
 
 /// S1 (Explicit `--auth-token` enforces auth on loopback too, and keeps LAN blocked unless `--lan-control`):
@@ -457,18 +430,6 @@ async fn explicit_auth_token_enforces_auth_on_loopback_and_still_blocks_lan_with
     .await
     .expect_err("wrong Authorization header must not fall back to ?token=");
     assert_ws_http_status(bad_hdr_ws, 401);
-
-    #[cfg(feature = "web-ui")]
-    {
-        let ui_unauth = http.get(srv.http_url("/")).send().await.unwrap();
-        assert_eq!(ui_unauth.status(), 401);
-        let ui_ok = http
-            .get(srv.http_url("/?token=s3cr3t%2Btok%3D1"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(ui_ok.status(), 200);
-    }
 
     // 2. Non-loopback client EVEN WITH valid token gets 403 when `lan_control == false`.
     let lan_srv = PolicyServer::start_with_simulated_ip(
@@ -814,4 +775,116 @@ async fn lan_control_allows_exact_same_host_origin_with_mandatory_token_and_reje
         403,
         "same-Host non-loopback Origin must stay 403 when --lan-control is disabled"
     );
+}
+
+#[tokio::test]
+async fn paired_hub_keeps_plain_web_and_pairing_management_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = ConnektHub::builder()
+        .with_pairing(connekt_hub::PairingConfig {
+            dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .with_pairing_discovery(None, false)
+        .start()
+        .await
+        .unwrap();
+    let config = ControlServerConfig {
+        lan_control: true,
+        auth_token: Some("control-secret".into()),
+        ..Default::default()
+    };
+    let lan = PolicyServer::start_simulated_with_hub(
+        config.clone(),
+        "192.168.2.8:9999".parse().unwrap(),
+        hub.clone(),
+    )
+    .await;
+    let local =
+        PolicyServer::start_simulated_with_hub(config, "127.0.0.1:12345".parse().unwrap(), hub)
+            .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (server, allowed) in [(&lan, false), (&local, true)] {
+        let peers = client
+            .get(server.http_url("/api/v1/pairings"))
+            .bearer_auth("control-secret")
+            .send()
+            .await
+            .unwrap();
+        let forget = client
+            .delete(server.http_url("/api/v1/pairings/missing"))
+            .bearer_auth("control-secret")
+            .send()
+            .await
+            .unwrap();
+        if allowed {
+            assert_eq!(peers.json::<Value>().await.unwrap(), json!({"peers":[]}));
+            assert_eq!(
+                forget.json::<Value>().await.unwrap(),
+                json!({"forgotten":false})
+            );
+        } else {
+            assert_eq!(peers.status(), 403);
+            assert_eq!(forget.status(), 403);
+        }
+        let ws = connect_ws_with_headers(&server.ws_url("/ws"), &[]).await;
+        if allowed {
+            assert!(ws.is_ok());
+        } else {
+            assert!(matches!(ws,Err(WsError::Http(resp)) if resp.status()==403));
+        }
+    }
+}
+
+#[tokio::test]
+async fn optional_pairing_coexists_with_paired_phones_and_local_management() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = ConnektHub::builder()
+        .with_pairing(connekt_hub::PairingConfig {
+            mode: connekt_hub::PairingMode::Optional,
+            dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .with_pairing_discovery(None, false)
+        .start()
+        .await
+        .unwrap();
+    assert!(hub.paired_lan_enabled());
+    let lan = PolicyServer::start_simulated_with_hub(
+        ControlServerConfig::default(), "192.168.2.8:9999".parse().unwrap(), hub.clone(),
+    ).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    assert_eq!(client.get(lan.http_url("/api/v1/pairings")).send().await.unwrap().status(), 403);
+
+    let mut first = None;
+    for (id, platform, caps, accepted) in [
+        ("web:example", "web", json!([]), true),
+        ("phone/unpaired", "android", json!([]), true),
+        ("phone/forged-cap", "android", json!(["usb_pairing_v1"]), false),
+        ("web:second", "web", json!([]), true),
+    ] {
+        let mut ws = connect_ws_with_headers(&lan.ws_url("/ws"), &[]).await.unwrap();
+        let hello = Frame::with_json_header(FrameType::Hello, &json!({
+            "peer_id": id, "device_id": id, "package_name": "reader",
+            "platform": platform, "transport": "lan", "caps": caps
+        }), Bytes::new()).unwrap();
+        ws.send(WsMsg::Binary(hello.encode().unwrap())).await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(2), ws.next()).await.unwrap();
+        if accepted {
+            let Some(Ok(WsMsg::Binary(bytes))) = reply else { panic!("expected HELLO_ACK") };
+            let ack = Frame::decode_bytes_with_limit(bytes, 1024 * 1024).unwrap();
+            assert_eq!(ack.frame_type, FrameType::HelloAck);
+            let header: HelloAckHeader = ack.parse_header().unwrap();
+            assert_eq!(header.accepted_peer_id, id);
+            if first.is_none() { first = Some(ws); }
+        } else {
+            if let Some(Ok(WsMsg::Binary(bytes))) = reply {
+                let ack = Frame::decode_bytes_with_limit(bytes, 1024 * 1024).unwrap();
+                let value: Value = ack.parse_header().unwrap();
+                assert_eq!(value["connection_error"], "PAIRING_REQUIRED");
+            }
+        }
+    }
+    drop(first);
+    hub.close().await;
 }

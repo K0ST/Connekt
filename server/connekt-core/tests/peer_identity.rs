@@ -84,6 +84,8 @@ async fn lan_claiming_usb_cannot_register_reserved_ids_or_take_over_a_suspended_
             hub.accept_connection(into_stream_frame_connection(
                 server,
                 ConnectionMeta {
+                    adb_pairing: false,
+                    wired_usb: false,
                     transport: Lan,
                     serial: None,
                     remote_addr: None,

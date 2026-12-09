@@ -670,10 +670,10 @@ final class StreamIntegrityBackpressureTests: XCTestCase {
         // Deliver 3 bytes, wait until readTo has consumed them and suspended awaiting the next chunk.
         stream.pushChunk(Data([1, 2, 3]))
         let deadline = Date().addingTimeInterval(2.0)
-        while stream.pendingWaiterCountForTesting < 1 && Date() < deadline {
+        while stream.pendingWaiterCount < 1 && Date() < deadline {
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        XCTAssertEqual(stream.pendingWaiterCountForTesting, 1)
+        XCTAssertEqual(stream.pendingWaiterCount, 1)
 
         // Actively cancel the stream before remote EOF -> readTo MUST throw .streamCancelled, NOT return 3!
         stream.cancel(reason: "aborted by receiver")
@@ -790,18 +790,27 @@ final class StreamIntegrityBackpressureTests: XCTestCase {
 
         func waitForWaiters(_ expected: Int) async throws {
             let deadline = Date().addingTimeInterval(2.0)
-            while stream.pendingWaiterCountForTesting != expected && Date() < deadline {
+            while stream.pendingWaiterCount != expected && Date() < deadline {
                 try await Task.sleep(nanoseconds: 2_000_000)
             }
-            XCTAssertEqual(stream.pendingWaiterCountForTesting, expected)
+            XCTAssertEqual(stream.pendingWaiterCount, expected)
         }
 
         // Register all 3 waiters in deterministic FIFO order so waiter1 -> waiter2 -> waiter3.
-        let waiter1 = Task { try await stream.nextChunkForTesting() }
+        let waiter1 = Task {
+            var it = stream.chunks.makeAsyncIterator()
+            return try await it.next()
+        }
         try await waitForWaiters(1)
-        let waiter2 = Task { try await stream.nextChunkForTesting() }
+        let waiter2 = Task {
+            var it = stream.chunks.makeAsyncIterator()
+            return try await it.next()
+        }
         try await waitForWaiters(2)
-        let waiter3 = Task { try await stream.nextChunkForTesting() }
+        let waiter3 = Task {
+            var it = stream.chunks.makeAsyncIterator()
+            return try await it.next()
+        }
         try await waitForWaiters(3)
 
         // Push one chunk (wakes waiter #1), cancel waiter #2, then finish EOF (wakes waiter #3).

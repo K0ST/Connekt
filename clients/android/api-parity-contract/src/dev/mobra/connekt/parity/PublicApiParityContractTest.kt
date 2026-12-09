@@ -1,6 +1,18 @@
 package dev.mobra.connekt.parity
 
 import android.content.Context
+import android.net.Uri
+import dev.mobra.connekt.DiscoveredHubInfo
+import dev.mobra.connekt.FileProgress
+import dev.mobra.connekt.FileReceipt
+import dev.mobra.connekt.FileResult
+import dev.mobra.connekt.FileSegment
+import dev.mobra.connekt.FileSegmentState
+import dev.mobra.connekt.FileSendOptions
+import dev.mobra.connekt.PairedHub
+import dev.mobra.connekt.PathTransferStats
+import java.io.File
+import dev.mobra.connekt.AdvancedConfig
 import dev.mobra.connekt.AndroidConnektLogger
 import dev.mobra.connekt.Connekt
 import dev.mobra.connekt.ConnektChannel
@@ -8,16 +20,25 @@ import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ConnektLogger
+import dev.mobra.connekt.ConnectionInfo
 import dev.mobra.connekt.DEFAULT_STREAM_CHUNK_SIZE
 import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.InboundStream
-import dev.mobra.connekt.LanAutoSwitch
+import dev.mobra.connekt.LanConfig
 import dev.mobra.connekt.NoopConnektLogger
 import dev.mobra.connekt.OutboundStream
+import dev.mobra.connekt.PairingConfig
+import dev.mobra.connekt.PairingMethod
+import dev.mobra.connekt.PairingMode
+import dev.mobra.connekt.PathInfo
 import dev.mobra.connekt.Payload
 import dev.mobra.connekt.Subscription
 import dev.mobra.connekt.Target
+import dev.mobra.connekt.Transport
 import dev.mobra.connekt.TransportController
+import dev.mobra.connekt.UsbAccessoryIdentity
+import dev.mobra.connekt.UsbConfig
+import dev.mobra.connekt.UsbMode
 import dev.mobra.connekt.protocol.ConnectionState
 import dev.mobra.connekt.protocol.IncomingMessage
 import dev.mobra.connekt.protocol.IncomingRequest
@@ -33,6 +54,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,6 +69,128 @@ import java.io.OutputStream
  * immediately fails compilation in the drifting module.
  */
 class PublicApiParityContractTest {
+    @Test
+    fun usbSelectionAndPairingAreSharedByBothBuilds() {
+        val usbCfg = UsbConfig(UsbMode.AOA, UsbAccessoryIdentity("Example", "Desktop"))
+        val config = Connekt.ConfigBuilder().apply {
+            transports = listOf(Transport.USB)
+            usb = usbCfg
+        }.build()
+        assertEquals(usbCfg, config.usb)
+        assertEquals(listOf(Transport.USB), config.transports)
+        assertNull(ConnektConfig().transports)
+        assertNull(ConnektConfig().pairing)
+        assertEquals(
+            PairingMode.OPTIONAL,
+            Connekt.ConfigBuilder().apply { pairing { mode = PairingMode.OPTIONAL } }.build().copy(appName = "test").pairing?.mode,
+        )
+        assertEquals(UsbMode.AUTO, UsbConfig().mode)
+        for (name in listOf(" ", "x\u0000y", "\u754c".repeat(86))) {
+            assertEquals(true, runCatching { UsbAccessoryIdentity(model = name) }.isFailure)
+        }
+    }
+
+    @Test
+    fun transportListAndDiagnosticsAreSharedByBothBuilds() {
+        val input = mutableListOf(Transport.LAN)
+        val config = Connekt.ConfigBuilder().apply { transports = input }.build()
+        input.add(Transport.USB)
+        assertEquals(listOf(Transport.LAN), config.transports)
+        assertEquals(listOf(Transport.LAN), config.copy(appName = "copy").transports)
+        val usb = config.copy(transports = listOf(Transport.USB))
+        assertEquals(listOf(Transport.USB), usb.transports)
+        assertEquals(ConnektConfig(), ConnektConfig(transports = listOf(Transport.LAN)).copy(transports = null))
+        assertEquals(ConnectionInfo(), ConnektClient.connection)
+        assertEquals(ConnectionInfo(), Connekt.connection)
+        ConnektClient.getInstance()?.let { assertEquals(ConnectionInfo(), it.connection) }
+        val samplePath = PathInfo(transport = "adb", group = "usb", healthy = true, rttMs = 2)
+        assertEquals("usb", samplePath.group)
+        Connekt.onConnectionChanged {}.cancel()
+        ConnektClient.onConnectionChanged {}.cancel()
+    }
+
+    @Test
+    fun invalidOrContradictoryConfigIsRejectedBeforeStartup() {
+        fun invalid(block: () -> Unit) {
+            assertTrue(runCatching(block).exceptionOrNull() is IllegalArgumentException)
+        }
+        invalid { ConnektConfig(transports = emptyList()) }
+        invalid { ConnektConfig(transports = listOf(Transport.USB, Transport.USB)) }
+        invalid { ConnektConfig(transports = listOf(Transport.USB), pairing = PairingConfig()) }
+        invalid { ConnektConfig(transports = listOf(Transport.USB), lan = LanConfig(url = "wss://host/ws")) }
+        invalid { ConnektConfig(transports = listOf(Transport.LAN), usb = UsbConfig()) }
+        invalid { ConnektConfig(transports = listOf(Transport.LAN), pairing = PairingConfig(methods = listOf(PairingMethod.USB))) }
+        invalid { PairingConfig(methods = listOf(PairingMethod.USB, PairingMethod.USB)) }
+        invalid { PairingConfig(methods = listOf(PairingMethod.CODE, PairingMethod.CODE)) }
+        assertEquals(
+            listOf(PairingMethod.CODE, PairingMethod.APPROVAL),
+            ConnektConfig(
+                transports = listOf(Transport.LAN),
+                pairing = PairingConfig(methods = listOf(PairingMethod.CODE, PairingMethod.APPROVAL)),
+            ).pairing?.methods,
+        )
+        invalid { ConnektConfig(lan = LanConfig(url = "ws://192.168.1.10:9527/ws")) }
+        invalid { ConnektConfig(requestTimeoutMs = 0L) }
+        invalid { AdvancedConfig(adbReversePort = 70_000) }
+        invalid { AdvancedConfig(maxTransferBytesPerSec = -1L) }
+        invalid { AdvancedConfig(maxReorderBufferBytes = 1024L) }
+        invalid { FileSendOptions(timeoutMs = 0L) }
+        invalid { FileSendOptions(maxBytesPerSec = -1L) }
+        // Loopback ws:// and OPTIONAL remote ws:// are valid.
+        assertEquals("ws://127.0.0.1:9527/ws", ConnektConfig(lan = LanConfig(url = "ws://127.0.0.1:9527/ws")).lan?.url)
+        assertEquals(
+            PairingMode.OPTIONAL,
+            ConnektConfig(lan = LanConfig(url = "ws://192.168.1.10:9527/ws"), pairing = PairingConfig(mode = PairingMode.OPTIONAL)).pairing?.mode,
+        )
+    }
+
+
+    @Suppress("unused", "UNUSED_VARIABLE")
+    private suspend fun fileContract(ch: ConnektChannel, file: File, uri: Uri) {
+        val metadata = mapOf("usage" to "avatar")
+        val options = FileSendOptions(
+            id = "opt-id",
+            name = "opt.bin",
+            mime = "application/octet-stream",
+            timeoutMs = 45_000L,
+            meta = metadata,
+            maxBytesPerSec = 512L * 1024L,
+            onProgress = { p -> p.bytes },
+        )
+        val single: FileReceipt = ch.sendFile(file, id = "capture", meta = metadata) { it.totalBytes }
+        val singleOpt: FileReceipt = ch.sendFile(file, options)
+        val named: FileReceipt = ch.sendFileTo("peer", file, name = "image", mime = "image/png")
+        val namedOpt: FileReceipt = ch.sendFileTo("peer", file, options)
+        val group: List<FileResult> = ch.sendFileTo(listOf("a", "b"), file, timeoutMs = 42_000L) {
+            if (it.peerId == "a") it.cancel()
+        }
+        val groupOpt: List<FileResult> = ch.sendFileTo(listOf("a", "b"), file, options)
+        val all: List<FileResult> = ch.broadcastFile(file)
+        val allOpt: List<FileResult> = ch.broadcastFile(file, options)
+        val fromPicker: FileReceipt = ch.sendFile(uri)
+        val fromPickerOpt: FileReceipt = ch.sendFile(uri, options)
+        val toOne: FileReceipt = ch.sendFileTo("peer", uri)
+        val toOneOpt: FileReceipt = ch.sendFileTo("peer", uri, options)
+        val toMany: List<FileResult> = ch.sendFileTo(listOf("a", "b"), uri)
+        val toManyOpt: List<FileResult> = ch.sendFileTo(listOf("a", "b"), uri, options)
+        val toAll: List<FileResult> = ch.broadcastFile(uri, meta = metadata)
+        val toAllOpt: List<FileResult> = ch.broadcastFile(uri, options)
+        val sub: Subscription = ch.onFile {
+            val chName: String = it.channel
+            val meta: Map<String, String> = it.meta
+            when (meta["mode"]) {
+                "default" -> { val result: File = it.save(maxBytes = 1234) }
+                "atomic" -> { val result: File = it.saveAtomically(maxBytes = 1234) { p -> p.stage } }
+                "directory" -> { val result: File = it.saveTo(file, maxBytes = 1234) }
+                "directory-atomic" -> { val result: File = it.saveToAtomically(file, maxBytes = 1234) }
+                "file" -> { val result: File = it.saveAs(file, maxBytes = 1234) }
+                "file-atomic" -> { val result: File = it.saveAsAtomically(file, maxBytes = 1234) }
+                "uri" -> { val result: Uri = it.saveAs(uri, maxBytes = 1234) }
+                else -> it.reject("Unexpected sender on $chName")
+            }
+        }
+        sub.cancel()
+    }
 
     @Test
     fun onlyTargetFirstMethodsAcceptADestination() {
@@ -69,119 +213,92 @@ class PublicApiParityContractTest {
     }
 
     @Test
-    fun optionalAppIdDerivesTheSameDevicePortAsTheHubUnlessOverridden() {
-        assertEquals(19527, ConnektConfig().adbReversePort)
-        assertEquals(19527, ConnektConfig(appId = "  ").adbReversePort)
-        assertEquals(63153, ConnektConfig(appId = "  com.example.a  ").adbReversePort)
-        assertEquals(36962, ConnektConfig(appId = "com.example.b").adbReversePort)
-        assertEquals(30945, ConnektConfig(appId = "\u4f60\u597d").adbReversePort)
-        assertEquals(19527, ConnektConfig(appId = "com.example.a", adbReversePort = 19527).adbReversePort)
-
-        val builder = Connekt.ConfigBuilder()
-        builder.appId = "com.example.a"
-        assertEquals(63153, builder.build().adbReversePort)
-        builder.adbReversePort = 19527
-        builder.appId = "com.example.b"
-        assertEquals("com.example.b", builder.build().appId)
-        assertEquals(19527, builder.build().adbReversePort)
-    }
-
-    @Test
-    fun copyRecomputesOnlyImplicitUsbPorts() {
-        val a = ConnektConfig().copy(appId = "com.example.a", enableLan = true)
-        val b = a.copy(appId = "com.example.b", appName = "B")
-        val (enabled, port, lanEnabled) = a
-        assertTrue(enabled && lanEnabled)
-        assertEquals(63153, port)
-        assertEquals(19527, ConnektConfig().copy(adbReversePort = 19527).copy(appId = "com.example.b").adbReversePort)
-        assertEquals(63153, a.adbReversePort)
-        assertEquals(36962, b.adbReversePort)
-        assertTrue(b.enableLan)
-        assertEquals(19527, b.copy(appId = null).adbReversePort)
-        assertEquals(19527, ConnektConfig(adbReversePort = 19527).copy(appId = "com.example.a").adbReversePort)
-        val fixed = b.copy(adbReversePort = 36962, appName = "fixed")
-        assertEquals(36962, fixed.copy(appId = "com.example.a").adbReversePort)
-        assertEquals(63153, Connekt.ConfigBuilder().build().copy(appId = "com.example.a").adbReversePort)
-        assertEquals(19529, b.copy(false, 19529).copy(appId = "com.example.a").adbReversePort)
-    }
-
-    @Test
-    fun configConstructorAndDslBuilderSupportAllFieldsIncludingReliableFailoverOptions() {
+    fun configConstructorAndDslBuilderSupportAllFieldsIncludingAdvancedOptions() {
         val customLogger: ConnektLogger = NoopConnektLogger
 
-        // Named construction including the optional app ID.
         val named = ConnektConfig(
             appId = "com.example.a",
-            enableAdb = true,
-            adbReversePort = 19529,
-            enableLan = true,
-            lanAutoSwitch = LanAutoSwitch.ON_USB_DISCONNECT,
-            lanServerUrl = "wss://192.168.1.50:9527/ws",
-            enableLanDiscovery = false,
-            rememberLastLanUrl = false,
-            lanDiscoveryPort = 19530,
             appName = "ParityApp",
-            maxReconnectDelayMs = 8_000L,
-            handshakeTimeoutMs = 4_000L,
-            defaultRequestTimeoutMs = 6_000L,
-            readTimeoutMs = 45_000,
-            sessionResumeTimeoutMs = 15_000L,
-            replayMaxBytes = 8 * 1024 * 1024,
-            ackStallTimeoutMs = 1_200L,
-            logger = customLogger,
+            transports = listOf(Transport.USB, Transport.LAN),
+            lan = LanConfig(url = "wss://192.168.1.50:9527/ws"),
+            pairing = PairingConfig(mode = PairingMode.REQUIRED, methods = listOf(PairingMethod.USB)),
+            usb = UsbConfig(mode = UsbMode.AUTO, accessory = UsbAccessoryIdentity("Acme", "Hub")),
+            requestTimeoutMs = 6_000L,
+            advanced = AdvancedConfig(
+                adbReversePort = 19529,
+                lanDiscoveryPort = 19530,
+                enableLanDiscovery = false,
+                rememberLastLanUrl = false,
+                maxReconnectDelayMs = 8_000L,
+                handshakeTimeoutMs = 4_000L,
+                readTimeoutMs = 45_000,
+                sessionResumeTimeoutMs = 15_000L,
+                replayMaxBytes = 8 * 1024 * 1024,
+                ackStallTimeoutMs = 1_200L,
+                maxTransferBytesPerSec = 2L * 1024L * 1024L,
+                maxReorderBufferBytes = 16L * 1024L * 1024L,
+                logger = customLogger,
+            ),
         )
-        assertEquals(15_000L, named.sessionResumeTimeoutMs)
-        assertEquals(8 * 1024 * 1024, named.replayMaxBytes)
-        assertEquals(1_200L, named.ackStallTimeoutMs)
+        assertEquals(6_000L, named.requestTimeoutMs)
+        assertEquals(15_000L, named.advanced.sessionResumeTimeoutMs)
+        assertEquals(8 * 1024 * 1024, named.advanced.replayMaxBytes)
+        assertEquals(1_200L, named.advanced.ackStallTimeoutMs)
+        assertEquals(2L * 1024L * 1024L, named.advanced.maxTransferBytesPerSec)
+        assertEquals(16L * 1024L * 1024L, named.advanced.maxReorderBufferBytes)
         assertEquals("ParityApp", named.appName)
 
         // Positional construction verifies exact parameter ordering parity.
         val positional = ConnektConfig(
-            false,
-            19527,
-            true,
-            LanAutoSwitch.OFF,
-            null,
-            true,
-            true,
-            19528,
+            "com.example.a",
+            "Positional",
+            listOf(Transport.LAN),
+            LanConfig("wss://10.0.0.1:9527/ws"),
+            PairingConfig(PairingMode.OPTIONAL),
             null,
             5_000L,
-            5_000L,
-            5_000L,
-            35_000,
-            10_000L,
-            4 * 1024 * 1024,
-            800L,
-            AndroidConnektLogger,
+            AdvancedConfig(),
         )
-        assertEquals(10_000L, positional.sessionResumeTimeoutMs)
-        assertEquals(4 * 1024 * 1024, positional.replayMaxBytes)
-        assertEquals(800L, positional.ackStallTimeoutMs)
+        assertEquals(10_000L, positional.advanced.sessionResumeTimeoutMs)
+        assertEquals(4 * 1024 * 1024, positional.advanced.replayMaxBytes)
+        assertEquals(800L, positional.advanced.ackStallTimeoutMs)
+        assertEquals(0L, positional.advanced.maxTransferBytesPerSec)
+        assertEquals(8L * 1024L * 1024L, positional.advanced.maxReorderBufferBytes)
 
         // DSL ConfigBuilder mirrors every ConnektConfig option.
         val built = Connekt.ConfigBuilder().apply {
-            enableAdb = true
-            adbReversePort = 19527
-            enableLan = true
-            lanAutoSwitch = LanAutoSwitch.HOT_STANDBY
-            lanServerUrl = "ws://10.0.0.1:9527/ws"
-            enableLanDiscovery = true
-            rememberLastLanUrl = true
-            lanDiscoveryPort = 19528
+            appId = "com.example.a"
             appName = "DslApp"
-            maxReconnectDelayMs = 3_000L
-            handshakeTimeoutMs = 2_000L
-            defaultRequestTimeoutMs = 7_000L
-            readTimeoutMs = 20_000
-            sessionResumeTimeoutMs = 12_000L
-            replayMaxBytes = 2 * 1024 * 1024
-            ackStallTimeoutMs = 600L
-            logger = NoopConnektLogger
+            transports = listOf(Transport.USB, Transport.LAN)
+            lan { url = "ws://10.0.0.1:9527/ws" }
+            pairing { mode = PairingMode.OPTIONAL }
+            usb {
+                mode = UsbMode.AUTO
+                accessory = UsbAccessoryIdentity("Connekt", "Connekt Hub")
+            }
+            requestTimeoutMs = 7_000L
+            advanced {
+                adbReversePort = 19527
+                enableLanDiscovery = true
+                rememberLastLanUrl = true
+                lanDiscoveryPort = 19528
+                maxReconnectDelayMs = 3_000L
+                handshakeTimeoutMs = 2_000L
+                readTimeoutMs = 20_000
+                sessionResumeTimeoutMs = 12_000L
+                replayMaxBytes = 2 * 1024 * 1024
+                ackStallTimeoutMs = 600L
+                maxTransferBytesPerSec = 512L * 1024L
+                maxReorderBufferBytes = 4L * 1024L * 1024L
+                logger = NoopConnektLogger
+            }
         }.build()
-        assertEquals(12_000L, built.sessionResumeTimeoutMs)
-        assertEquals(2 * 1024 * 1024, built.replayMaxBytes)
-        assertEquals(600L, built.ackStallTimeoutMs)
+        assertEquals(7_000L, built.requestTimeoutMs)
+        assertEquals(12_000L, built.advanced.sessionResumeTimeoutMs)
+        assertEquals(2 * 1024 * 1024, built.advanced.replayMaxBytes)
+        assertEquals(600L, built.advanced.ackStallTimeoutMs)
+        assertEquals(512L * 1024L, built.advanced.maxTransferBytesPerSec)
+        assertEquals(4L * 1024L * 1024L, built.advanced.maxReorderBufferBytes)
         assertEquals("DslApp", built.appName)
     }
 
@@ -191,15 +308,94 @@ class PublicApiParityContractTest {
         assertEquals("*", Target.ALL)
         assertEquals(64 * 1024, DEFAULT_STREAM_CHUNK_SIZE)
 
-        // ErrorCode entries + companion fromWire().
-        assertEquals(ErrorCode.PEER_OFFLINE, ErrorCode.fromWire("PEER_OFFLINE"))
-        assertEquals(ErrorCode.TIMEOUT, ErrorCode.fromWire("TIMEOUT"))
-        assertEquals(ErrorCode.NO_HANDLER, ErrorCode.fromWire("NO_HANDLER"))
-        assertEquals(ErrorCode.HANDLER_ERROR, ErrorCode.fromWire("HANDLER_ERROR"))
-        assertEquals(ErrorCode.INVALID_REQUEST, ErrorCode.fromWire("INVALID_REQUEST"))
-        assertEquals(ErrorCode.STREAM_REJECTED, ErrorCode.fromWire("STREAM_REJECTED"))
-        assertEquals(ErrorCode.STREAM_CANCELLED, ErrorCode.fromWire("STREAM_CANCELLED"))
+        // All 14 ErrorCode entries + companion fromWire().
+        val allCodes = listOf(
+            ErrorCode.PEER_OFFLINE,
+            ErrorCode.TIMEOUT,
+            ErrorCode.NO_HANDLER,
+            ErrorCode.HANDLER_ERROR,
+            ErrorCode.INVALID_REQUEST,
+            ErrorCode.PERMISSION_DENIED,
+            ErrorCode.INSUFFICIENT_STORAGE,
+            ErrorCode.DESTINATION_UNAVAILABLE,
+            ErrorCode.STORAGE_UNSUPPORTED,
+            ErrorCode.QUEUE_FULL,
+            ErrorCode.CONFIRMATION_UNKNOWN,
+            ErrorCode.INTERNAL_ERROR,
+            ErrorCode.STREAM_REJECTED,
+            ErrorCode.STREAM_CANCELLED,
+        )
+        assertEquals(14, ErrorCode.entries.size)
+        assertEquals(ErrorCode.entries.toSet(), allCodes.toSet())
+        for (code in allCodes) {
+            assertEquals(code, ErrorCode.fromWire(code.wireName))
+        }
         assertEquals(ErrorCode.INTERNAL_ERROR, ErrorCode.fromWire("UNKNOWN_CODE"))
+
+        // FileProgress, FileResult, and ConnectionInfo companion constants & file transfer models.
+        assertEquals("queued", FileProgress.STAGE_QUEUED)
+        assertEquals("sending", FileProgress.STAGE_SENDING)
+        assertEquals("confirming", FileProgress.STAGE_CONFIRMING)
+        assertEquals("saved", FileProgress.STAGE_SAVED)
+
+        assertEquals("saved", FileResult.STATUS_SAVED)
+        assertEquals("rejected", FileResult.STATUS_REJECTED)
+        assertEquals("cancelled", FileResult.STATUS_CANCELLED)
+        assertEquals("failed", FileResult.STATUS_FAILED)
+        assertEquals("unconfirmed", FileResult.STATUS_UNCONFIRMED)
+
+        assertEquals("connected", ConnectionInfo.STATUS_CONNECTED)
+        assertEquals("recovering", ConnectionInfo.STATUS_RECOVERING)
+        assertEquals("disconnected", ConnectionInfo.STATUS_DISCONNECTED)
+        assertEquals(ConnectionInfo.STATUS_DISCONNECTED, ConnectionInfo().status)
+
+        val statsDefault = PathTransferStats(bytes = 512L)
+        assertEquals(0L, statsDefault.bytesPerSec)
+        val statsActive = PathTransferStats(bytes = 1024L, bytesPerSec = 4096L)
+        assertEquals(4096L, statsActive.bytesPerSec)
+
+        assertEquals(3, FileSegmentState.entries.size)
+        val segResumed = FileSegment(0L, 256L, "resumed", FileSegmentState.RESUMED)
+        val segDone = FileSegment(256L, 512L, "usb", FileSegmentState.DONE)
+        val segActive = FileSegment(512L, 1024L, "lan", FileSegmentState.ACTIVE)
+        val progress = FileProgress(
+            peerId = Target.PC,
+            stage = FileProgress.STAGE_SENDING,
+            bytes = 512L,
+            totalBytes = 1024L,
+            resumedBytes = 256L,
+            byPath = mapOf("usb" to statsActive),
+            segments = listOf(segResumed, segDone, segActive),
+        )
+        assertEquals(3, progress.segments.size)
+        assertEquals(statsActive, progress.byPath["usb"])
+
+        val optsDefault = FileSendOptions()
+        assertEquals(30_000L, optsDefault.timeoutMs)
+        assertNull(optsDefault.maxBytesPerSec)
+        val optsCustom = FileSendOptions(
+            id = "f1",
+            name = "doc.pdf",
+            mime = "application/pdf",
+            timeoutMs = 10_000L,
+            meta = mapOf("k" to "v"),
+            maxBytesPerSec = 0L,
+            onProgress = { _ -> },
+        )
+        assertEquals("f1", optsCustom.id)
+        assertEquals(0L, optsCustom.maxBytesPerSec)
+
+        val hub = DiscoveredHubInfo(
+            hubId = "hub-1",
+            name = "Studio Mac",
+            urls = listOf("wss://192.168.1.5:9527/ws"),
+            pairingMethods = setOf(PairingMethod.CODE, PairingMethod.APPROVAL),
+            alreadyPaired = false,
+        )
+        assertTrue(hub.supportsCode)
+        assertTrue(hub.supportsApproval)
+        val paired = PairedHub(hubId = "hub-1", urls = hub.urls, method = PairingMethod.CODE)
+        assertEquals(PairingMethod.CODE, paired.method)
 
         val ex = ConnektException(ErrorCode.TIMEOUT, "timed out")
         assertEquals(ErrorCode.TIMEOUT, ex.code)
@@ -265,7 +461,7 @@ class PublicApiParityContractTest {
         val maybeClient: ConnektClient? = ConnektClient.getInstance()
         maybeClient?.channel("parity")
 
-        val customTransport: TransportClient = object : StreamTransportClient {
+        val customTransport: StreamTransportClient = object : StreamTransportClient {
             override val kind: TransportKind = TransportKind.RELAY
             override suspend fun connect(): StreamConnection = object : StreamConnection {
                 override val input: InputStream = byteArrayOf().inputStream()
@@ -277,6 +473,14 @@ class PublicApiParityContractTest {
             }
         }
         assertEquals(TransportKind.RELAY, customTransport.kind)
+        assertNull(customTransport.physicalGroup)
+
+        val groupedTransport: StreamTransportClient = object : StreamTransportClient {
+            override val kind: TransportKind = TransportKind("radio")
+            override val physicalGroup: String = "radio-a"
+            override suspend fun connect(): StreamConnection = customTransport.connect()
+        }
+        assertEquals("radio-a", groupedTransport.physicalGroup)
     }
 
     private fun assertNotNullState(
@@ -306,12 +510,15 @@ class PublicApiParityContractTest {
     ) {
         val c1: ConnektClient = Connekt.init(context, ConnektConfig(), customTransports)
         val c2: ConnektClient = ConnektClient.init(context, customTransports) {
-            sessionResumeTimeoutMs = 15_000L
-            replayMaxBytes = 4 * 1024 * 1024
-            ackStallTimeoutMs = 800L
+            advanced {
+                sessionResumeTimeoutMs = 15_000L
+                replayMaxBytes = 4 * 1024 * 1024
+                ackStallTimeoutMs = 800L
+            }
         }
         val c3: ConnektClient = ConnektClient.init(context, ConnektConfig(), customTransports)
         val c4: ConnektClient = ConnektClient.create(context, ConnektConfig(), customTransports)
+        ConnektClient.createNamed(context, "secondary", ConnektConfig(), customTransports)
         val c5: ConnektClient? = ConnektClient.getInstance()
         c4.start()
         c4.stop()
@@ -319,12 +526,26 @@ class PublicApiParityContractTest {
         val conn: Boolean = c4.isConnected
         val st: StateFlow<ConnectionState> = c4.state
         val ps: StateFlow<List<PeerInfo>> = c4.peers
+        c4.transports.requestUsbAccessoryPermission()
+        c4.transports.requestUsbAccessoryPermission(null)
+        c4.transports.pairedHubIds()
+        c4.transports.forgetHub("hub-id")
         c4.transports.connectLan("wss://example.com/ws")
         c4.transports.disconnectLan()
         val cached: List<String> = c4.transports.cachedLanUrls()
         c4.transports.clearLanCache()
         c4.transports.remove(TransportKind.LAN)
         customTransports.firstOrNull()?.let { c4.transports.register(it) }
+        val discovered1: List<DiscoveredHubInfo> = c4.discoverHubs(1_500L)
+        val discovered2: List<DiscoveredHubInfo> = Connekt.discoverHubs()
+        val discovered3: List<DiscoveredHubInfo> = ConnektClient.discoverHubs(2_000L)
+        val hub = discovered1.first()
+        val pHub1: PairedHub = c4.pairWithCode("123456", target = hub, timeoutMs = 10_000L)
+        val pHub2: PairedHub = Connekt.pairWithCode("connekt://pair?h=1")
+        val pHub3: PairedHub = ConnektClient.pairWithCode("123456", hub, 5_000L)
+        val aHub1: PairedHub = c4.requestPairing(hub, onVerificationCode = { _ -> }, timeoutMs = 30_000L)
+        val aHub2: PairedHub = Connekt.requestPairing(hub)
+        val aHub3: PairedHub = ConnektClient.requestPairing(hub, { _ -> }, 45_000L)
         ConnektClient.stop()
 
         val ch: ConnektChannel = ConnektClient.channel("demo")

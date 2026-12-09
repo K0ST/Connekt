@@ -1,5 +1,6 @@
 package dev.mobra.connekt.stream
 
+import dev.mobra.connekt.AdvancedConfig
 import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ConnektLogger
@@ -7,7 +8,6 @@ import dev.mobra.connekt.DEFAULT_STREAM_CHUNK_SIZE
 import dev.mobra.connekt.ErrorCode
 import dev.mobra.connekt.InboundStream
 import dev.mobra.connekt.InboundStreamItem
-import dev.mobra.connekt.LanAutoSwitch
 import dev.mobra.connekt.OutboundStream
 import dev.mobra.connekt.Payload
 import dev.mobra.connekt.Target
@@ -313,10 +313,10 @@ class StreamIntegrityTest {
             osVersion = "15",
         )
         val config = ConnektConfig(
-            enableAdb = false,
-            enableLan = false,
-            sessionResumeTimeoutMs = sessionResumeTimeoutMs,
-            logger = silentLogger,
+            advanced = AdvancedConfig(
+                sessionResumeTimeoutMs = sessionResumeTimeoutMs,
+                logger = silentLogger,
+            ),
         )
         val session = SessionManager(identity, config, listOf(SingleShotTransport(conn)))
         session.start()
@@ -779,11 +779,10 @@ class StreamIntegrityTest {
         val session = SessionManager(
             identity,
             ConnektConfig(
-                enableAdb = true,
-                enableLan = true,
-                lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-                sessionResumeTimeoutMs = 5_000L,
-                logger = silentLogger,
+                advanced = AdvancedConfig(
+                    sessionResumeTimeoutMs = 5_000L,
+                    logger = silentLogger,
+                ),
             ),
             listOf(
                 object : FrameTransportClient {
@@ -1187,7 +1186,7 @@ class StreamIntegrityTest {
                     expectedDigest.update(data)
                     inflight.acquire()
                     assertTrue(
-                        "Fast concurrent stream must never spuriously overflow at chunk $i (buffered=${stream.bufferedBytesForTest()})",
+                        "Fast concurrent stream must never spuriously overflow at chunk $i (buffered=${stream.bufferedByteCount})",
                         stream.tryEnqueueChunk(data),
                     )
                 }
@@ -1201,7 +1200,7 @@ class StreamIntegrityTest {
             assertFalse("Healthy fast stream must not cancel upstream", upstreamCancelled.get())
             assertEquals(chunkCount.toLong() * chunkSize, totalRead)
             assertArrayEquals(expectedDigest.digest(), actualDigest.digest())
-            assertEquals(0L, stream.bufferedBytesForTest())
+            assertEquals(0L, stream.bufferedByteCount)
         }
 
         // Part B: End-to-end SessionManager stream exceeding the 8 MiB inbound buffer cap (10 MiB
@@ -1252,7 +1251,7 @@ class StreamIntegrityTest {
                 val (actualBytes, actualHash) = withTimeout(10_000L) { consumedDigest.await() }
                 assertEquals(totalChunks.toLong() * DEFAULT_STREAM_CHUNK_SIZE, actualBytes)
                 assertArrayEquals(expectedDigest.digest(), actualHash)
-                assertEquals(0L, inbound.bufferedBytesForTest())
+                assertEquals(0L, inbound.bufferedByteCount)
             } finally {
                 session.stop()
             }
@@ -1313,7 +1312,7 @@ class StreamIntegrityTest {
             }
             assertTrue(cancelFrame.isError)
             assertEquals(ErrorCode.STREAM_CANCELLED, RouteHeader.fromJsonString(cancelFrame.headerAsString()).errCode)
-            assertEquals("Buffered bytes must be reclaimed immediately on overflow", 0L, inbound.bufferedBytesForTest())
+            assertEquals("Buffered bytes must be reclaimed immediately on overflow", 0L, inbound.bufferedByteCount)
 
             allowRead.complete(Unit)
             val slowRes = withTimeout(2_000L) { slowOutcome.await() }
@@ -1322,5 +1321,30 @@ class StreamIntegrityTest {
         } finally {
             session.stop()
         }
+    }
+
+    @Test
+    fun writeOwnedAvoidsExtraCopyWhilePublicWriteDefensivelyCopies() = runBlocking {
+        val sent = mutableListOf<ByteArray>()
+        val stream = OutboundStream(
+            streamId = 1,
+            channel = "file",
+            chunkSize = 64 * 1024,
+            writeChunkFn = { _, bytes -> sent.add(bytes) },
+            tryWriteChunksFn = { _, _ -> false },
+            closeFn = { _, _, _ -> },
+        )
+
+        val owned = ByteArray(1024) { (it and 0xFF).toByte() }
+        stream.writeOwned(owned)
+        assertEquals(1, sent.size)
+        assertTrue("writeOwned should pass <= chunkSize array without extra copy", sent[0] === owned)
+
+        val shared = ByteArray(1024) { 0x41 }
+        stream.write(shared)
+        shared.fill(0x5A)
+        assertEquals(2, sent.size)
+        assertFalse("public write must defensively copy caller buffer", sent[1] === shared)
+        assertEquals(0x41.toByte(), sent[1][0])
     }
 }

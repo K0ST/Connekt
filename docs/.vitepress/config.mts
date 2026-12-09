@@ -39,9 +39,10 @@ export default defineConfig({
       ...sdkGroups,
       {
         text: 'Reference',
-        activeMatch: '/(api|protocol|control-api)',
+        activeMatch: '/(api|protocol|control-api|file-transfer)',
         items: [
           { text: 'API Reference', link: '/api' },
+          { text: 'File Transfers', link: '/file-transfer' },
           { text: 'PC Control API', link: '/control-api' },
           { text: 'Wire Protocol (CK v1)', link: '/protocol' },
           { text: 'Security Policy', link: 'https://github.com/K0ST/Connekt/blob/main/.github/SECURITY.md' },
@@ -53,6 +54,7 @@ export default defineConfig({
           { text: 'GitHub Releases', link: 'https://github.com/K0ST/Connekt/releases' },
           ...(preview ? [] : [
             { text: 'Maven Central', link: 'https://central.sonatype.com/artifact/dev.mobra/connekt-client' },
+            { text: 'Swift Package Index', link: 'https://swiftpackageindex.com/K0ST/Connekt' },
             { text: 'npm (@connekt/hub)', link: 'https://www.npmjs.com/package/@connekt/hub' },
             { text: 'npm (@connekt/client)', link: 'https://www.npmjs.com/package/@connekt/client' },
             { text: 'PyPI (connekt-hub)', link: 'https://pypi.org/project/connekt-hub/' },
@@ -69,6 +71,9 @@ export default defineConfig({
           { text: 'Getting Started', link: '/guide/getting-started' },
           { text: 'Why Connekt', link: '/guide/why-connekt' },
           { text: 'Architecture & Failover', link: '/guide/architecture' },
+          { text: 'Android USB Accessory', link: '/guide/android-usb' },
+          { text: 'Stream Live Video', link: '/guide/video-stream' },
+          { text: 'Storage & WebViews', link: '/guide/storage-and-webviews' },
           { text: 'Multiple Hubs & App IDs', link: '/control-api#separate-products' },
           { text: 'Production No-Op Builds', link: '/guide/no-op' },
           { text: 'Interactive Demos', link: '/guide/demos' },
@@ -79,6 +84,7 @@ export default defineConfig({
         text: 'Reference',
         items: [
           { text: 'API Reference', link: '/api' },
+          { text: 'File Transfers', link: '/file-transfer' },
           { text: 'PC Control API', link: '/control-api' },
           { text: 'Wire Protocol (CK v1)', link: '/protocol' },
           { text: 'Security Policy', link: 'https://github.com/K0ST/Connekt/blob/main/.github/SECURITY.md' },

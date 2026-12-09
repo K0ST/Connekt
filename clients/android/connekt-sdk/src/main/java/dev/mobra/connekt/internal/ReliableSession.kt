@@ -91,6 +91,13 @@ internal class ReliableSession(
         pendingReplay.size
     }
 
+    fun probeOldestUnacked(): Int = synchronized(lock) {
+        if (pendingReplay.isNotEmpty() || unacked.isEmpty()) return 0
+        lastAckProgressNanos = System.nanoTime()
+        pendingReplay.addLast(unacked.first().frame)
+        1
+    }
+
     fun popReplay(): Frame? = synchronized(lock) {
         if (pendingReplay.isEmpty()) null else pendingReplay.removeFirst()
     }

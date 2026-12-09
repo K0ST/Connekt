@@ -1,5 +1,7 @@
 package dev.mobra.connekt
 
+import android.net.Uri
+import java.io.File
 import dev.mobra.connekt.protocol.IncomingMessage
 import dev.mobra.connekt.protocol.IncomingRequest
 
@@ -11,6 +13,172 @@ class ConnektChannel internal constructor(
     val name: String,
     private val clientProvider: () -> ConnektClient?,
 ) {
+    init {
+        require(!name.startsWith(dev.mobra.connekt.internal.FILE_CHANNEL_PREFIX)) { "Reserved file transfer channel" }
+    }
+
+    /** Receive one offer at a time per sender. Cancel the subscription to stop receiving. */
+    fun onFile(handler: suspend (IncomingFile) -> Unit): Subscription =
+        clientProvider()?.files?.subscribe(name, handler) ?: Subscription {}
+
+    suspend fun sendFile(
+        source: File,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): FileReceipt = sendFileTo(Target.PC, source, id, name, mime, timeoutMs, meta, onProgress)
+
+    suspend fun sendFile(
+        source: File,
+        options: FileSendOptions,
+    ): FileReceipt = sendFileTo(Target.PC, source, options)
+
+    suspend fun sendFileTo(
+        to: String,
+        source: File,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): FileReceipt = requireClient().files.send(
+        this.name, to, source, id, name, mime, timeoutMs, onProgress, meta,
+    )
+
+    suspend fun sendFileTo(
+        to: String,
+        source: File,
+        options: FileSendOptions,
+    ): FileReceipt = requireClient().files.send(
+        this.name, to, source, options.id, options.name, options.mime,
+        options.timeoutMs, options.onProgress, options.meta, options.maxBytesPerSec,
+    )
+
+    suspend fun sendFileTo(
+        to: Collection<String>,
+        source: File,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): List<FileResult> = requireClient().files.sendMany(
+        this.name, to, source, id, name, mime, timeoutMs, onProgress, meta,
+    )
+
+    suspend fun sendFileTo(
+        to: Collection<String>,
+        source: File,
+        options: FileSendOptions,
+    ): List<FileResult> = requireClient().files.sendMany(
+        this.name, to, source, options.id, options.name, options.mime,
+        options.timeoutMs, options.onProgress, options.meta, options.maxBytesPerSec,
+    )
+
+    suspend fun broadcastFile(
+        source: File,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): List<FileResult> = requireClient().files.sendMany(
+        this.name, null, source, id, name, mime, timeoutMs, onProgress, meta,
+    )
+
+    suspend fun broadcastFile(
+        source: File,
+        options: FileSendOptions,
+    ): List<FileResult> = requireClient().files.sendMany(
+        this.name, null, source, options.id, options.name, options.mime,
+        options.timeoutMs, options.onProgress, options.meta, options.maxBytesPerSec,
+    )
+
+    suspend fun sendFile(
+        source: Uri,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): FileReceipt = sendFileTo(Target.PC, source, id, name, mime, timeoutMs, meta, onProgress)
+
+    suspend fun sendFile(
+        source: Uri,
+        options: FileSendOptions,
+    ): FileReceipt = sendFileTo(Target.PC, source, options)
+
+    suspend fun sendFileTo(
+        to: String,
+        source: Uri,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): FileReceipt = requireClient().files.send(
+        this.name, to, source, id, name, mime, timeoutMs, onProgress, meta,
+    )
+
+    suspend fun sendFileTo(
+        to: String,
+        source: Uri,
+        options: FileSendOptions,
+    ): FileReceipt = requireClient().files.send(
+        this.name, to, source, options.id, options.name, options.mime,
+        options.timeoutMs, options.onProgress, options.meta, options.maxBytesPerSec,
+    )
+
+    suspend fun sendFileTo(
+        to: Collection<String>,
+        source: Uri,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): List<FileResult> = requireClient().files.sendMany(
+        this.name, to, source, id, name, mime, timeoutMs, onProgress, meta,
+    )
+
+    suspend fun sendFileTo(
+        to: Collection<String>,
+        source: Uri,
+        options: FileSendOptions,
+    ): List<FileResult> = requireClient().files.sendMany(
+        this.name, to, source, options.id, options.name, options.mime,
+        options.timeoutMs, options.onProgress, options.meta, options.maxBytesPerSec,
+    )
+
+    suspend fun broadcastFile(
+        source: Uri,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): List<FileResult> = requireClient().files.sendMany(
+        this.name, null, source, id, name, mime, timeoutMs, onProgress, meta,
+    )
+
+    suspend fun broadcastFile(
+        source: Uri,
+        options: FileSendOptions,
+    ): List<FileResult> = requireClient().files.sendMany(
+        this.name, null, source, options.id, options.name, options.mime,
+        options.timeoutMs, options.onProgress, options.meta, options.maxBytesPerSec,
+    )
+
     /** Queue a message for the computer. Returns false when offline or the queue is full. */
     fun post(data: ByteArray): Boolean = postTo(Target.PC, data)
     fun post(data: String): Boolean = postTo(Target.PC, data)

@@ -39,6 +39,7 @@ import dev.mobra.connekt.demo.HubFeedItem
 import dev.mobra.connekt.demo.LogDirection
 import dev.mobra.connekt.demo.TrafficPulse
 import dev.mobra.connekt.ConnektClient
+import dev.mobra.connekt.DiscoveredHubInfo
 import dev.mobra.connekt.Target
 import dev.mobra.connekt.protocol.ConnectionState
 import dev.mobra.connekt.protocol.PeerInfo
@@ -79,6 +80,50 @@ fun OverviewTab(
     var busy by remember { mutableStateOf(false) }
     var showLinkDetails by rememberSaveable { mutableStateOf(false) }
     var lanUrl by rememberSaveable { mutableStateOf("ws://192.168.1.100:9527/ws") }
+    var pairingTab by rememberSaveable { mutableIntStateOf(0) }
+    var pairingCodeInput by rememberSaveable { mutableStateOf("") }
+    var pairingBusy by remember { mutableStateOf(false) }
+    var pairingStatus by remember { mutableStateOf<String?>(null) }
+    var approvalSas by remember { mutableStateOf<String?>(null) }
+    var discoveredHubs by remember { mutableStateOf<List<DiscoveredHubInfo>>(emptyList()) }
+    var pairedIds by remember { mutableStateOf(ConnektClient.transports.pairedHubIds()) }
+    var showQrPairingDialog by remember { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(state) {
+        pairedIds = ConnektClient.transports.pairedHubIds()
+    }
+
+    if (showQrPairingDialog) {
+        QrConnectDialog(
+            initialUrl = "",
+            onDismiss = { showQrPairingDialog = false },
+            onConnectUrl = { payload ->
+                showQrPairingDialog = false
+                if (payload.startsWith("ws://") || payload.startsWith("wss://")) {
+                    ConnektClient.transports.connectLan(payload)
+                    onNotify("Connecting over Wi-Fi...")
+                } else {
+                    pairingBusy = true
+                    pairingStatus = "Pairing via QR / code..."
+                    scope.launch {
+                        runCatching { ConnektClient.pairWithCode(payload) }
+                            .onSuccess { paired ->
+                                pairedIds = ConnektClient.transports.pairedHubIds()
+                                pairingStatus = "Paired (${paired.method.name}) with ${paired.hubId.take(10)}"
+                                app.recordLog(LogDirection.SYSTEM, "pairing", "lan", pairingStatus!!)
+                                onNotify("Wireless pairing succeeded")
+                            }
+                            .onFailure { err ->
+                                pairingStatus = "Failed: ${err.message}"
+                                app.recordLog(LogDirection.ERROR, "pairing", "lan", err.message ?: "Pairing failed")
+                                onNotify(err.message ?: "Pairing failed")
+                            }
+                        pairingBusy = false
+                    }
+                }
+            },
+        )
+    }
 
     val connected = state as? ConnectionState.Connected
     val links = connected?.allTransports.orEmpty()
@@ -107,6 +152,241 @@ fun OverviewTab(
                     }
                 },
             )
+        }
+
+        // 1.5 Wireless Pairing Card (QR / 6-Digit CPace Code / LAN Discovery & Approval SAS)
+        item {
+            AppCard(contentPadding = PaddingValues(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LcIcon(Icons.Wifi, tint = c.accentText, size = 16.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Wireless Pairing", style = ConnektType.heading, color = c.text1)
+                        Text(
+                            "Pair without USB via QR, 6-digit code, or Hub approval",
+                            style = ConnektType.caption,
+                            color = c.text3,
+                        )
+                    }
+                    Tag("${pairedIds.size} paired", if (pairedIds.isNotEmpty()) Tone.Success else Tone.Neutral)
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Segmented(
+                    options = listOf("Code / QR", "Discover & Approve"),
+                    selectedIndex = pairingTab,
+                    onSelect = { pairingTab = it },
+                )
+                Spacer(Modifier.height(12.dp))
+
+                if (pairingTab == 0) {
+                    FieldLabel("6-Digit Code or connekt://pair URI")
+                    Spacer(Modifier.height(6.dp))
+                    InputField(
+                        value = pairingCodeInput,
+                        onValueChange = { pairingCodeInput = it },
+                        placeholder = "482-915 or connekt://pair?...",
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryButton(
+                            text = if (pairingBusy) "Pairing..." else "Pair with Code",
+                            icon = Icons.Link,
+                            enabled = !pairingBusy && pairingCodeInput.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val raw = pairingCodeInput.trim()
+                                pairingBusy = true
+                                pairingStatus = "Verifying code on LAN..."
+                                approvalSas = null
+                                scope.launch {
+                                    runCatching { ConnektClient.pairWithCode(raw) }
+                                        .onSuccess { paired ->
+                                            pairedIds = ConnektClient.transports.pairedHubIds()
+                                            pairingCodeInput = ""
+                                            pairingStatus = "Paired with ${paired.hubId.take(10)} (${paired.method.name})"
+                                            app.recordLog(LogDirection.SYSTEM, "pairing", "lan", pairingStatus!!)
+                                            onNotify("Paired over Wi-Fi")
+                                        }
+                                        .onFailure { err ->
+                                            pairingStatus = "Error: ${err.message}"
+                                            app.recordLog(LogDirection.ERROR, "pairing", "lan", err.message ?: "Pairing failed")
+                                            onNotify(err.message ?: "Pairing failed")
+                                        }
+                                    pairingBusy = false
+                                }
+                            },
+                        )
+                        SecondaryButton(
+                            text = "Scan QR",
+                            icon = Icons.QrCode,
+                            enabled = !pairingBusy,
+                            onClick = { showQrPairingDialog = true },
+                        )
+                    }
+                } else {
+                    PrimaryButton(
+                        text = if (pairingBusy) "Working..." else "Scan LAN Hubs",
+                        icon = Icons.Wifi,
+                        enabled = !pairingBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            pairingBusy = true
+                            approvalSas = null
+                            pairingStatus = "Scanning local network..."
+                            scope.launch {
+                                runCatching { ConnektClient.discoverHubs(2_500L) }
+                                    .onSuccess { hubs ->
+                                        discoveredHubs = hubs
+                                        pairedIds = ConnektClient.transports.pairedHubIds()
+                                        pairingStatus = if (hubs.isEmpty()) {
+                                            "No pairable Hubs found on this Wi-Fi"
+                                        } else {
+                                            "Found ${hubs.size} Hub(s)"
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        pairingStatus = "Scan error: ${err.message}"
+                                    }
+                                pairingBusy = false
+                            }
+                        },
+                    )
+                    if (approvalSas != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.accentSubtle)
+                                .border(1.dp, c.accent, RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Confirm on PC Hub", style = ConnektType.caption, color = c.text2)
+                                Text(
+                                    text = "SAS Code: ${approvalSas!!.take(3)}-${approvalSas!!.drop(3)}",
+                                    style = ConnektType.heading,
+                                    color = c.accentText,
+                                )
+                            }
+                        }
+                    }
+                    if (discoveredHubs.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            discoveredHubs.forEach { hub ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(c.surface2)
+                                        .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = hub.name,
+                                            style = ConnektType.label,
+                                            color = c.text1,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val methodsLabel = if (hub.pairingMethods.isEmpty()) {
+                                            "idle"
+                                        } else {
+                                            hub.pairingMethods.joinToString(", ") { it.name.lowercase() }
+                                        }
+                                        Text(
+                                            text = "${hub.hubId.take(10)}$DOT$methodsLabel",
+                                            style = ConnektType.monoXs,
+                                            color = c.text3,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    SecondaryButton(
+                                        text = if (hub.alreadyPaired) "Re-pair" else "Request",
+                                        enabled = !pairingBusy && hub.supportsApproval,
+                                        onClick = {
+                                            pairingBusy = true
+                                            approvalSas = null
+                                            pairingStatus = "Requesting approval from ${hub.name}..."
+                                            scope.launch {
+                                                runCatching {
+                                                    ConnektClient.requestPairing(
+                                                        hub = hub,
+                                                        onVerificationCode = { sas ->
+                                                            approvalSas = sas
+                                                            pairingStatus = "Waiting for PC to approve ($sas)..."
+                                                        },
+                                                    )
+                                                }
+                                                    .onSuccess { paired ->
+                                                        pairedIds = ConnektClient.transports.pairedHubIds()
+                                                        approvalSas = null
+                                                        pairingStatus = "Approved by ${hub.name} (${paired.hubId.take(10)})"
+                                                        app.recordLog(LogDirection.SYSTEM, "pairing", "lan", pairingStatus!!)
+                                                        onNotify("Paired with ${hub.name}")
+                                                    }
+                                                    .onFailure { err ->
+                                                        approvalSas = null
+                                                        pairingStatus = "Approval failed: ${err.message}"
+                                                        app.recordLog(LogDirection.ERROR, "pairing", "lan", err.message ?: "Approval failed")
+                                                        onNotify(err.message ?: "Approval failed")
+                                                    }
+                                                pairingBusy = false
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                pairingStatus?.let { statusText ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(statusText, style = ConnektType.monoXs, color = c.text2)
+                }
+
+                if (pairedIds.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Divider()
+                    Spacer(Modifier.height(8.dp))
+                    FieldLabel("Paired Hubs")
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        pairedIds.forEach { hubId ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = hubId.take(16) + "...",
+                                    style = ConnektType.monoXs,
+                                    color = c.text2,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextAction(
+                                    text = "Forget",
+                                    onClick = {
+                                        ConnektClient.transports.forgetHub(hubId)
+                                        pairedIds = ConnektClient.transports.pairedHubIds()
+                                        pairingStatus = "Forgot Hub ${hubId.take(10)}"
+                                        onNotify("Forgot Hub")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 2. Focused Node Interaction Card (Request / Send / Subscribe)

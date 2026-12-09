@@ -43,7 +43,9 @@ public final class OutboundStream: @unchecked Sendable {
         return closed
     }
 
+    #if DEBUG
     internal var pendingWriterCount: Int { lock.withLock { waitingWriters.count } }
+    #endif
 
     internal func onRemoteTerminated(code: ErrorCode, message: String) {
         terminate(ConnektError(code, message), notifyReceiver: false)
@@ -117,16 +119,26 @@ public final class OutboundStream: @unchecked Sendable {
 
     /// Reliably writes `data`, automatically slicing into 64 KiB chunks.
     public func write(_ data: Data) async throws {
+        _ = try await writeCounted(data)
+    }
+
+    internal func writeCounted(_ data: Data) async throws -> Int {
         try await beginWrite()
         defer { endWrite() }
         var offset = data.startIndex
+        var frames = 0
         do {
             while offset < data.endIndex {
                 try checkWriter()
                 let end = data.index(offset, offsetBy: chunkSize, limitedBy: data.endIndex) ?? data.endIndex
-                try await writeChunkFn(streamId, Data(data[offset..<end]))
+                let chunk = (offset == data.startIndex && end == data.endIndex && data.startIndex == 0)
+                    ? data
+                    : Data(data[offset..<end])
+                try await writeChunkFn(streamId, chunk)
+                frames += 1
                 offset = end
             }
+            return frames
         } catch {
             if offset != data.startIndex || isClosed { abort(reason: "Stream write interrupted") }
             throw error
@@ -167,7 +179,10 @@ public final class OutboundStream: @unchecked Sendable {
         var offset = data.startIndex
         while offset < data.endIndex {
             let end = data.index(offset, offsetBy: chunkSize, limitedBy: data.endIndex) ?? data.endIndex
-            chunks.append(Data(data[offset..<end]))
+            let chunk = (offset == data.startIndex && end == data.endIndex && data.startIndex == 0)
+                ? data
+                : Data(data[offset..<end])
+            chunks.append(chunk)
             offset = end
         }
         if lock.withLock({ failure != nil }) { return false }
@@ -234,6 +249,11 @@ public final class OutboundStream: @unchecked Sendable {
         terminate(ConnektError(.handlerError, reason), notifyReceiver: true)
     }
 
+    /// A missing worker's ranges can move to another link. Keep this distinct from a local source failure.
+    internal func cancelFileWorker() {
+        terminate(ConnektError(.streamCancelled, "File worker interrupted"), notifyReceiver: true)
+    }
+
     private func terminate(_ error: ConnektError, notifyReceiver: Bool) {
         lock.lock()
         guard !closed || (pendingClose != nil && failure == nil) else {
@@ -297,7 +317,7 @@ public final class InboundStream: @unchecked Sendable {
         /// Enqueues an incoming chunk or hands it directly to an active awaiting consumer.
         /// Returns an overflow reason string if the bounded backlog limit was exceeded (in which
         /// case the queue fails explicitly with `.streamCancelled` and immediately reclaims memory).
-        func push(_ data: Data) -> String? {
+        func push(_ data: Data, receivedGroup: String?) -> String? {
             lock.lock()
             guard terminalState == nil else {
                 lock.unlock()
@@ -306,7 +326,7 @@ public final class InboundStream: @unchecked Sendable {
             if !waiters.isEmpty {
                 let directWaiter = waiters.removeFirst().1
                 lock.unlock()
-                directWaiter.resume(returning: Payload(data))
+                directWaiter.resume(returning: Payload(data, receivedGroup: receivedGroup))
                 return nil
             }
 
@@ -323,7 +343,7 @@ public final class InboundStream: @unchecked Sendable {
                 return reason
             }
 
-            buffer.append(Payload(data))
+            buffer.append(Payload(data, receivedGroup: receivedGroup))
             bufferedBytesValue = nextBytes
             lock.unlock()
             return nil
@@ -518,6 +538,7 @@ public final class InboundStream: @unchecked Sendable {
         queue.isFinished
     }
 
+    #if DEBUG
     internal var bufferedChunkCount: Int {
         queue.bufferedChunkCount
     }
@@ -526,16 +547,13 @@ public final class InboundStream: @unchecked Sendable {
         queue.bufferedByteCount
     }
 
-    internal var pendingWaiterCountForTesting: Int {
+    internal var pendingWaiterCount: Int {
         queue.waiterCount
     }
+    #endif
 
-    internal func nextChunkForTesting() async throws -> Payload? {
-        try await queue.next()
-    }
-
-    internal func pushChunk(_ data: Data) {
-        if let overflowReason = queue.push(data) {
+    internal func pushChunk(_ data: Data, receivedGroup: String? = nil) {
+        if let overflowReason = queue.push(data, receivedGroup: receivedGroup) {
             terminateUpstreamFn(streamId, .streamCancelled, overflowReason)
         }
     }

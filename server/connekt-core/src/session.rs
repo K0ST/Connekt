@@ -2,6 +2,20 @@ use crate::protocol::Frame;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+/// Local arrival context travels with a frame through reordering and is never serialized.
+#[derive(Debug)]
+pub(crate) struct ReceivedFrame {
+    pub frame: Frame,
+    pub group: Option<std::sync::Arc<str>>,
+}
+
+impl std::ops::Deref for ReceivedFrame {
+    type Target = Frame;
+    fn deref(&self) -> &Frame {
+        &self.frame
+    }
+}
+
 /// Default per-peer outbound replay buffer byte cap (4 MiB).
 pub const DEFAULT_REPLAY_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Default grace window to keep a reliable session alive after its last physical link closes.
@@ -140,6 +154,24 @@ impl OutboundReplayBuffer {
         self.pending_replay.len()
     }
 
+    /// Schedules just the oldest unacknowledged frame as a lightweight ACK probe when another
+    /// physical link in a multipath session is evicted (an ACK for this domain may have been lost
+    /// in flight on the evicted link). Receiving a duplicate forces the peer to send an immediate
+    /// cumulative ACK over a surviving link.
+    pub fn probe_oldest_unacked(&mut self) -> usize {
+        if !self.pending_replay.is_empty() {
+            return 0;
+        }
+        let Some(oldest) = self.unacked.front_mut() else {
+            return 0;
+        };
+        let now = Instant::now();
+        oldest.sent_at = now;
+        self.last_ack_progress_at = now;
+        self.pending_replay.push_back(oldest.frame.clone());
+        1
+    }
+
     /// Pops the next frame awaiting replay on the new transport pipe.
     pub fn pop_replay(&mut self) -> Option<Frame> {
         self.pending_replay.pop_front()
@@ -226,7 +258,7 @@ impl OutboundReplayBuffer {
 #[derive(Debug)]
 pub struct InboundReorderBuffer {
     next_expected_seq: u64,
-    buffered: BTreeMap<u64, Frame>,
+    buffered: BTreeMap<u64, ReceivedFrame>,
     buffered_bytes: usize,
     max_frames: usize,
     max_bytes: usize,
@@ -259,6 +291,14 @@ impl InboundReorderBuffer {
 
     /// Processes an incoming frame and returns `(in_order_frames_to_deliver, should_ack_now)`.
     pub fn on_frame(&mut self, frame: Frame) -> (Vec<Frame>, bool) {
+        let (ready, ack) = self.on_received(ReceivedFrame { frame, group: None });
+        (
+            ready.into_iter().map(|received| received.frame).collect(),
+            ack,
+        )
+    }
+
+    pub(crate) fn on_received(&mut self, frame: ReceivedFrame) -> (Vec<ReceivedFrame>, bool) {
         if !frame.has_seq() || frame.seq == 0 {
             return (vec![frame], false);
         }

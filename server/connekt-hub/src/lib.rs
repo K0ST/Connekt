@@ -1,13 +1,14 @@
 pub mod api;
+pub mod cli;
 pub mod security;
 pub mod ws_control;
 pub mod ws_device;
 
+pub use cli::run_cli;
+
 use axum::extract::DefaultBodyLimit;
 use axum::http::{header, HeaderValue, Method};
 use axum::middleware;
-#[cfg(feature = "web-ui")]
-use axum::response::Html;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
@@ -26,14 +27,6 @@ use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 const CLIENT_SDK_JS: &str = include_str!("../assets/connekt-client.js");
-#[cfg(feature = "web-ui")]
-const INDEX_HTML: &str = include_str!("../../../examples/web-demo/index.html");
-#[cfg(feature = "web-ui")]
-const MOBILE_HTML: &str = include_str!("../../../examples/web-demo/mobile.html");
-#[cfg(feature = "web-ui")]
-const DEMO_RENDERERS_JS: &str = include_str!("../../../examples/web-demo/demo-renderers.js");
-#[cfg(feature = "web-ui")]
-const FILE_DROP_JS: &str = include_str!("../../../examples/web-demo/demo/file-drop.js");
 
 /// Default maximum total queued outbound bytes per Control API WebSocket client (16 MiB).
 pub const DEFAULT_CONTROL_WS_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
@@ -130,6 +123,8 @@ pub struct DaemonState {
     requests: ws_control::ControlRequests,
     /// Control API clients that registered `on_stream` handlers keyed by channel name.
     control_stream_handlers: RwLock<StreamHandlers>,
+    /// Bridge forwarding wireless approval pairing requests to loopback Control WS clients.
+    pub(crate) pairing_approvals: ws_control::PairingApprovalBridge,
 }
 
 impl DaemonState {
@@ -160,6 +155,7 @@ impl DaemonState {
             next_control_client_id: AtomicU64::new(1),
             requests: ws_control::ControlRequests::default(),
             control_stream_handlers: RwLock::new(StreamHandlers::default()),
+            pairing_approvals: ws_control::PairingApprovalBridge::default(),
         });
 
         let weak_state = Arc::downgrade(&state);
@@ -249,16 +245,19 @@ async fn check_app_scope(
     next.run(req).await
 }
 
-/// Builds the complete Axum [`Router`] with REST API, WebSocket Control API, browser Client SDK,
-/// and (when the `web-ui` Cargo feature is enabled) the embedded Web Debugger and Demo Companion.
+/// Builds the complete Axum [`Router`] with REST API, WebSocket Control API, and browser Client SDK.
 ///
 /// Security boundary:
-/// - **Control routes** (`/`, `/api/v1/health`, `/api/v1/peers`, `/api/v1/send`, `/api/v1/request`,
-///   `/api/v1/control`) are protected by loopback-by-default IP enforcement (`--lan-control` opt-in),
+/// - **Control routes** (`/api/v1/health`, `/api/v1/peers`, `/api/v1/send`, `/api/v1/request`,
+///   `/api/v1/control`, plus any `extra_control` routes) are protected by loopback-by-default IP enforcement (`--lan-control` opt-in),
 ///   strict `Origin`/CORS allowlisting (loopback + `--allow-origin`), and Bearer token auth.
-/// - **Device-facing routes** (`/ws`, `/sdk/connekt-client.js`, `/m`, `/demo/renderers.js`) remain
+/// - **Device-facing routes** (`/ws`, `/sdk/connekt-client.js`, plus any `extra_device` routes) remain
 ///   accessible on the LAN without a Control token so mobile/browser peers connect seamlessly.
-pub fn build_router(state: Arc<DaemonState>) -> Router {
+pub fn build_router_with_routes(
+    state: Arc<DaemonState>,
+    extra_control: Option<Router<Arc<DaemonState>>>,
+    extra_device: Option<Router<Arc<DaemonState>>>,
+) -> Router {
     let cors_policy = state.security.clone();
     let lan_control = state.config.lan_control;
     let control_cors = CorsLayer::new()
@@ -267,12 +266,28 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
                 cors_policy.is_origin_allowed_for_headers(s, lan_control, &req.headers)
             })
         }))
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
         .expose_headers([header::HeaderName::from_static("x-connekt-error")])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
 
-    let control_router = Router::new()
+    let mut control_router = Router::new()
         .route("/api/v1/health", get(api::health))
+        .route("/api/v1/android-usb", get(api::android_usb_devices).post(api::connect_android_usb))
+        .route("/api/v1/pairings", get(api::list_pairings))
+        .route("/api/v1/pairings/{peer_id}", axum::routing::delete(api::forget_pairing))
+        .route("/api/v1/pairing/codes", post(api::create_pairing_code))
+        .route(
+            "/api/v1/pairing/codes/{id}",
+            axum::routing::delete(api::cancel_pairing_code),
+        )
+        .route(
+            "/api/v1/pairing/requests/{id}/approve",
+            post(api::approve_pairing_request),
+        )
+        .route(
+            "/api/v1/pairing/requests/{id}/reject",
+            post(api::reject_pairing_request),
+        )
         .route("/api/v1/peers", get(api::list_peers))
         .route("/api/v1/send", post(api::send_message))
         .route("/api/v1/request", post(api::send_request))
@@ -282,8 +297,9 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
             check_app_scope,
         ));
 
-    #[cfg(feature = "web-ui")]
-    let control_router = control_router.route("/", get(serve_web_ui));
+    if let Some(extra) = extra_control {
+        control_router = control_router.merge(extra);
+    }
 
     // Middleware execution order (outer -> inner):
     // 1. IP + Origin gate (rejects non-loopback unless --lan-control, and rejects disallowed Origins)
@@ -305,26 +321,13 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .allow_methods([Method::GET, Method::OPTIONS])
         .allow_headers(Any);
 
-    let device_router = Router::new()
+    let mut device_router = Router::new()
         .route("/sdk/connekt-client.js", get(serve_client_sdk_js))
         .route("/ws", get(ws_device::device_ws_handler));
 
-    #[cfg(feature = "web-ui")]
-    let device_router = device_router
-        .route("/m", get(serve_mobile_h5))
-        .route("/demo/renderers.js", get(serve_demo_renderers_js))
-        .route(
-            "/demo/file-drop.js",
-            get(|| async {
-                (
-                    [(
-                        header::CONTENT_TYPE,
-                        "application/javascript; charset=utf-8",
-                    )],
-                    FILE_DROP_JS,
-                )
-            }),
-        );
+    if let Some(extra) = extra_device {
+        device_router = device_router.merge(extra);
+    }
 
     let device_router = device_router.layer(device_cors);
 
@@ -334,14 +337,9 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .with_state(state)
 }
 
-#[cfg(feature = "web-ui")]
-async fn serve_web_ui() -> Html<&'static str> {
-    Html(INDEX_HTML)
-}
-
-#[cfg(feature = "web-ui")]
-async fn serve_mobile_h5() -> Html<&'static str> {
-    Html(MOBILE_HTML)
+/// Builds the core SDK runtime [`Router`] without external companion UI routes.
+pub fn build_router(state: Arc<DaemonState>) -> Router {
+    build_router_with_routes(state, None, None)
 }
 
 async fn serve_client_sdk_js() -> impl IntoResponse {
@@ -354,25 +352,16 @@ async fn serve_client_sdk_js() -> impl IntoResponse {
     )
 }
 
-#[cfg(feature = "web-ui")]
-async fn serve_demo_renderers_js() -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        DEMO_RENDERERS_JS,
-    )
-}
-
-/// Binds a TCP listener on `addr` and serves the Control API until `shutdown` is cancelled.
-pub async fn serve(
+/// Binds a TCP listener and serves the Control API, optionally with extra Control and Device routes.
+pub async fn serve_with_routes(
     listener: TcpListener,
     state: Arc<DaemonState>,
+    extra_control: Option<Router<Arc<DaemonState>>>,
+    extra_device: Option<Router<Arc<DaemonState>>>,
     shutdown: CancellationToken,
 ) -> std::io::Result<SocketAddr> {
     let local_addr = listener.local_addr()?;
-    let app = build_router(state);
+    let app = build_router_with_routes(state, extra_control, extra_device);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -382,4 +371,13 @@ pub async fn serve(
     })
     .await?;
     Ok(local_addr)
+}
+
+/// Binds a TCP listener on `addr` and serves the Control API until `shutdown` is cancelled.
+pub async fn serve(
+    listener: TcpListener,
+    state: Arc<DaemonState>,
+    shutdown: CancellationToken,
+) -> std::io::Result<SocketAddr> {
+    serve_with_routes(listener, state, None, None, shutdown).await
 }

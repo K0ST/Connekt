@@ -76,6 +76,14 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Encoded protocol bytes, excluding lower-layer framing such as WebSocket or USB.
+    pub(crate) fn wire_len(&self) -> u64 {
+        (FIXED_HEADER_LEN
+            + if self.has_seq() { SEQ_FIELD_LEN } else { 0 }
+            + self.header.len()
+            + self.payload.len()) as u64
+    }
+
     /// Creates a new frame with default version, flags = 0, req_id = 0, stream_id = 0, seq = 0.
     pub fn new(frame_type: FrameType) -> Self {
         Self {
@@ -90,14 +98,20 @@ impl Frame {
         }
     }
 
-    /// Creates a 27-byte cumulative session `ACK` control frame carrying `ack_seq`.
+    /// Creates a 27-byte cumulative session `ACK` control frame carrying `ack_seq` on Lane 0.
     pub fn ack(ack_seq: u64) -> Self {
+        Self::ack_for_stream(0, ack_seq)
+    }
+
+    /// Creates a 27-byte cumulative `ACK` frame for a specific sequence domain
+    /// (`stream_id == 0` for Lane 0 control/DATA/REQ/RESP, `stream_id > 0` for that stream).
+    pub fn ack_for_stream(stream_id: u32, ack_seq: u64) -> Self {
         Self {
             version: PROTOCOL_VERSION,
             frame_type: FrameType::Ack,
             flags: 0,
             req_id: 0,
-            stream_id: 0,
+            stream_id,
             seq: 0,
             header: Bytes::new(),
             payload: Bytes::copy_from_slice(&ack_seq.to_be_bytes()),

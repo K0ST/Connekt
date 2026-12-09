@@ -1,17 +1,28 @@
+use crate::connection::{ConnectionPolicy, PathInfo, TransportPath, CAP_CONNECTION_POLICY};
 use crate::error::{ConnektError, ErrorCode, Result};
+use crate::multipath::{
+    connection_group, decode_pong_rtt_ms, encode_ping_probe, frame_domain, physical_group,
+    LinkScheduler, MultipathReliableState,
+};
+use crate::pairing::{
+    IncomingPairingRequest, PairingCodeInfo, PairingCodeOptions, PairingConfig, PairingMethod,
+    PairingMode, PairingRequestSubscription,
+};
 use crate::protocol::{
     AppHeader, Frame, FrameType, HelloAckHeader, HelloHeader, PeerInfo, PeerListHeader,
-    RouteHeader, TransportKind, CAP_RELIABLE_FAILOVER, DEFAULT_MAX_PAYLOAD_LEN, FLAG_IS_ERROR,
-    PEER_BROADCAST, PEER_PC,
+    RouteHeader, TransportKind, CAP_MULTIPATH_V1, CAP_PARALLEL_LINKS, CAP_RELIABLE_FAILOVER,
+    DEFAULT_MAX_PAYLOAD_LEN, FLAG_IS_ERROR, PEER_BROADCAST, PEER_PC,
 };
 use crate::registry::{
-    is_high_priority_frame, link_channel_with_byte_limit, now_ms, LinkRx, LinkTx, PeerRegistry,
-    RegisterOutcome, UnregisterOutcome, DEFAULT_BULK_QUEUE_CAPACITY, DEFAULT_BULK_QUEUE_MAX_BYTES,
-    DEFAULT_HIGH_PRIORITY_BURST_LIMIT, DEFAULT_PRIORITY_PAYLOAD_THRESHOLD,
+    is_high_priority_frame, link_channel_with_byte_limit, now_ms, LinkKey, LinkRx, LinkSet, LinkTx,
+    PeerRegistry, RegisterOutcome, UnregisterOutcome, DEFAULT_BULK_QUEUE_CAPACITY,
+    DEFAULT_BULK_QUEUE_MAX_BYTES, DEFAULT_HIGH_PRIORITY_BURST_LIMIT,
+    DEFAULT_PRIORITY_PAYLOAD_THRESHOLD,
 };
 use crate::session::{
-    frame_accounted_bytes, InboundReorderBuffer, OutboundReplayBuffer, ACK_FLUSH_INTERVAL,
-    DEFAULT_ACK_STALL_TIMEOUT, DEFAULT_REPLAY_MAX_BYTES, DEFAULT_SESSION_RESUME_TIMEOUT,
+    frame_accounted_bytes, InboundReorderBuffer, OutboundReplayBuffer, ReceivedFrame,
+    ACK_FLUSH_INTERVAL, DEFAULT_ACK_STALL_TIMEOUT, DEFAULT_REPLAY_MAX_BYTES,
+    DEFAULT_SESSION_RESUME_TIMEOUT,
 };
 use crate::stream::{
     build_chunk_frame, build_close_frame, DownstreamRemoveResult, DownstreamTarget,
@@ -25,7 +36,7 @@ use crate::transport::{
 };
 use bytes::Bytes;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -35,6 +46,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, Mutex, Notify, OwnedSemaphorePermit,
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+const RELAY_POLICY_MISMATCH: &str =
+    "POLICY_MISMATCH: both Clients must allow the same connection types";
 const HUB_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Maximum echoed payload length for `PING` -> `PONG` heartbeats to prevent amplification/OOM.
 const MAX_PING_PAYLOAD_BYTES: usize = 256;
@@ -67,7 +80,7 @@ fn generate_hub_id() -> String {
 }
 
 #[cfg(unix)]
-fn fill_os_random(buf: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn fill_os_random(buf: &mut [u8]) -> std::io::Result<()> {
     use std::fs::File;
     use std::io::Read;
     let mut f = File::open("/dev/urandom")?;
@@ -75,7 +88,7 @@ fn fill_os_random(buf: &mut [u8]) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn fill_os_random(buf: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn fill_os_random(buf: &mut [u8]) -> std::io::Result<()> {
     #[link(name = "bcrypt")]
     extern "system" {
         fn BCryptGenRandom(
@@ -105,7 +118,7 @@ fn fill_os_random(buf: &mut [u8]) -> std::io::Result<()> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn fill_os_random(_buf: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn fill_os_random(_buf: &mut [u8]) -> std::io::Result<()> {
     Err(std::io::Error::other("unsupported platform RNG"))
 }
 
@@ -177,7 +190,7 @@ pub struct HubConfig {
     pub replay_max_bytes: usize,
     /// Grace window to keep a reliable session and its active streams alive after its last physical link closes (default 10s).
     pub session_resume_timeout: Duration,
-    /// Half-open link stall threshold without ACK progress when a standby backup link is available (default 800ms).
+    /// ACK progress interval (default 800 ms). Multipath probes the last link once before recovery.
     pub ack_stall_timeout: Duration,
 }
 
@@ -346,8 +359,8 @@ pub enum HubEvent {
 pub type MessageHandler = Arc<dyn Fn(IncomingMessage) + Send + Sync + 'static>;
 
 // Each channel drains in arrival order on the blocking pool. Bounded queues
-// and a shared byte budget backpressure producers instead of dropping DATA or
-// creating one task per frame when a synchronous callback is slow.
+// and a shared byte budget bound retained DATA. Reject excess local callback
+// deliveries explicitly so control traffic can continue on the same connection.
 struct MessageJob {
     handlers: Arc<Vec<MessageHandler>>,
     message: IncomingMessage,
@@ -358,6 +371,7 @@ struct MessageJob {
 struct MessageLane {
     handlers: Arc<Vec<MessageHandler>>,
     tx: mpsc::Sender<MessageJob>,
+    rejections: Arc<AtomicU64>,
 }
 
 impl MessageLane {
@@ -387,6 +401,7 @@ impl MessageLane {
         });
         Self {
             handlers: Arc::default(),
+            rejections: Arc::default(),
             tx,
         }
     }
@@ -408,10 +423,21 @@ enum ReplyTarget {
     Legacy {
         peer_id: String,
         peer_epoch: u64,
+        link_id: u64,
     },
 }
 
 impl ReplyTarget {
+    fn same_origin(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Reliable { session: a, .. }, Self::Reliable { session: b, .. }) => {
+                Arc::ptr_eq(a, b)
+            }
+            (Self::Legacy { link_id: a, .. }, Self::Legacy { link_id: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
     fn peer_id(&self) -> &str {
         match self {
             Self::Reliable { peer_id, .. } | Self::Legacy { peer_id, .. } => peer_id,
@@ -419,34 +445,36 @@ impl ReplyTarget {
     }
 }
 
-// A manual reply, a handler completion, and cancellation compete for the same
-// entry. An old handler must never remove an entry for a reused request ID.
+const MAX_INBOUND_RPC_PER_PEER: usize = 64;
+const MAX_INBOUND_RPC: usize = 256;
+
+struct InboundCall {
+    target: ReplyTarget,
+    replied: AtomicBool,
+    cancel: CancellationToken,
+}
+
+impl InboundCall {
+    fn claim(&self) -> bool {
+        !self.cancel.is_cancelled() && !self.replied.swap(true, Ordering::AcqRel)
+    }
+}
+
+// Retain the entry through the reply write. A later session may reuse its key.
 struct InboundPcReqGuard {
     inner: Arc<HubInner>,
     key: (String, u32),
-    target: Arc<ReplyTarget>,
-    finished: bool,
-}
-
-impl InboundPcReqGuard {
-    fn claim(&mut self) -> bool {
-        self.finished = true;
-        let mut map = self.inner.inbound_pc_reqs.lock().unwrap();
-        if map
-            .get(&self.key)
-            .is_some_and(|cur| Arc::ptr_eq(cur, &self.target))
-        {
-            map.remove(&self.key);
-            return true;
-        }
-        false
-    }
+    call: Arc<InboundCall>,
 }
 
 impl Drop for InboundPcReqGuard {
     fn drop(&mut self) {
-        if !self.finished {
-            self.claim();
+        let mut map = self.inner.inbound_pc_reqs.lock().unwrap();
+        if map
+            .get(&self.key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.call))
+        {
+            map.remove(&self.key);
         }
     }
 }
@@ -460,11 +488,15 @@ struct CloseDeliverySummary {
 
 struct PcPending {
     dst_peer_id: String,
+    responder: LinkTx,
     deadline: tokio::time::Instant,
     tx: oneshot::Sender<Result<Bytes>>,
 }
 
 struct ForwardPending {
+    // A peer id can be reused by another session with different limits.
+    responder: Option<LinkTx>,
+    file_offer: Option<crate::file::admission::Slot>,
     orig_src: String,
     orig_reply_target: ReplyTarget,
     dst_peer_id: String,
@@ -490,6 +522,9 @@ struct QueuedForwardReq {
 }
 
 struct QueuedForward {
+    // Never resolve queued data or requests to a replacement session whose
+    // allow list may differ. Reliable failover keeps the same sender.
+    original_sender: LinkTx,
     frame: Frame,
     bytes: usize,
     enqueued_at: tokio::time::Instant,
@@ -528,42 +563,67 @@ enum ForwardEnqueueResult {
 
 struct PhysicalPipe {
     link_id: u64,
+    group: String,
     transport: TransportKind,
     /// Shared per-pipe writer mutex strictly serializing active traffic and isolated standby PONGs
     /// on the same physical link without letting a stalled standby link block healthy active links.
     writer: Arc<Mutex<Option<Box<dyn FrameWriter>>>>,
     standby_pong_pending: Arc<StdMutex<Option<Frame>>>,
     standby_pong_running: Arc<AtomicBool>,
+    queued_bytes: Arc<AtomicU64>,
     cancel: CancellationToken,
     disconnect: CancellationToken,
 }
 
+pub(crate) struct FileStreamAcks {
+    controller: Arc<MultipathController>,
+    domain: u32,
+}
+
+impl FileStreamAcks {
+    pub(crate) fn received_seq(&self) -> u64 {
+        self.controller.state.lock().unwrap().stream_acked_seq(self.domain)
+    }
+}
+
+struct MultipathController {
+    state: StdMutex<MultipathReliableState>,
+    scheduler: StdMutex<LinkScheduler>,
+    ping_origin: Instant,
+}
+
 enum PipeCommand {
     Attach {
+        key: LinkKey,
         pipe: PhysicalPipe,
         remote_last_rx_seq: u64,
+        remote_stream_rx_seqs: BTreeMap<u32, u64>,
         session_resumed: bool,
     },
     Detach {
         link_id: u64,
-        transport: TransportKind,
     },
 }
 
 struct ReliablePeerSession {
+    high_priority_burst_limit: usize,
     peer_id: String,
+    policy: SessionPolicy,
+    parallel_links: bool,
     session_id: String,
     session_epoch: u64,
-    /// Becomes `true` once any USB transport (`adb`/`usbmux`) authenticates into this session,
+    /// Becomes `true` once any USB transport (`adb`, `aoa`, or `usbmux`) authenticates into this session,
     /// extending USB trust protection across temporary offline grace windows and Wi-Fi failover
     /// until the session expires (`PeerOffline`).
     usb_authenticated: AtomicBool,
     tx: LinkTx,
     replay: StdMutex<OutboundReplayBuffer>,
     inbound: StdMutex<InboundReorderBuffer>,
+    multipath: Option<Arc<MultipathController>>,
     /// Serializes `on_frame` + `handle_inbound_frame` across concurrent physical pipe readers
     /// (e.g. overlapping USB + LAN switchback) so ordered frames are never dispatched out of order.
     inbound_dispatch: Mutex<()>,
+    stream_dispatch: StdMutex<HashMap<u32, std::sync::Weak<Mutex<()>>>>,
     pipe_cmd_tx: mpsc::UnboundedSender<PipeCommand>,
     /// Coalesced per-pipe pending `PONG` replies in FIFO round-robin order (at most 1 pending
     /// `PONG` per `link_id`, capped at `MAX_PENDING_PONG_ENTRIES`) so heartbeat bursts never grow
@@ -625,7 +685,7 @@ impl ReliablePeerSession {
 }
 
 /// Returns `true` when `peer_id` is currently protected by USB transport trust:
-/// either an active USB (`adb`/`usbmux`) link is connected, OR the live reliable session
+/// either an active USB (`adb`, `aoa`, or `usbmux`) link is connected, OR the live reliable session
 /// (including while suspended in its offline resume grace window or failed over to Wi-Fi)
 /// was authenticated over USB.
 fn is_usb_protected(
@@ -674,6 +734,12 @@ impl EventBudget {
 }
 
 pub(crate) struct HubInner {
+    pairing: Option<Arc<crate::pairing::Pairing>>,
+    pairing_mode: PairingMode,
+    pairing_methods: Vec<PairingMethod>,
+    adb_server: Option<String>,
+    android_usb: Option<crate::AndroidUsbConfig>,
+    connection: Option<ConnectionPolicy>,
     app_id: String,
     hub_id: String,
     config: HubConfig,
@@ -693,11 +759,16 @@ pub(crate) struct HubInner {
     stream_handlers: RwLock<HashMap<String, StreamHandler>>,
     fallback_stream_handler: RwLock<Option<StreamHandler>>,
     stream_table: RwLock<StreamTable>,
+    file_admission: crate::file::admission::Admission,
+    file_prepare_slots: Arc<Semaphore>,
+    file_prepare_queue: Arc<Semaphore>,
+    inboxes: StdMutex<HashMap<String, Arc<crate::file::Inbox>>>,
     pc_pending: StdMutex<HashMap<u32, PcPending>>,
     forward_pending: StdMutex<HashMap<u32, ForwardPending>>,
     /// Active peer -> PC inbound requests bound to their originating session (`ReplyTarget`)
     /// so `reply_to_request` and async handlers can never leak late responses into a newer session.
-    inbound_pc_reqs: StdMutex<HashMap<(String, u32), Arc<ReplyTarget>>>,
+    inbound_pc_reqs: StdMutex<HashMap<(String, u32), Arc<InboundCall>>>,
+    inbound_rpc_slots: Arc<Semaphore>,
     next_req_id: AtomicU32,
     next_stream_id: AtomicU32,
     next_link_id: AtomicU64,
@@ -706,6 +777,19 @@ pub(crate) struct HubInner {
 }
 
 impl HubInner {
+    async fn browser_urls(&self) -> Vec<String> {
+        let endpoint = self.lan_ws_endpoint.read().await.clone();
+        endpoint.map_or_else(Vec::new, |(addr, path)| bound_lan_ws_urls(addr, &path))
+    }
+
+    async fn mobile_lan_hints(&self) -> Vec<String> {
+        if self.pairing_mode == PairingMode::Required {
+            Vec::new()
+        } else {
+            self.browser_urls().await
+        }
+    }
+
     fn handshake_for<'a>(&'a self, peer: &'a str) -> PeerHandshake<'a> {
         let gate = self
             .handshakes
@@ -739,6 +823,9 @@ impl HubInner {
     // No STREAM_OPEN has been sent yet, so failures require no remote rollback.
     async fn register_stream(&self, src: &str, id: u32, route: StreamRoute) -> Result<()> {
         let mut table = self.stream_table.write().await;
+        if route.file_slot.as_ref().is_some_and(|s| s.revoked()) {
+            return Err(ConnektError::FileCancelled);
+        }
         if table.active_count() >= self.config.max_active_streams {
             return Err(ConnektError::InvalidArgument(format!(
                 "max active streams limit ({}) reached",
@@ -788,25 +875,108 @@ impl HubInner {
         false
     }
 
+    async fn enrich_peer_info(&self, info: &mut PeerInfo) {
+        let now = Instant::now();
+        let sessions = self.peer_sessions.read().await;
+        if let Some(session) = sessions.get(&info.peer_id) {
+            if let Some(mp) = &session.multipath {
+                let paths = mp.scheduler.lock().unwrap().path_infos(now);
+                if !paths.is_empty() {
+                    info.connection.paths = paths;
+                    return;
+                }
+            }
+        }
+        drop(sessions);
+        if info.connection.paths.is_empty() && !info.transports.is_empty() {
+            info.connection.paths = info
+                .transports
+                .iter()
+                .map(|t| PathInfo {
+                    transport: t.clone(),
+                    group: physical_group(t).to_string(),
+                    healthy: info.connection.status == "connected",
+                    rtt_ms: None,
+                    jitter_ms: None,
+                    tx_bytes_per_sec: 0,
+                    rx_bytes_per_sec: 0,
+                    queued_bytes: 0,
+                })
+                .collect();
+        }
+    }
+
+    fn enrich_peer_list_with_sessions(
+        peers: &mut [PeerInfo],
+        sessions: &HashMap<String, Arc<ReliablePeerSession>>,
+    ) {
+        let now = Instant::now();
+        for info in peers.iter_mut() {
+            if let Some(session) = sessions.get(&info.peer_id) {
+                if let Some(mp) = &session.multipath {
+                    let paths = mp.scheduler.lock().unwrap().path_infos(now);
+                    if !paths.is_empty() {
+                        info.connection.paths = paths;
+                        continue;
+                    }
+                }
+            }
+            if info.connection.paths.is_empty() && !info.transports.is_empty() {
+                info.connection.paths = info
+                    .transports
+                    .iter()
+                    .map(|t| PathInfo {
+                        transport: t.clone(),
+                        group: physical_group(t).to_string(),
+                        healthy: info.connection.status == "connected",
+                        rtt_ms: None,
+                        jitter_ms: None,
+                        tx_bytes_per_sec: 0,
+                        rx_bytes_per_sec: 0,
+                        queued_bytes: 0,
+                    })
+                    .collect();
+            }
+        }
+    }
+
+    async fn enrich_peer_list(&self, peers: &mut [PeerInfo]) {
+        let sessions = self.peer_sessions.read().await;
+        Self::enrich_peer_list_with_sessions(peers, &sessions);
+    }
+
     async fn broadcast_peer_list(&self) {
-        let (peers, senders) = {
-            let reg = self.registry.read().await;
-            (reg.list_peers(), reg.all_active_senders(None))
-        };
-        let frame = match Frame::with_json_header(
-            FrameType::PeerList,
-            &PeerListHeader { peers },
-            Bytes::new(),
-        ) {
-            Ok(f) => f,
+        // Strict lock order: `peer_sessions` -> `registry`. Holding the read lock across
+        // non-blocking publication prevents a stale snapshot from overtaking a newer one.
+        let sessions = self.peer_sessions.read().await;
+        let reg = self.registry.read().await;
+        let mut peers = reg.list_peers();
+        let senders = reg.all_active_senders(None);
+        Self::enrich_peer_list_with_sessions(&mut peers, &sessions);
+        let encoded = match serde_json::to_vec(&PeerListHeader { peers }) {
+            Ok(bytes) if bytes.len() <= DEFAULT_MAX_PAYLOAD_LEN => Bytes::from(bytes),
+            Ok(bytes) => {
+                warn!(bytes = bytes.len(), "peer list exceeds maximum frame size");
+                return;
+            }
             Err(err) => {
-                warn!(error = %err, "failed to encode PEER_LIST frame");
+                warn!(error = %err, "failed to encode PEER_LIST");
                 return;
             }
         };
+        let mut frame = Frame::new(FrameType::PeerList);
+        let large = encoded.len() > u16::MAX as usize;
+        if large {
+            frame.header = Bytes::from_static(br#"{"body":"peers_json_v1"}"#);
+            frame.payload = encoded;
+        } else {
+            frame.header = encoded;
+        }
         for (peer_id, tx) in senders {
-            if tx.try_send_high(frame.clone()).is_err() {
-                debug!(peer_id = %peer_id, "dropping PEER_LIST due to full/closed outbound queue");
+            if !large || reg.accepts_peer_list_payload(&peer_id) {
+                tx.send_latest_peers(frame.clone());
+            } else {
+                debug!(%peer_id, "peer needs payload support for this oversized peer list");
             }
         }
     }
@@ -942,6 +1112,7 @@ impl HubInner {
             ReplyTarget::Legacy {
                 peer_id,
                 peer_epoch,
+                link_id,
             } => {
                 let resolved = {
                     let sessions = self.peer_sessions.read().await;
@@ -950,7 +1121,7 @@ impl HubInner {
                     {
                         return Err(ConnektError::PeerOffline(peer_id.clone()));
                     }
-                    reg.active_sender_with_transport(peer_id)
+                    reg.sender_for_link(peer_id, *link_id)
                 };
                 let Some((transport, tx)) = resolved else {
                     return Err(ConnektError::PeerOffline(peer_id.clone()));
@@ -986,11 +1157,12 @@ impl HubInner {
             ReplyTarget::Legacy {
                 peer_id,
                 peer_epoch,
+                link_id,
             } => {
                 if sessions.contains_key(peer_id) || reg.peer_epoch(peer_id) != Some(*peer_epoch) {
                     return None;
                 }
-                reg.active_sender(peer_id).map(|tx| (tx, None))
+                reg.sender_for_link(peer_id, *link_id).map(|(_, tx)| (tx, None))
             }
         }
     }
@@ -1000,10 +1172,11 @@ impl HubInner {
         target: &ReplyTarget,
         frame: Frame,
     ) -> bool {
-        match self
-            .forward_frame_to_peer(target.peer_id(), frame, None, Some(target.clone()))
+        let sender = self
+            .resolve_reply_target_sender(target)
             .await
-        {
+            .map(|(tx, _)| tx);
+        match self.enqueue_forward(target.peer_id(), sender, frame, None, Some(target.clone())) {
             ForwardEnqueueResult::Sent | ForwardEnqueueResult::Queued => true,
             ForwardEnqueueResult::Offline => {
                 debug!(
@@ -1031,26 +1204,6 @@ impl HubInner {
     /// per-peer bounded forwarding backlog drained by at most one background worker per lane
     /// (never spawning unbounded tasks, never exceeding per-peer frame/byte budgets, and never
     /// letting later frames overtake queued ones).
-    async fn forward_frame_to_peer(
-        self: &Arc<Self>,
-        peer_id: &str,
-        frame: Frame,
-        req_ctx: Option<QueuedForwardReq>,
-        dst_reply_target: Option<ReplyTarget>,
-    ) -> ForwardEnqueueResult {
-        let target = match dst_reply_target.as_ref() {
-            Some(reply_target) => self
-                .resolve_reply_target_sender(reply_target)
-                .await
-                .map(|(tx, _)| tx),
-            None => {
-                let reg = self.registry.read().await;
-                reg.active_sender(peer_id)
-            }
-        };
-        self.enqueue_forward(peer_id, target, frame, req_ctx, dst_reply_target)
-    }
-
     fn enqueue_forward(
         self: &Arc<Self>,
         peer_id: &str,
@@ -1123,6 +1276,7 @@ impl HubInner {
             st.queued_bytes = st.queued_bytes.saturating_add(bytes);
             let lane = if is_high { &mut st.high } else { &mut st.bulk };
             lane.queue.push_back(QueuedForward {
+                original_sender: tx,
                 frame: frame_to_queue,
                 bytes,
                 enqueued_at: tokio::time::Instant::now(),
@@ -1260,10 +1414,20 @@ impl HubInner {
     /// Fails all in-flight PC and forwarded requests targeting a peer that just went offline,
     /// prunes its pending inbound PC request targets, and cancels any bounded forwarding backlog.
     async fn fail_pending_for_peer(self: &Arc<Self>, offline_peer_id: &str) {
+        self.file_admission.disconnect(offline_peer_id);
+        for inbox in self.inboxes.lock().unwrap().values() {
+            inbox.disconnect(Some(offline_peer_id));
+        }
         self.cancel_forward_backlog(offline_peer_id);
         {
             let mut inbound = self.inbound_pc_reqs.lock().unwrap();
-            inbound.retain(|(peer_id, _), _| peer_id != offline_peer_id);
+            inbound.retain(|(peer_id, _), call| {
+                if peer_id != offline_peer_id {
+                    return true;
+                }
+                call.cancel.cancel();
+                false
+            });
         }
 
         let pc_failed: Vec<PcPending> = {
@@ -1464,11 +1628,19 @@ impl HubInner {
         payload: Bytes,
     ) -> Result<bool> {
         // Clone lightweight LinkTx handles under a brief read lock; never hold lock across await.
+        let pace_file;
         let peer_targets: Vec<(String, u32, LinkTx)> = {
             let table = self.stream_table.read().await;
             let Some(route) = table.routes.get(&(PEER_PC.to_string(), pc_stream_id)) else {
                 return Ok(false);
             };
+            pace_file = route
+                .file_slot
+                .as_ref()
+                .is_some_and(|slot| !slot.is_multipath());
+            if let Some(slot) = &route.file_slot {
+                slot.activity();
+            }
             route
                 .targets
                 .iter()
@@ -1493,6 +1665,9 @@ impl HubInner {
         let mut deferred: Vec<(String, u32, LinkTx, Frame)> = Vec::new();
         let mut dead: Vec<(String, u32)> = Vec::new();
         for (peer_id, downstream_id, tx) in peer_targets {
+            if pace_file {
+                tx.pace_file().await;
+            }
             let frame = build_chunk_frame(downstream_id, payload.clone());
             match tx.try_send_bulk(frame) {
                 Ok(()) => sent_any = true,
@@ -1719,6 +1894,65 @@ impl HubInner {
         summary
     }
 
+    // Aborting a file must not hold the shared reader while a slow writer drains.
+    fn abort_file_route(
+        self: &Arc<Self>,
+        src: String,
+        id: u32,
+        mut route: StreamRoute,
+        code: ErrorCode,
+        reason: &'static str,
+    ) {
+        warn!(target: "connekt_file_relay", stream_id = id, ?code, reason, "Aborting file stream");
+        let inner = self.clone();
+        let targets = std::mem::take(&mut route.targets);
+        let channel = route.channel.clone();
+        drop(route.file_slot.take());
+        tokio::spawn(async move {
+            let error = Some((code.clone(), reason.to_string()));
+            tokio::join!(
+                inner.notify_upstream_close(&src, id, route, code, reason.into()),
+                inner.deliver_stream_close_to_targets(&channel, targets, error),
+            );
+        });
+    }
+
+    async fn expire_file_routes(self: &Arc<Self>) {
+        let mut table = self.stream_table.write().await;
+        let expired: Vec<_> = table
+            .routes
+            .iter()
+            .filter(|(_, route)| {
+                route
+                    .file_slot
+                    .as_ref()
+                    .is_some_and(|slot| slot.stalled() || slot.revoked())
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for (src, id) in expired {
+            if let Some(route) = table.remove_upstream(&src, id) {
+                if route.file_slot.as_ref().is_some_and(|slot| slot.revoked()) {
+                    self.abort_file_route(
+                        src,
+                        id,
+                        route,
+                        ErrorCode::StreamCancelled,
+                        "File transfer cancelled",
+                    );
+                } else {
+                    self.abort_file_route(
+                        src,
+                        id,
+                        route,
+                        ErrorCode::Timeout,
+                        "File stream stalled",
+                    );
+                }
+            }
+        }
+    }
+
     async fn notify_upstream_close(
         &self,
         src_id: &str,
@@ -1873,6 +2107,13 @@ impl HubInner {
 
 /// Builder for configuring and starting a [`ConnektHub`].
 pub struct ConnektHubBuilder {
+    pairing: crate::pairing::Settings,
+    pairing_config: Option<PairingConfig>,
+    desktop_defaults: bool,
+    adb_server: Option<String>,
+    android_usb: Option<crate::AndroidUsbConfig>,
+    android_usb_explicit: bool,
+    transports_policy: Option<Vec<TransportPath>>,
     app_id: String,
     config: HubConfig,
     transports: Vec<Box<dyn Transport>>,
@@ -1885,8 +2126,20 @@ impl Default for ConnektHubBuilder {
 }
 
 impl ConnektHubBuilder {
+    /// Creates a new builder with no transports registered.
     pub fn new() -> Self {
         Self {
+            pairing: crate::pairing::Settings {
+                discovery_port: Some(crate::transport::DEFAULT_LAN_DISCOVERY_PORT),
+                bonjour: true,
+                ..Default::default()
+            },
+            pairing_config: None,
+            adb_server: None,
+            desktop_defaults: false,
+            android_usb: None,
+            android_usb_explicit: false,
+            transports_policy: None,
             app_id: String::new(),
             config: HubConfig::default(),
             transports: Vec::new(),
@@ -1899,6 +2152,26 @@ impl ConnektHubBuilder {
         self
     }
 
+    /// Set allowed transport paths (`usb`, `lan`) in priority order.
+    pub fn with_transports(mut self, transports: impl IntoIterator<Item = TransportPath>) -> Self {
+        self.transports_policy = Some(transports.into_iter().collect());
+        self
+    }
+
+    /// Configure LAN pairing policy, allowed methods, and optional storage directory.
+    pub fn with_pairing(mut self, config: PairingConfig) -> Self {
+        self.pairing_config = Some(config);
+        self
+    }
+
+    /// Configures UDP broadcast and Bonjour/mDNS discovery for the paired LAN TLS endpoint.
+    pub fn with_pairing_discovery(mut self, udp_port: Option<u16>, bonjour: bool) -> Self {
+        self.pairing.discovery_port = udp_port;
+        self.pairing.bonjour = bonjour;
+        self
+    }
+
+    /// Sets custom low-level [`HubConfig`] tuning parameters.
     pub fn with_config(mut self, config: HubConfig) -> Self {
         self.config = config;
         self
@@ -1910,9 +2183,22 @@ impl ConnektHubBuilder {
         self
     }
 
+    /// Enable Android USB. ADB is automatic. Accessory mode requires selecting a device.
+    pub fn with_android_usb(mut self, config: crate::AndroidUsbConfig) -> Self {
+        self.android_usb = Some(config);
+        self.android_usb_explicit = true;
+        self
+    }
+
     /// Convenience helper to enable the default [`AdbTransport`].
     pub fn with_adb(self, config: AdbConfig) -> Self {
-        self.with_transport(AdbTransport::new(config))
+        self.with_adb_transport(AdbTransport::new(config))
+    }
+
+    /// Register a configured ADB transport and use its tracker for USB selection.
+    pub fn with_adb_transport(mut self, transport: AdbTransport) -> Self {
+        self.adb_server = Some(transport.server_addr().into());
+        self.with_transport(transport)
     }
 
     /// Convenience helper to enable the iOS [`UsbmuxTransport`].
@@ -1927,9 +2213,108 @@ impl ConnektHubBuilder {
 
     /// Starts the hub and all registered transports.
     pub async fn start(mut self) -> Result<ConnektHub> {
+        let connection = match &self.transports_policy {
+            Some(paths) => Some(ConnectionPolicy::from_transports(paths)?),
+            None => None,
+        };
+        let allow_usb = connection.as_ref().is_none_or(|p| p.allows("usb"));
+        let allow_lan = connection.as_ref().is_none_or(|p| p.allows("lan"));
+        if self.android_usb_explicit && !allow_usb {
+            return Err(ConnektError::InvalidArgument(
+                "androidUsb requires 'usb' in transports".into(),
+            ));
+        }
+        if self.pairing_config.is_some() && !allow_lan {
+            return Err(ConnektError::InvalidArgument(
+                "pairing requires 'lan' in transports".into(),
+            ));
+        }
+        if connection.is_some() {
+            if let Some(transport) = self
+                .transports
+                .iter()
+                .find(|t| t.kind().and_then(|k| k.policy_path()).is_none())
+            {
+                return Err(ConnektError::InvalidArgument(format!(
+                    "custom transport '{}' cannot be combined with with_transports(); with_transports() only allows built-in usb and lan paths",
+                    transport.name()
+                )));
+            }
+        }
+        let explicit_pairing = self.pairing_config.is_some();
+        let pairing_cfg = self.pairing_config.clone().unwrap_or_default();
+        let pairing_methods = if allow_lan {
+            pairing_cfg.resolve_methods(allow_usb)?
+        } else {
+            Vec::new()
+        };
+        if !allow_usb {
+            self.android_usb = None;
+        }
+        if let Some(cfg) = &self.android_usb {
+            cfg.validate()?;
+            if cfg.mode == crate::AndroidUsbMode::Aoa {
+                self.transports
+                    .retain(|t| t.kind() != Some(TransportKind::Adb));
+            } else if !self
+                .transports
+                .iter()
+                .any(|t| t.kind() == Some(TransportKind::Adb))
+            {
+                let adb = AdbConfig::default();
+                self.adb_server = Some(adb.adb_server_addr.clone());
+                self.transports.push(Box::new(AdbTransport::new(adb)));
+            }
+        }
+        if self.desktop_defaults
+            && allow_usb
+            && !self
+                .transports
+                .iter()
+                .any(|t| t.kind() == Some(TransportKind::Usbmux))
+        {
+            self = self.with_usbmux(UsbmuxConfig::default());
+        }
+        if self.desktop_defaults
+            && allow_lan
+            && pairing_cfg.mode == PairingMode::Optional
+            && !self
+                .transports
+                .iter()
+                .any(|t| t.kind() == Some(TransportKind::Lan))
+        {
+            self = self.with_lan_ws(LanWsConfig {
+                listen_addr: "0.0.0.0:0".into(),
+                enable_udp_discovery: false,
+                ..LanWsConfig::default()
+            });
+        }
+        if let Some(policy) = &connection {
+            self.transports.retain(|transport| {
+                transport
+                    .kind()
+                    .is_some_and(|kind| policy.allows_kind(&kind))
+            });
+        }
+        let has_usb = self.android_usb.is_some()
+            || self
+                .transports
+                .iter()
+                .any(|t| t.kind().is_some_and(|k| k.is_usb()));
+        let enable_pairing_store = allow_lan && (self.desktop_defaults || explicit_pairing || has_usb);
+        let pairing_mode = if enable_pairing_store {
+            pairing_cfg.mode
+        } else {
+            PairingMode::Optional
+        };
+        self.pairing.directory = pairing_cfg.dir.clone();
+
         let mut lan_ws_endpoint = None;
         for transport in &mut self.transports {
             transport.configure_app(&self.app_id);
+            if enable_pairing_store {
+                transport.restrict_unpaired_lan(pairing_mode == PairingMode::Optional);
+            }
             if let Some(endpoint) = transport.prepare().await? {
                 lan_ws_endpoint = Some(endpoint);
             }
@@ -1937,10 +2322,48 @@ impl ConnektHubBuilder {
         let event_cap = self.config.event_channel_capacity.max(1).next_power_of_two();
         let (events_tx, _) = broadcast::channel(event_cap);
         let shutdown = CancellationToken::new();
-        let transport_names: Vec<String> =
-            self.transports.iter().map(|t| t.name().to_string()).collect();
+        let mut transport_names: Vec<String> = self
+            .transports
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect();
 
+        if self
+            .android_usb
+            .as_ref()
+            .is_some_and(|cfg| cfg.mode != crate::AndroidUsbMode::Adb)
+        {
+            transport_names.push("aoa".into());
+        }
+        let (pairing, secure_listener) = if enable_pairing_store {
+            let prepare = async {
+                let listener = tokio::net::TcpListener::bind(("0.0.0.0", 0)).await?;
+                let state = crate::pairing::Pairing::open(
+                    &self.pairing,
+                    &self.app_id,
+                    listener.local_addr()?,
+                    pairing_methods.clone(),
+                )?;
+                Ok::<_, ConnektError>((state, listener))
+            };
+            match prepare.await {
+                Ok((state, listener)) => (Some(Arc::new(state)), Some(listener)),
+                Err(error) if self.pairing.directory.is_none() => {
+                    warn!(%error, "paired wireless endpoint unavailable; USB and local connections can continue");
+                    (None, None)
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            (None, None)
+        };
         let inner = Arc::new(HubInner {
+            pairing: pairing.clone(),
+            pairing_mode,
+            pairing_methods,
+            android_usb: self.android_usb,
+            adb_server: self.adb_server,
+            connection,
             app_id: self.app_id,
             hub_id: generate_hub_id(),
             config: self.config,
@@ -1960,9 +2383,14 @@ impl ConnektHubBuilder {
             stream_handlers: RwLock::new(HashMap::new()),
             fallback_stream_handler: RwLock::new(None),
             stream_table: RwLock::new(StreamTable::default()),
+            file_admission: Default::default(),
+            file_prepare_slots: Arc::new(Semaphore::new(crate::file::admission::ACTIVE)),
+            file_prepare_queue: Arc::new(Semaphore::new(crate::file::admission::CAPACITY)),
+            inboxes: StdMutex::default(),
             pc_pending: StdMutex::new(HashMap::new()),
             forward_pending: StdMutex::new(HashMap::new()),
             inbound_pc_reqs: StdMutex::new(HashMap::new()),
+            inbound_rpc_slots: Arc::new(Semaphore::new(MAX_INBOUND_RPC)),
             next_req_id: AtomicU32::new(1),
             next_stream_id: AtomicU32::new(1),
             next_link_id: AtomicU64::new(1),
@@ -1971,20 +2399,105 @@ impl ConnektHubBuilder {
         });
 
         let (inbound_tx, mut inbound_rx) = mpsc::channel::<InboundConnection>(128);
+        let (custom_tx, mut custom_rx) = mpsc::channel::<InboundConnection>(128);
 
         // Spawn all configured transports and retain handles for graceful shutdown cleanup.
         let mut transport_handles = Vec::with_capacity(self.transports.len());
         for transport in self.transports {
-            let tx = inbound_tx.clone();
+            // A third-party adapter can describe its link, but metadata supplied by
+            // an adapter is never evidence for issuing a persistent credential.
+            let adapter = std::any::Any::type_id(transport.as_ref());
+            let physical = adapter == std::any::TypeId::of::<AdbTransport>()
+                || adapter == std::any::TypeId::of::<UsbmuxTransport>();
+            let tx = if physical {
+                inbound_tx.clone()
+            } else {
+                custom_tx.clone()
+            };
             let token = shutdown.clone();
             let name = transport.name().to_string();
+            let declared_group = match (transport.kind(), transport.physical_group()) {
+                (Some(kind @ TransportKind::Custom(_)), Some(group))
+                    if !group.is_empty()
+                        && group.len() <= 64
+                        && group.bytes().all(|c| {
+                            c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_')
+                        }) =>
+                {
+                    Some((kind, format!("custom:{group}")))
+                }
+                _ => None,
+            };
+            let group_inner = inner.clone();
             let handle = tokio::spawn(async move {
                 info!(transport = %name, "starting transport");
+                if let Some((kind, group)) = declared_group {
+                    let (driver_tx, mut driver_rx) = mpsc::channel::<InboundConnection>(128);
+                    let stop = token.clone();
+                    let accept = async {
+                        loop {
+                            let conn = tokio::select! {
+                                _ = stop.cancelled() => break,
+                                conn = driver_rx.recv() => match conn { Some(conn) => conn, None => break },
+                            };
+                            if conn.meta.transport != kind {
+                                warn!(transport = %name, "custom driver supplied a different transport kind");
+                                continue;
+                            }
+                            tokio::spawn(handle_connection(
+                                group_inner.clone(),
+                                conn,
+                                HandshakeSource::Other,
+                                Some(group.clone()),
+                            ));
+                        }
+                    };
+                    let (result, ()) = tokio::join!(transport.run(driver_tx, token), accept);
+                    if let Err(err) = result {
+                        warn!(transport = %name, error = %err, "transport exited with error");
+                    }
+                    return;
+                }
+
                 if let Err(err) = transport.run(tx, token).await {
                     warn!(transport = %name, error = %err, "transport exited with error");
                 }
             });
             transport_handles.push(handle);
+        }
+        if let (Some(state), Some(listener)) = (pairing, secure_listener) {
+            let addr = state.addr;
+            if let Some(port) = self.pairing.discovery_port {
+                crate::transport::ws::spawn_discovery(
+                    addr,
+                    "/ws".into(),
+                    crate::transport::default_hub_name(),
+                    port,
+                    Duration::from_secs(2),
+                    shutdown.clone(),
+                    &inner.app_id,
+                    Some(state.clone()),
+                );
+            }
+            if self.pairing.bonjour {
+                let mut bonjour = crate::BonjourConfig::new(
+                    addr.port(),
+                    crate::transport::default_hub_name(),
+                    crate::pairing::secure_urls(addr),
+                );
+                bonjour.pairing_hub_id = Some(state.id.clone());
+                transport_handles.push(crate::transport::bonjour::spawn_bonjour_for_pairing(
+                    bonjour,
+                    shutdown.clone(),
+                    &inner.app_id,
+                    state.clone(),
+                ));
+            }
+            transport_handles.push(tokio::spawn(serve_paired_lan(
+                listener,
+                state,
+                inner.clone(),
+            )));
         }
         *inner.transport_tasks.lock().await = transport_handles;
 
@@ -1992,53 +2505,247 @@ impl ConnektHubBuilder {
         let accept_inner = inner.clone();
         let accept_shutdown = shutdown.clone();
         tokio::spawn(async move {
+            let mut file_cleanup = tokio::time::interval(Duration::from_secs(10));
             loop {
                 tokio::select! {
                     _ = accept_shutdown.cancelled() => break,
+                    _ = file_cleanup.tick() => accept_inner.expire_file_routes().await,
+                    _ = accept_inner.file_admission.cancelled() => accept_inner.expire_file_routes().await,
+                    maybe_conn = custom_rx.recv() => {
+                        let Some(conn) = maybe_conn else { break; };
+                        tokio::spawn(handle_connection(accept_inner.clone(),conn,HandshakeSource::Other,None));
+                    }
                     maybe_conn = inbound_rx.recv() => {
                         let Some(conn) = maybe_conn else {
                             break;
                         };
                         let session_inner = accept_inner.clone();
                         tokio::spawn(async move {
-                            handle_connection(session_inner, conn).await;
+                            handle_connection(session_inner, conn, HandshakeSource::UsbAdapter, None).await;
                         });
                     }
                 }
             }
         });
 
-        Ok(ConnektHub { inner, inbound_tx })
+        Ok(ConnektHub {
+            inner,
+            inbound_tx,
+            custom_tx,
+        })
     }
 }
 
 /// Central PC Hub managing transports, online peers, bidirectional messages, and peer-to-peer routing.
 #[derive(Clone)]
 pub struct ConnektHub {
+    custom_tx: mpsc::Sender<InboundConnection>,
     inner: Arc<HubInner>,
     inbound_tx: mpsc::Sender<InboundConnection>,
 }
 
 impl ConnektHub {
-    /// Starts the Hub inside this app with USB support for Android and iOS.
-    ///
-    /// Device discovery runs in the background. No LAN listener is opened.
-    /// Use [`Self::builder`] to add Wi-Fi or configure a product ID.
+    /// Starts the Hub with desktop defaults: Android USB (ADB and AOA), iOS USB (`usbmux`),
+    /// and a paired LAN TLS listener for encrypted wireless reconnects and pairing.
     pub async fn create() -> Result<Self> {
-        Self::builder()
-            .with_adb(AdbConfig::default())
-            .with_usbmux(UsbmuxConfig::default())
-            .start()
-            .await
+        Self::configure().start().await
     }
 
+    /// Customizes the same Android USB (ADB and AOA), iOS `usbmux`, and paired LAN TLS
+    /// defaults as [`ConnektHub::create`].
+    pub fn configure() -> ConnektHubBuilder {
+        ConnektHubBuilder {
+            desktop_defaults: true,
+            android_usb: Some(crate::AndroidUsbConfig::default()),
+            ..ConnektHubBuilder::new()
+        }
+    }
+
+    /// Start with an empty list of transports for a custom integration.
     pub fn builder() -> ConnektHubBuilder {
         ConnektHubBuilder::new()
     }
 
+    /// Effective LAN pairing mode (`required` or `optional`).
+    pub fn pairing_mode(&self) -> PairingMode {
+        self.inner.pairing_mode
+    }
+
+    /// True when non-loopback plaintext LAN connections are rejected until paired.
+    pub fn requires_paired_lan(&self) -> bool {
+        self.inner.pairing_mode == PairingMode::Required
+            && self.inner.connection.as_ref().is_none_or(|p| p.allows("lan"))
+    }
+
+    /// Returns `true` if the paired LAN TLS listener and pairing store are active.
+    pub fn paired_lan_enabled(&self) -> bool {
+        self.inner.pairing.is_some()
+    }
+
+    /// Returns the bound TCP port of the paired LAN TLS listener, if enabled.
+    pub fn paired_lan_port(&self) -> Option<u16> {
+        self.inner.pairing.as_ref().map(|p| p.addr.port())
+    }
+
+    /// Returns the Hub's pinned TLS certificate SHA-256 hex identifier used for pairing, if enabled.
+    pub fn pairing_hub_id(&self) -> Option<String> {
+        self.inner.pairing.as_ref().map(|p| p.id.clone())
+    }
+
+    /// Generates a time-limited 6-digit wireless pairing code and QR URI.
+    pub fn create_pairing_code(&self, options: PairingCodeOptions) -> Result<PairingCodeInfo> {
+        if self.inner.shutdown.is_cancelled() {
+            return Err(ConnektError::Closed);
+        }
+        let Some(store) = &self.inner.pairing else {
+            return Err(ConnektError::InvalidArgument(
+                "wireless pairing requires LAN pairing storage to be enabled".into(),
+            ));
+        };
+        store.create_pairing_code(options)
+    }
+
+    /// Cancels an active wireless pairing code by ID, returning `true` if it was active.
+    pub fn cancel_pairing_code(&self, id: &str) -> Result<bool> {
+        if self.inner.shutdown.is_cancelled() {
+            return Err(ConnektError::Closed);
+        }
+        let Some(store) = &self.inner.pairing else {
+            return Ok(false);
+        };
+        store.cancel_pairing_code(id)
+    }
+
+    /// Subscribes to inbound wireless approval pairing requests via a channel receiver.
+    pub fn subscribe_pairing_requests(
+        &self,
+    ) -> Result<(
+        PairingRequestSubscription,
+        mpsc::Receiver<IncomingPairingRequest>,
+    )> {
+        if self.inner.shutdown.is_cancelled() {
+            return Err(ConnektError::Closed);
+        }
+        let Some(store) = &self.inner.pairing else {
+            return Err(ConnektError::InvalidArgument(
+                "wireless pairing requires LAN pairing storage to be enabled".into(),
+            ));
+        };
+        let (listener_id, rx) = store.register_approval_listener()?;
+        let cancel_task = self.inner.shutdown.child_token();
+        Ok((
+            PairingRequestSubscription::new(store.clone(), listener_id, cancel_task),
+            rx,
+        ))
+    }
+
+    /// Registers an async callback to approve or reject inbound wireless pairing requests.
+    pub fn on_pairing_request<F, Fut>(&self, handler: F) -> Result<PairingRequestSubscription>
+    where
+        F: Fn(IncomingPairingRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let (sub, mut rx) = self.subscribe_pairing_requests()?;
+        let shutdown = self.inner.shutdown.child_token();
+        let sub_for_loop = sub.clone();
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    maybe_req = rx.recv() => {
+                        let Some(req) = maybe_req else { break; };
+                        let h = handler.clone();
+                        tokio::spawn(async move { h(req).await; });
+                    }
+                }
+            }
+            sub_for_loop.cancel();
+        });
+        Ok(sub)
+    }
+
+    /// Returns candidate `wss://` URLs for the paired LAN TLS listener.
+    pub fn paired_lan_urls(&self) -> Vec<String> {
+        self.inner
+            .pairing
+            .as_ref()
+            .map(|p| crate::pairing::secure_urls(p.addr))
+            .unwrap_or_default()
+    }
+
+    /// Returns the peer IDs currently trusted in this Hub's pairing store.
+    pub fn paired_peers(&self) -> Vec<String> {
+        self.inner
+            .pairing
+            .as_ref()
+            .map(|p| p.peers())
+            .unwrap_or_default()
+    }
+
+    /// Revokes a paired peer's credentials and disconnects any active paired LAN session.
+    pub fn forget_peer(&self, peer_id: &str) -> Result<bool> {
+        match &self.inner.pairing {
+            Some(store) => store.forget(peer_id),
+            None => Ok(false),
+        }
+    }
+
+    /// Returns `true` if Android Open Accessory (AOA) USB mode is enabled on this Hub.
+    pub fn aoa_enabled(&self) -> bool {
+        self.inner
+            .android_usb
+            .as_ref()
+            .is_some_and(|cfg| cfg.mode != crate::AndroidUsbMode::Adb)
+    }
+
+    /// Lists candidate Android USB devices for AOA without opening them or changing USB configuration.
+    pub async fn android_usb_devices(&self) -> Result<Vec<crate::AndroidUsbDevice>> {
+        if self.inner.shutdown.is_cancelled() {
+            return Err(ConnektError::Closed);
+        }
+        if !self.aoa_enabled() {
+            return Ok(Vec::new());
+        }
+        crate::transport::aoa::devices().await
+    }
+
+    /// Connects to an Android USB device by its ID from [`ConnektHub::android_usb_devices`]
+    /// (switching into AOA accessory mode if needed).
+    pub async fn connect_android_usb(&self, id: &str) -> Result<crate::AndroidUsbMode> {
+        if self.inner.shutdown.is_cancelled() {
+            return Err(ConnektError::Closed);
+        }
+        if !self.aoa_enabled() {
+            return Err(ConnektError::InvalidArgument(
+                "Android accessory mode is disabled".into(),
+            ));
+        }
+        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ConnektError::InvalidArgument(
+                "Expected a device id from the current Android USB list".into(),
+            ));
+        }
+        let cfg = self.inner.android_usb.as_ref().unwrap();
+        let task = crate::transport::aoa::connect(
+            cfg,
+            id,
+            self.inner.adb_server.as_deref(),
+            self.hub_id(),
+            self.app_id(),
+            self.inbound_tx.clone(),
+            self.inner.shutdown.child_token(),
+        );
+        tokio::select! {
+            biased;
+            _ = self.inner.shutdown.cancelled() => Err(ConnektError::Closed),
+            result = task => result,
+        }
+    }
+
     /// Manually injects an [`InboundConnection`] into the hub (useful for tests or custom adapters).
     pub async fn accept_connection(&self, conn: InboundConnection) -> Result<()> {
-        self.inbound_tx
+        self.custom_tx
             .send(conn)
             .await
             .map_err(|_| ConnektError::Closed)
@@ -2046,12 +2753,76 @@ impl ConnektHub {
 
     /// Returns a snapshot of all currently online peers sorted by `peer_id`.
     pub async fn list_peers(&self) -> Vec<PeerInfo> {
-        self.inner.registry.read().await.list_peers()
+        let mut peers = self.inner.registry.read().await.list_peers();
+        self.inner.enrich_peer_list(&mut peers).await;
+        peers
+    }
+
+    pub(crate) async fn peer_group_inflight_bytes(&self, peer_id: &str, group: &str) -> u64 {
+        let mp = {
+            let sessions = self.inner.peer_sessions.read().await;
+            sessions
+                .get(peer_id)
+                .and_then(|s| s.multipath.clone())
+        };
+        let Some(mp) = mp else {
+            return 0;
+        };
+        let (queued, link_ids) = {
+            let sched = mp.scheduler.lock().unwrap();
+            (sched.group_queued_bytes(group), sched.group_link_ids(group))
+        };
+        let unacked = mp.state.lock().unwrap().link_unacked_bytes(&link_ids);
+        queued.max(unacked)
+    }
+
+    pub(crate) async fn peer_healthy_groups(&self, peer_id: &str) -> Vec<String> {
+        let mp = {
+            let sessions = self.inner.peer_sessions.read().await;
+            sessions
+                .get(peer_id)
+                .and_then(|s| s.multipath.clone())
+        };
+        let Some(mp) = mp else {
+            return Vec::new();
+        };
+        let sched = mp.scheduler.lock().unwrap();
+        let mut out = Vec::new();
+        for p in sched.healthy_groups() {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Bind a file worker to its on-wire stream ID and the session which owns it.
+    /// The PC-side ID can differ, including for single-recipient sends.
+    pub(crate) async fn file_stream_acks(&self, peer: &str, local_id: u32) -> Option<FileStreamAcks> {
+        let session = self.inner.peer_sessions.read().await.get(peer)?.clone();
+        let controller = session.multipath.as_ref()?.clone();
+        let streams = self.inner.stream_table.read().await;
+        let route = streams.routes.get(&(PEER_PC.to_owned(), local_id))?;
+        route.targets.iter().find_map(|target| match target {
+            DownstreamTarget::Peer { peer_id, downstream_stream_id, tx, .. }
+                if peer_id == peer && tx.same_sender(&session.tx) => Some(FileStreamAcks {
+                    controller: controller.clone(),
+                    domain: *downstream_stream_id,
+                }),
+            _ => None,
+        })
+    }
+
+    pub(crate) async fn peer_ack_notify(&self, peer_id: &str) -> Option<Arc<Notify>> {
+        let sessions = self.inner.peer_sessions.read().await;
+        sessions.get(peer_id).map(|s| s.ack_progress_notify.clone())
     }
 
     /// Returns metadata for a single online peer, if present.
     pub async fn get_peer(&self, peer_id: &str) -> Option<PeerInfo> {
-        self.inner.registry.read().await.get_peer(peer_id)
+        let mut info = self.inner.registry.read().await.get_peer(peer_id)?;
+        self.inner.enrich_peer_info(&mut info).await;
+        Some(info)
     }
 
     /// Counts registered peers, including sessions within their reconnect window.
@@ -2060,6 +2831,7 @@ impl ConnektHub {
     }
 
     /// Returns (connected, waiting for reconnection) from one registry snapshot.
+    #[doc(hidden)]
     pub async fn peer_connection_counts(&self) -> (usize, usize) {
         self.inner.registry.read().await.connection_counts()
     }
@@ -2086,12 +2858,14 @@ impl ConnektHub {
 
     /// Configures the LAN WebSocket port and path advertised in `HELLO_ACK.lan_urls`
     /// so USB-connected clients automatically learn this PC's Wi-Fi endpoints for failover.
+    #[doc(hidden)]
     pub async fn set_lan_ws_endpoint(&self, port: u16, path: impl Into<String>) {
         self.set_lan_ws_listener(([0, 0, 0, 0], port).into(), path)
             .await;
     }
 
     /// Configures the actual listener used for USB failover hints and LAN discovery.
+    #[doc(hidden)]
     pub async fn set_lan_ws_listener(&self, addr: std::net::SocketAddr, path: impl Into<String>) {
         *self.inner.lan_ws_endpoint.write().await = Some((addr, path.into()));
     }
@@ -2099,11 +2873,10 @@ impl ConnektHub {
     /// Returns freshly detected candidate LAN WebSocket URLs (`ws://<ip>:<port><path>`),
     /// or empty if LAN WebSocket is not configured.
     pub async fn lan_ws_urls(&self) -> Vec<String> {
-        let ep = self.inner.lan_ws_endpoint.read().await.clone();
-        match ep {
-            Some((addr, path)) => bound_lan_ws_urls(addr, &path),
-            None => Vec::new(),
+        if self.requires_paired_lan() {
+            return Vec::new();
         }
+        self.inner.browser_urls().await
     }
 
     /// Returns `true` if [`ConnektHub::shutdown`] has been triggered.
@@ -2124,6 +2897,20 @@ impl ConnektHub {
         let mut map = self.inner.message_handlers.write().await;
         let lane = map.entry(channel.into()).or_insert_with(MessageLane::new);
         Arc::make_mut(&mut lane.handlers).push(Arc::new(handler));
+    }
+
+    /// Messages that could not be submitted to a full local callback queue or
+    /// shared byte budget. Each such delivery also emits a failed traffic event.
+    /// The counter covers the current registration and can be read even if the
+    /// event subscriber fell behind. Accepted callbacks continue in order.
+    #[doc(hidden)]
+    pub async fn message_handler_rejections(&self, channel: &str) -> u64 {
+        self.inner
+            .message_handlers
+            .read()
+            .await
+            .get(channel)
+            .map_or(0, |lane| lane.rejections.load(Ordering::Relaxed))
     }
 
     /// Removes all message handlers registered for `channel`.
@@ -2154,6 +2941,7 @@ impl ConnektHub {
 
     /// Registers a fallback async handler invoked when no channel-specific `on_request` handler exists.
     /// Useful for forwarding incoming requests to external Control API clients.
+    #[doc(hidden)]
     pub async fn set_fallback_request_handler<F, Fut>(&self, handler: F)
     where
         F: Fn(IncomingRequest) -> Fut + Send + Sync + 'static,
@@ -2188,6 +2976,7 @@ impl ConnektHub {
     }
 
     /// Registers a fallback async handler invoked when no channel-specific `on_stream` handler exists.
+    #[doc(hidden)]
     pub async fn set_fallback_stream_handler<F, Fut>(&self, handler: F)
     where
         F: Fn(InboundStream) -> Fut + Send + Sync + 'static,
@@ -2195,6 +2984,66 @@ impl ConnektHub {
     {
         let wrapped: StreamHandler = Arc::new(move |stream| Box::pin(handler(stream)));
         *self.inner.fallback_stream_handler.write().await = Some(wrapped);
+    }
+
+    pub(crate) fn file_prepare_limits(&self) -> (&Arc<Semaphore>, &Arc<Semaphore>) {
+        (
+            &self.inner.file_prepare_queue,
+            &self.inner.file_prepare_slots,
+        )
+    }
+
+    pub(crate) fn file_shutdown(&self) -> CancellationToken {
+        self.inner.shutdown.clone()
+    }
+
+    pub(crate) async fn register_files(
+        &self,
+        channel: String,
+        inbox: Arc<crate::file::Inbox>,
+    ) -> Result<()> {
+        let mut requests = self.inner.request_handlers.write().await;
+        let mut streams = self.inner.stream_handlers.write().await;
+        if requests.contains_key(&channel) || streams.contains_key(&channel) {
+            return Err(ConnektError::InvalidArgument(
+                "file channel already in use".into(),
+            ));
+        }
+        self.inner
+            .inboxes
+            .lock()
+            .unwrap()
+            .insert(channel.clone(), inbox.clone());
+        let receiver = inbox.clone();
+        requests.insert(
+            channel.clone(),
+            Arc::new(move |req| {
+                let inbox = receiver.clone();
+                Box::pin(async move { Ok(inbox.request(req).await) })
+            }),
+        );
+        streams.insert(
+            channel,
+            Arc::new(move |stream| {
+                let inbox = inbox.clone();
+                Box::pin(async move { inbox.stream(stream).await })
+            }),
+        );
+        Ok(())
+    }
+
+    /// Stop accepting files on this channel and cancel pending saves.
+    pub async fn remove_file_handler(&self, channel: &str) -> bool {
+        let channel = format!("{}{channel}", crate::file::PREFIX);
+        let mut requests = self.inner.request_handlers.write().await;
+        let mut streams = self.inner.stream_handlers.write().await;
+        let Some(inbox) = self.inner.inboxes.lock().unwrap().remove(&channel) else {
+            return false;
+        };
+        inbox.disconnect(None);
+        requests.remove(&channel);
+        streams.remove(&channel);
+        true
     }
 
     /// Returns the number of currently active stream routes held in the hub table.
@@ -2287,6 +3136,15 @@ impl ConnektHub {
             ));
         }
 
+        if channel.starts_with(crate::file::PREFIX) && resolved.len() != 1 {
+            return Err(ConnektError::InvalidArgument(
+                "file streams require one target".into(),
+            ));
+        }
+        let file_slot = self
+            .inner
+            .file_admission
+            .open(PEER_PC, &resolved[0].0, channel, &meta)?;
         let pc_stream_id = self.inner.alloc_stream_id();
         let close_state = Arc::new(OutboundCloseState::new());
         let mut downstream_targets = Vec::with_capacity(resolved.len());
@@ -2376,6 +3234,7 @@ impl ConnektHub {
                 PEER_PC,
                 pc_stream_id,
                 StreamRoute {
+                    file_slot: file_slot.map(Box::new),
                     channel: channel.to_string(),
                     upstream: UpstreamOwner::LocalPc {
                         close_state: close_state.clone(),
@@ -2738,6 +3597,14 @@ impl ConnektHub {
         let payload = payload.into();
         validate_payload_len(&payload)?;
         let bytes = payload.len();
+        let file_offer = match self
+            .inner
+            .file_admission
+            .request(PEER_PC, dst, channel, &payload)
+        {
+            Ok(slot) => slot,
+            Err(reply) => return Ok(reply),
+        };
         let deadline = tokio::time::Instant::now() + timeout;
         let req_id = self.inner.alloc_req_id();
         let header = RouteHeader {
@@ -2765,30 +3632,37 @@ impl ConnektHub {
         }
 
         let (tx, rx) = oneshot::channel();
-        self.inner.pc_pending.lock().unwrap().insert(
-            req_id,
-            PcPending {
-                dst_peer_id: dst.to_string(),
-                deadline,
-                tx,
-            },
-        );
+        // A second legacy link may have the same peer id. Pin the pending
+        // request to its actual sender. Reliable links share this sender across
+        // handover, so their replies can arrive over any resumed connection.
+        let (transport, responder) = {
+            let registry = tokio::time::timeout_at(deadline, self.inner.registry.read())
+                .await
+                .map_err(|_| ConnektError::Timeout(timeout))?;
+            let (transport, responder) = registry
+                .active_sender_with_transport(dst)
+                .ok_or_else(|| ConnektError::PeerOffline(dst.to_string()))?;
+            self.inner.pc_pending.lock().unwrap().insert(
+                req_id,
+                PcPending {
+                    dst_peer_id: dst.to_string(),
+                    responder: responder.clone(),
+                    deadline,
+                    tx,
+                },
+            );
+            (transport, responder)
+        };
         let mut guard = PcPendingGuard {
             inner: &self.inner,
             req_id,
             armed: true,
         };
 
-        let transport = match tokio::time::timeout_at(
-            deadline,
-            self.inner.send_frame_to_peer(dst, frame),
-        )
-        .await
-        {
-            Ok(Ok(t)) => t,
-            Ok(Err(err)) => return Err(err),
-            Err(_) => return Err(ConnektError::Timeout(timeout)),
-        };
+        tokio::time::timeout_at(deadline, responder.send(frame))
+            .await
+            .map_err(|_| ConnektError::Timeout(timeout))?
+            .map_err(|_| ConnektError::PeerOffline(dst.to_string()))?;
         self.inner.emit_traffic(
             TrafficKind::Req,
             PEER_PC,
@@ -2802,6 +3676,9 @@ impl ConnektHub {
         match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(res)) => {
                 guard.armed = false;
+                if let (Some(offer), Ok(bytes)) = (file_offer, &res) {
+                    offer.response(bytes);
+                }
                 res
             }
             Ok(Err(_)) => Err(ConnektError::Closed),
@@ -2814,6 +3691,7 @@ impl ConnektHub {
     ///
     /// Enforces session isolation: if the originating session already ended or was replaced by a
     /// new session (`resumed=false`), returns `PeerOffline` and never delivers across sessions.
+    #[doc(hidden)]
     pub async fn reply_to_request(
         &self,
         dst_peer_id: &str,
@@ -2824,17 +3702,19 @@ impl ConnektHub {
         if let Ok(ref payload) = result {
             validate_payload_len(payload)?;
         }
-        let target = self
+        let call = self
             .inner
             .inbound_pc_reqs
             .lock()
             .unwrap()
-            .remove(&(dst_peer_id.to_string(), req_id));
-        let Some(target) = target else {
-            return Err(ConnektError::PeerOffline(dst_peer_id.to_string()));
+            .get(&(dst_peer_id.to_owned(), req_id))
+            .cloned();
+        let Some(call) = call.filter(|call| call.claim()) else {
+            return Err(ConnektError::PeerOffline(dst_peer_id.to_owned()));
         };
+        call.cancel.cancel();
         self.inner
-            .send_reply(&target, req_id, channel, result)
+            .send_reply(&call.target, req_id, channel, result)
             .await
     }
 
@@ -2847,6 +3727,12 @@ impl ConnektHub {
     /// Gracefully shuts down the hub, all transports, and all active peer sessions.
     pub fn shutdown(&self) {
         self.inner.shutdown.cancel();
+        if let Some(store) = &self.inner.pairing {
+            store.release();
+        }
+        for inbox in self.inner.inboxes.lock().unwrap().values() {
+            inbox.disconnect(None);
+        }
     }
 
     /// Triggers [`ConnektHub::shutdown`] and waits up to `timeout` for all background transport
@@ -2854,13 +3740,12 @@ impl ConnektHub {
     pub async fn shutdown_and_wait(&self, timeout: Duration) {
         self.shutdown();
         let handles = std::mem::take(&mut *self.inner.transport_tasks.lock().await);
-        if handles.is_empty() {
-            return;
-        }
+        let rpc_slots = self.inner.inbound_rpc_slots.clone();
         let _ = tokio::time::timeout(timeout, async move {
             for handle in handles {
                 let _ = handle.await;
             }
+            let _ = rpc_slots.acquire_many(MAX_INBOUND_RPC as u32).await;
         })
         .await;
     }
@@ -2877,11 +3762,12 @@ impl ConnektHub {
 /// Channel-scoped facade returned by [`ConnektHub::channel`].
 #[derive(Clone)]
 pub struct ChannelHandle {
-    hub: ConnektHub,
+    pub(crate) hub: ConnektHub,
     name: String,
 }
 
 impl ChannelHandle {
+    /// Returns the channel name.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -2919,6 +3805,11 @@ impl ChannelHandle {
         self.hub.on_message(self.name.clone(), handler).await;
     }
 
+    /// Removes all message handlers registered on this channel.
+    pub async fn clear_message_handlers(&self) {
+        self.hub.clear_message_handlers(&self.name).await;
+    }
+
     /// Registers an async handler for `REQ` commands on this channel.
     pub async fn on_request<F, Fut>(&self, handler: F)
     where
@@ -2926,6 +3817,11 @@ impl ChannelHandle {
         Fut: Future<Output = std::result::Result<Bytes, (ErrorCode, String)>> + Send + 'static,
     {
         self.hub.on_request(self.name.clone(), handler).await;
+    }
+
+    /// Removes the request handler registered on this channel, returning `true` if one existed.
+    pub async fn remove_request_handler(&self) -> bool {
+        self.hub.remove_request_handler(&self.name).await
     }
 
     /// Opens a 0-RTT unidirectional outbound stream to a single peer, a subset of peers, or `"*"`.
@@ -2944,6 +3840,16 @@ impl ChannelHandle {
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.hub.on_stream(self.name.clone(), handler).await;
+    }
+
+    /// Removes the stream handler registered on this channel, returning `true` if one existed.
+    pub async fn remove_stream_handler(&self) -> bool {
+        self.hub.remove_stream_handler(&self.name).await
+    }
+
+    /// Stops accepting files on this channel and cancels pending saves, returning `true` if one existed.
+    pub async fn remove_file_handler(&self) -> bool {
+        self.hub.remove_file_handler(&self.name).await
     }
 }
 
@@ -3063,6 +3969,7 @@ async fn run_peer_forward_lane_worker(
             None => {
                 let reg = inner.registry.read().await;
                 reg.active_sender(&backlog.dst_peer_id)
+                    .filter(|tx| tx.same_sender(&item.original_sender))
                     .map(|tx| (tx, None))
             }
         };
@@ -3183,7 +4090,318 @@ async fn run_peer_forward_lane_worker(
     }
 }
 
-async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
+// Optional fields are absent on the default path. Explicit null, an empty string,
+// and a partial join must never silently become a regular replacement handshake.
+#[derive(serde::Deserialize)]
+struct IncomingHello {
+    #[serde(default, deserialize_with = "present_string")]
+    pairing_public_key: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    pairing_token: Option<String>,
+    #[serde(default)]
+    connection: RequestedPolicy,
+    #[serde(default, deserialize_with = "present_string")]
+    path_id: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    join_hub_id: Option<String>,
+    #[serde(flatten)]
+    scoped: AppHeader<HelloHeader>,
+}
+
+fn present_string<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    serde::Deserialize::deserialize(input).map(Some)
+}
+
+// Preserve the distinction between omission and malformed input (including null).
+#[derive(Default, serde::Deserialize)]
+#[serde(untagged)]
+enum RequestedPolicy {
+    Valid(ConnectionPolicy),
+    Invalid(serde::de::IgnoredAny),
+    #[default]
+    #[serde(skip)]
+    Absent,
+}
+
+#[derive(PartialEq, Eq)]
+struct SessionPolicy {
+    capable: bool,
+    requested: Option<ConnectionPolicy>,
+    effective: Option<ConnectionPolicy>,
+}
+
+impl SessionPolicy {
+    fn negotiate(
+        hub: Option<&ConnectionPolicy>,
+        hello: &HelloHeader,
+        request: RequestedPolicy,
+        meta: &crate::ConnectionMeta,
+    ) -> std::result::Result<Self, &'static str> {
+        let capable = hello.caps.iter().any(|c| c == CAP_CONNECTION_POLICY);
+        let requested = match request {
+            RequestedPolicy::Absent => None,
+            RequestedPolicy::Valid(mut policy)
+                if capable && hello.supports_reliable_failover() && policy.validate().is_ok() =>
+            {
+                // allow is a set, prefer is ordered.
+                policy.allow.sort();
+                Some(policy)
+            }
+            _ => return Err("INVALID_CONNECTION_POLICY"),
+        };
+        let effective = ConnectionPolicy::negotiate(hub, requested.as_ref())?;
+        if let Some(policy) = &effective {
+            policy.check_transport(&meta.transport, meta.wired_usb)?;
+        }
+        Ok(Self {
+            capable,
+            requested,
+            effective,
+        })
+    }
+
+    fn ack<'a>(
+        &'a self,
+        app_id: &str,
+        mut ack: HelloAckHeader,
+        meta: &crate::ConnectionMeta,
+    ) -> PolicyAck<'a> {
+        if self.capable {
+            ack.caps.push(CAP_CONNECTION_POLICY.into());
+        }
+        if self.effective.as_ref().is_some_and(|p| !p.allows("lan")) {
+            ack.lan_urls.clear();
+        }
+        PolicyAck {
+            scoped: AppHeader::new(app_id, ack),
+            pairing: None,
+            connection: self.effective.as_ref().filter(|_| self.capable),
+            wired_usb: (self.capable && meta.transport.is_usb() && meta.wired_usb).then_some(true),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct PolicyAck<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairing: Option<crate::pairing::Offer>,
+    #[serde(flatten)]
+    scoped: AppHeader<HelloAckHeader>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<&'a ConnectionPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wired_usb: Option<bool>,
+}
+
+enum HandshakePairing {
+    None,
+    WiredKey {
+        public_key: String,
+        previous: Option<CancellationToken>,
+    },
+    AuthenticatedLan,
+}
+
+// Called under the per-peer handshake gate immediately before HELLO_ACK. A
+// second USB or loopback client cannot take an enrolled peer's existing session
+// by omitting the pairing capability, public key, or challenge response.
+fn authorize_pairing(
+    inner: &HubInner,
+    hello: &HelloHeader,
+    meta: &crate::ConnectionMeta,
+    policy: &SessionPolicy,
+    proof: &HandshakePairing,
+    ack: &mut PolicyAck<'_>,
+) -> bool {
+    let Some(store) = &inner.pairing else {
+        return true;
+    };
+    let (key, previous) = match proof {
+        HandshakePairing::AuthenticatedLan => return true,
+        HandshakePairing::WiredKey {
+            public_key,
+            previous,
+        } => (Some(public_key.as_str()), previous.as_ref()),
+        HandshakePairing::None => (None, None),
+    };
+    let allow_lan = policy.effective.as_ref().is_none_or(|p| p.allows("lan"))
+        && inner.pairing_methods.contains(&PairingMethod::Usb);
+    match store.accept_usb_identity(hello, key, previous, meta.serial.as_deref(), allow_lan) {
+        Ok(Some(offer)) => {
+            ack.pairing = Some(offer);
+            ack.wired_usb = Some(true);
+            true
+        }
+        Ok(None) => true,
+        Err(ConnektError::Protocol(_) | ConnektError::Closed) => false,
+        Err(err) => {
+            warn!(%err, "cannot save wireless pairing; continuing over USB");
+            true
+        }
+    }
+}
+
+async fn reject_connection_policy(
+    inner: &HubInner,
+    mut conn: InboundConnection,
+    hello: &HelloHeader,
+    code: &'static str,
+) {
+    warn!(peer_id = %hello.peer_id, reason = code, "connection denied by policy");
+    // Legacy clients might interpret any HELLO_ACK as success.
+    if hello.caps.iter().any(|c| c == CAP_CONNECTION_POLICY) {
+        let header = serde_json::json!({
+            "app_id": inner.app_id, "hub_id": inner.hub_id, "hub_version": HUB_VERSION,
+            "accepted_peer_id": hello.peer_id, "heartbeat_interval_ms": 0,
+            "caps": [CAP_CONNECTION_POLICY], "connection_error": code,
+        });
+        if let Ok(frame) = Frame::with_json_header(FrameType::HelloAck, &header, Bytes::new()) {
+            let _ = tokio::time::timeout(
+                inner.config.handshake_timeout,
+                conn.writer.write_frame(&frame),
+            )
+            .await;
+        }
+    }
+    spawn_close_writer(conn.writer);
+}
+
+async fn serve_paired_lan(
+    listener: tokio::net::TcpListener,
+    pairing: Arc<crate::pairing::Pairing>,
+    inner: Arc<HubInner>,
+) {
+    use std::sync::Mutex as StdMutex;
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tokio_tungstenite::tungstenite::http::StatusCode;
+    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Route {
+        Ws,
+        Pair,
+    }
+
+    let capacity = Arc::new(Semaphore::new(128));
+    let pair_capacity = Arc::new(Semaphore::new(
+        crate::wireless_pairing::MAX_CONCURRENT_PAIR_CONNS,
+    ));
+    loop {
+        let connection = tokio::select! {
+            _ = inner.shutdown.cancelled() => break,
+            next = listener.accept() => next,
+        };
+        let Ok((stream, remote)) = connection else {
+            continue;
+        };
+        let Ok(permit) = capacity.clone().try_acquire_owned() else {
+            continue;
+        };
+        let pairing = pairing.clone();
+        let acceptor = pairing.acceptor.clone();
+        let pair_capacity = pair_capacity.clone();
+        let inner = inner.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = stream.set_nodelay(true);
+            let route_slot = Arc::new(StdMutex::new(None::<Route>));
+            let pair_permit_slot = Arc::new(StdMutex::new(None));
+            let route_cb = route_slot.clone();
+            let pair_permit_cb = pair_permit_slot.clone();
+            let pairing_cb = pairing.clone();
+            let pair_cap_cb = pair_capacity.clone();
+            let upgrade = async {
+                let tls = acceptor.accept(stream).await.ok()?;
+                let callback = move |req: &Request, resp: Response| match req.uri().path() {
+                    "/ws" => {
+                        *route_cb.lock().unwrap() = Some(Route::Ws);
+                        Ok(resp)
+                    }
+                    "/pair" => {
+                        if !pairing_cb.accepts_wireless_pairing() {
+                            let mut e =
+                                ErrorResponse::new(Some("wireless pairing not active".into()));
+                            *e.status_mut() = StatusCode::FORBIDDEN;
+                            return Err(e);
+                        }
+                        let Ok(pair_permit) = pair_cap_cb.clone().try_acquire_owned() else {
+                            let mut e =
+                                ErrorResponse::new(Some("too many pairing connections".into()));
+                            *e.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+                            return Err(e);
+                        };
+                        *pair_permit_cb.lock().unwrap() = Some(pair_permit);
+                        *route_cb.lock().unwrap() = Some(Route::Pair);
+                        Ok(resp)
+                    }
+                    _ => {
+                        let mut e = ErrorResponse::new(Some("not found".into()));
+                        *e.status_mut() = StatusCode::NOT_FOUND;
+                        Err(e)
+                    }
+                };
+                let config = WebSocketConfig::default()
+                    .max_message_size(Some(32 * 1024 * 1024))
+                    .max_frame_size(Some(32 * 1024 * 1024));
+                tokio_tungstenite::accept_hdr_async_with_config(tls, callback, Some(config))
+                    .await
+                    .ok()
+            };
+            let ws = tokio::select! {
+                _ = inner.shutdown.cancelled() => return,
+                res = tokio::time::timeout(inner.config.handshake_timeout, upgrade) => {
+                    let Ok(Some(ws)) = res else { return; }; ws
+                }
+            };
+            let route = *route_slot.lock().unwrap();
+            match route {
+                Some(Route::Pair) => {
+                    let _pair_permit = pair_permit_slot.lock().unwrap().take();
+                    crate::wireless_pairing::handle_pair_connection(
+                        ws,
+                        pairing,
+                        remote,
+                        inner.shutdown.child_token(),
+                    )
+                    .await;
+                }
+                Some(Route::Ws) => {
+                    let meta = crate::ConnectionMeta {
+                        adb_pairing: false,
+                        wired_usb: false,
+                        transport: TransportKind::Lan,
+                        serial: None,
+                        remote_addr: Some(remote.to_string()),
+                    };
+                    let conn = crate::transport::into_ws_frame_connection(
+                        ws,
+                        meta,
+                        inner.shutdown.child_token(),
+                    );
+                    handle_connection(inner, conn, HandshakeSource::Tls, None).await;
+                }
+                None => {}
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HandshakeSource {
+    UsbAdapter,
+    Tls,
+    Other,
+}
+
+async fn handle_connection(
+    inner: Arc<HubInner>,
+    mut conn: InboundConnection,
+    source: HandshakeSource,
+    custom_group: Option<String>,
+) {
+    let pinned_listener = source == HandshakeSource::Tls;
     // 1. Await HELLO handshake within `handshake_timeout`.
     let hello_frame = tokio::select! {
         _ = inner.shutdown.cancelled() => return,
@@ -3213,20 +4431,22 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     }
 
     // Check the product before looking up peer ids or attempting session resume.
-    let hello = match hello_frame.parse_header::<AppHeader<HelloHeader>>() {
-        Ok(scoped) if scoped.app_id.trim() != inner.app_id => {
+    let incoming = match hello_frame.parse_header::<IncomingHello>() {
+        Ok(h) if h.scoped.app_id.trim() != inner.app_id => {
             debug!("rejecting HELLO for another app_id");
             spawn_close_writer(conn.writer);
             return;
         }
-        // Multicast routing trims destinations before checking reserved names.
-        Ok(AppHeader { header: h, .. })
-            if !matches!(h.peer_id.trim(), "" | PEER_PC | PEER_BROADCAST) =>
+        Ok(h)
+            if !matches!(
+                h.scoped.header.peer_id.trim(),
+                "" | PEER_PC | PEER_BROADCAST
+            ) =>
         {
             h
         }
-        Ok(scoped) => {
-            warn!(peer_id = %scoped.header.peer_id, "invalid peer_id in HELLO");
+        Ok(_) => {
+            warn!("invalid peer_id in HELLO");
             return;
         }
         Err(err) => {
@@ -3234,20 +4454,161 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
             return;
         }
     };
-
+    let hello = incoming.scoped.header;
     let peer_id = hello.peer_id.clone();
     let transport_kind = conn.meta.transport.clone();
-    let link_id = inner.alloc_link_id();
+    if inner.android_usb.as_ref().is_some_and(|cfg| {
+        matches!(
+            (cfg.mode, &transport_kind),
+            (crate::AndroidUsbMode::Adb, TransportKind::Aoa)
+                | (crate::AndroidUsbMode::Aoa, TransportKind::Adb)
+        )
+    }) {
+        return reject_connection_policy(&inner, conn, &hello, "TRANSPORT_NOT_ALLOWED").await;
+    }
+    let policy = match SessionPolicy::negotiate(
+        inner.connection.as_ref(),
+        &hello,
+        incoming.connection,
+        &conn.meta,
+    ) {
+        Ok(policy) => policy,
+        Err(code) => return reject_connection_policy(&inner, conn, &hello, code).await,
+    };
+    let physical =
+        source == HandshakeSource::UsbAdapter && conn.meta.wired_usb && transport_kind.is_usb();
+    let verified_usb = physical
+        && hello.transport == transport_kind
+        && (transport_kind != TransportKind::Adb || conn.meta.adb_pairing);
+    if !pinned_listener && incoming.pairing_token.is_some() {
+        return reject_connection_policy(&inner, conn, &hello, "TLS_REQUIRED").await;
+    }
+    let lan_is_loopback = conn.meta.remote_addr.as_deref()
+        .filter(|_| transport_kind == TransportKind::Lan)
+        .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
+        .map(|addr| addr.ip().to_canonical().is_loopback());
+    let proof = if pinned_listener {
+        let granted = inner.pairing.as_ref().and_then(|store| {
+            (hello.supports_reliable_failover()
+                && hello.transport == TransportKind::Lan
+                && hello.caps.iter().any(|c| c == crate::pairing::CAP))
+            .then(|| store.authenticate(&hello, incoming.pairing_token.as_deref().unwrap_or("")))
+            .flatten()
+        });
+        let Some(cancel) = granted else {
+            return reject_connection_policy(&inner, conn, &hello, "PAIRING_REQUIRED").await;
+        };
+        conn.disconnect = cancel;
+        HandshakePairing::AuthenticatedLan
+    } else if verified_usb {
+        if let (Some(store), Some(public_key)) = (&inner.pairing, incoming.pairing_public_key) {
+            if inner.pairing_methods.contains(&PairingMethod::Usb)
+                && hello.caps.iter().any(|c| c == crate::pairing::CAP)
+                && (store.has_peer(&hello.peer_id)
+                    || policy.effective.as_ref().is_none_or(|p| p.allows("lan")))
+            {
+                let previous = store.current_enrollment(&hello.peer_id);
+                let disconnected = conn.disconnect.clone();
+                let result = tokio::select! {
+                    _=inner.shutdown.cancelled() => return,
+                    _=disconnected.cancelled() => return,
+                    r=tokio::time::timeout(inner.config.handshake_timeout,crate::pairing::prove_installation(&store.id,&public_key,&mut conn)) => r,
+                };
+                match result {
+                    Ok(Ok(true)) => HandshakePairing::WiredKey {
+                        public_key,
+                        previous,
+                    },
+                    Ok(Ok(false)) => HandshakePairing::None,
+                    _ => return,
+                }
+            } else {
+                HandshakePairing::None
+            }
+        } else {
+            HandshakePairing::None
+        }
+    } else {
+        if !physical && hello.caps.iter().any(|c| c == crate::pairing::CAP) {
+            return reject_connection_policy(&inner, conn, &hello, "PAIRING_REQUIRED").await;
+        }
+        if inner.pairing_mode == PairingMode::Required
+            && !physical
+            && lan_is_loopback != Some(true)
+        {
+            return reject_connection_policy(&inner, conn, &hello, "PAIRING_REQUIRED").await;
+        }
+        HandshakePairing::None
+    };
+    if matches!(proof, HandshakePairing::None)
+        && inner
+            .pairing
+            .as_ref()
+            .is_some_and(|store| store.has_peer(&hello.peer_id))
+    {
+        return reject_connection_policy(&inner, conn, &hello, "PAIRING_REQUIRED").await;
+    }
+    let secondary = match (incoming.path_id.as_deref(), incoming.join_hub_id.as_deref()) {
+        (None, None) => false,
+        (Some("secondary"), Some(hub))
+            if hub == inner.hub_id
+                && transport_kind == TransportKind::Lan
+                && hello.transport == TransportKind::Lan
+                && hello.supports_reliable_failover()
+                && hello.caps.iter().any(|c| c == CAP_PARALLEL_LINKS) =>
+        {
+            true
+        }
+        _ => {
+            spawn_close_writer(conn.writer);
+            return;
+        }
+    };
 
-    // Route peers advertising `reliable_failover` + non-empty `session_id` through the
-    // zero-loss session migration engine; keep legacy peers on the exact original fast path.
+    let group = connection_group(
+        &transport_kind,
+        conn.meta.wired_usb,
+        custom_group.as_deref(),
+    );
     if hello.supports_reliable_failover() {
-        handle_reliable_connection(inner, conn, hello, transport_kind, link_id).await;
+        handle_reliable_connection(
+            inner,
+            conn,
+            hello,
+            transport_kind,
+            group,
+            secondary,
+            policy,
+            proof,
+        )
+        .await;
         return;
     }
 
+    let link_id = inner.alloc_link_id();
     let handshake = inner.handshake_for(&peer_id);
     let gate = handshake.gate.lock().await;
+
+    if !pinned_listener
+        && !physical
+        && lan_is_loopback == Some(false)
+        && inner.pairing.is_some()
+        && inner.registry.read().await.contains_peer(&peer_id)
+    {
+        spawn_close_writer(conn.writer);
+        return;
+    }
+
+    // A legacy reconnect cannot silently discard a policy supplied by the Client.
+    if inner
+        .peer_sessions
+        .read()
+        .await
+        .get(&peer_id)
+        .is_some_and(|s| s.policy.requested.is_some())
+    {
+        return reject_connection_policy(&inner, conn, &hello, "POLICY_MISMATCH").await;
+    }
 
     // S2 Part 2 + A3: Transport trust precedence -- a lower-trust transport (`lan`/`relay`/custom)
     // sending a legacy (non-reliable) HELLO must never hijack or attach to a `peer_id` that is
@@ -3268,10 +4629,7 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
 
     // Send HELLO_ACK BEFORE touching any existing session or registry so a failed/aborted
     // handshake can never tear down an active peer connection.
-    let lan_urls = match inner.lan_ws_endpoint.read().await.clone() {
-        Some((addr, path)) => bound_lan_ws_urls(addr, &path),
-        None => Vec::new(),
-    };
+    let lan_urls = inner.mobile_lan_hints().await;
     let ack = HelloAckHeader {
         hub_id: inner.hub_id.clone(),
         hub_version: HUB_VERSION.to_string(),
@@ -3280,9 +4638,15 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
         lan_urls,
         caps: Vec::new(),
         last_rx_seq: 0,
+        stream_rx_seqs: BTreeMap::new(),
         resumed: false,
     };
-    let ack = AppHeader::new(&inner.app_id, ack);
+    let mut ack = policy.ack(&inner.app_id, ack, &conn.meta);
+    if (matches!(proof, HandshakePairing::AuthenticatedLan) && conn.disconnect.is_cancelled())
+        || !authorize_pairing(&inner, &hello, &conn.meta, &policy, &proof, &mut ack)
+    {
+        return reject_connection_policy(&inner, conn, &hello, "PAIRING_REQUIRED").await;
+    }
     let ack_frame = match Frame::with_json_header(FrameType::HelloAck, &ack, Bytes::new()) {
         Ok(f) => f,
         Err(err) => {
@@ -3349,6 +4713,7 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     let writer_inner = Arc::downgrade(&inner);
     let writer_peer_id = peer_id.clone();
     let mut writer = conn.writer;
+    let writer_group = group.clone();
 
     let writer_task = tokio::spawn(async move {
         loop {
@@ -3356,7 +4721,8 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
                 _ = writer_cancel.cancelled() => break,
                 _ = transport_disconnect.cancelled() => break,
                 maybe_frame = out_rx.recv() => {
-                    let Some(frame) = maybe_frame else { break; };
+                    let Some(mut frame) = maybe_frame else { break; };
+                    stamp_file_open_group(&mut frame, &writer_group);
                     if !is_valid_outbound_frame(&frame) {
                         warn!(
                             peer_id = %writer_peer_id,
@@ -3413,11 +4779,14 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
             drop(out_tx);
             return;
         }
-        let outcome = reg.register_link(
+        let key = reg
+            .link_key(&peer_id, transport_kind.clone(), link_id, false)
+            .with_policy(policy.effective.as_ref())
+            .with_group(&group);
+        let outcome = reg.register_path(
             hello,
-            transport_kind.clone(),
+            key,
             conn.meta.serial.clone(),
-            link_id,
             out_tx.clone(),
             link_cancel.clone(),
         );
@@ -3427,6 +4796,7 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     let reply_target = ReplyTarget::Legacy {
         peer_id: peer_id.clone(),
         peer_epoch: legacy_peer_epoch,
+        link_id,
     };
 
     drop(gate);
@@ -3463,9 +4833,10 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
     inner.broadcast_peer_list().await;
 
     // 2. Main session read loop with idle timeout.
+    let observed_group: Arc<str> = Arc::from(group.as_str());
     let mut reader = conn.reader;
     loop {
-        let next_frame = tokio::select! {
+        let mut next_frame = tokio::select! {
             _ = link_cancel.cancelled() => break,
             _ = conn.disconnect.cancelled() => break,
             res = tokio::time::timeout(inner.config.idle_timeout, reader.read_frame()) => {
@@ -3487,12 +4858,16 @@ async fn handle_connection(inner: Arc<HubInner>, mut conn: InboundConnection) {
             }
         };
 
+        stamp_file_open_group(&mut next_frame, &group);
+        let source_group =
+            (next_frame.frame_type == FrameType::StreamChunk).then(|| observed_group.clone());
         handle_inbound_frame(
             &inner,
             link_id,
             &transport_kind,
             &out_tx,
             &reply_target,
+            source_group,
             next_frame,
         )
         .await;
@@ -3668,10 +5043,7 @@ fn enqueue_standby_pong(
                     "standby pipe PONG write failed or timed out; detaching stalled standby link"
                 );
                 pipe_cancel.cancel();
-                let _ = session.pipe_cmd_tx.send(PipeCommand::Detach {
-                    link_id,
-                    transport,
-                });
+                let _ = session.pipe_cmd_tx.send(PipeCommand::Detach { link_id });
                 running.store(false, Ordering::Release);
                 break;
             }
@@ -3679,28 +5051,14 @@ fn enqueue_standby_pong(
     });
 }
 
-fn best_pipe_transport(pipes: &HashMap<TransportKind, PhysicalPipe>) -> Option<TransportKind> {
-    pipes
-        .keys()
-        .max_by(|a, b| {
-            a.priority()
-                .cmp(&b.priority())
-                .then_with(|| b.as_str().cmp(a.as_str()))
-        })
-        .cloned()
-}
-
-fn evict_pipe(
-    pipes: &mut HashMap<TransportKind, PhysicalPipe>,
-    transport: &TransportKind,
-    session: &ReliablePeerSession,
-    was_active: bool,
-) {
-    if let Some(removed) = pipes.remove(transport) {
-        session.remove_pong(removed.link_id);
-        removed.cancel.cancel();
-        spawn_close_pipe_writer(removed.writer);
-    }
+fn evict_pipe(pipes: &mut LinkSet<PhysicalPipe>, link_id: u64, session: &ReliablePeerSession) {
+    let was_active = pipes.active().is_some_and(|p| p.link_id == link_id);
+    session.remove_pong(link_id);
+    let Some(removed) = pipes.remove(link_id) else {
+        return; // A delayed close from a replaced connection.
+    };
+    removed.cancel.cancel();
+    spawn_close_pipe_writer(removed.writer);
     session.active_pipes.store(pipes.len(), Ordering::Release);
     if was_active {
         let mut replay = session.replay.lock().unwrap();
@@ -3718,15 +5076,15 @@ enum PipeWriteOutcome {
 }
 
 async fn write_frame_on_active_pipe(
-    pipes: &mut HashMap<TransportKind, PhysicalPipe>,
-    active_kind: &TransportKind,
+    pipes: &mut LinkSet<PhysicalPipe>,
+    active_id: u64,
     frame: &Frame,
     session: &ReliablePeerSession,
     write_timeout: Duration,
     ack_stall_timeout: Duration,
 ) -> PipeWriteOutcome {
     let has_standby = pipes.len() >= 2;
-    let Some(pipe) = pipes.get(active_kind) else {
+    let Some(pipe) = pipes.get(active_id) else {
         return PipeWriteOutcome::PipeEvicted;
     };
     let pipe_writer = pipe.writer.clone();
@@ -3738,7 +5096,13 @@ async fn write_frame_on_active_pipe(
         let Some(writer) = guard.as_mut() else {
             return Err(ConnektError::Closed);
         };
-        writer.write_frame(frame).await
+        if frame.frame_type == FrameType::StreamOpen {
+            let mut open = frame.clone();
+            stamp_file_open_group(&mut open, &pipe.group);
+            writer.write_frame(&open).await
+        } else {
+            writer.write_frame(frame).await
+        }
     };
 
     let res = tokio::select! {
@@ -3749,7 +5113,7 @@ async fn write_frame_on_active_pipe(
         _ = wait_until_ack_stalled(session, ack_stall_timeout), if has_standby => {
             warn!(
                 peer_id = %session.peer_id,
-                transport = %active_kind.as_str(),
+                transport = %pipe.transport.as_str(),
                 "active link stalled without ACK during write; failing over to standby"
             );
             Err(())
@@ -3760,7 +5124,7 @@ async fn write_frame_on_active_pipe(
                 Ok(Err(err)) => {
                     debug!(
                         peer_id = %session.peer_id,
-                        transport = %active_kind.as_str(),
+                        transport = %pipe.transport.as_str(),
                         error = %err,
                         "reliable pipe write failed; failing over"
                     );
@@ -3769,7 +5133,7 @@ async fn write_frame_on_active_pipe(
                 Err(_) => {
                     warn!(
                         peer_id = %session.peer_id,
-                        transport = %active_kind.as_str(),
+                        transport = %pipe.transport.as_str(),
                         ?write_timeout,
                         "reliable pipe write timed out; failing over"
                     );
@@ -3780,7 +5144,7 @@ async fn write_frame_on_active_pipe(
     };
 
     if res.is_err() {
-        evict_pipe(pipes, active_kind, session, true);
+        evict_pipe(pipes, active_id, session);
         PipeWriteOutcome::PipeEvicted
     } else {
         PipeWriteOutcome::Ok
@@ -3789,26 +5153,25 @@ async fn write_frame_on_active_pipe(
 
 fn apply_pipe_command(
     cmd: PipeCommand,
-    pipes: &mut HashMap<TransportKind, PhysicalPipe>,
+    pipes: &mut LinkSet<PhysicalPipe>,
     session: &ReliablePeerSession,
 ) {
     match cmd {
         PipeCommand::Attach {
+            key,
             pipe,
             remote_last_rx_seq,
+            remote_stream_rx_seqs: _,
             session_resumed,
         } => {
-            let prev_active_link_id =
-                best_pipe_transport(pipes).and_then(|k| pipes.get(&k).map(|p| p.link_id));
-            let transport = pipe.transport.clone();
-            if let Some(old) = pipes.insert(transport, pipe) {
+            let prev_active_link_id = pipes.active().map(|p| p.link_id);
+            if let Some(old) = pipes.insert(key, pipe) {
                 session.remove_pong(old.link_id);
                 old.cancel.cancel();
                 spawn_close_pipe_writer(old.writer);
             }
             session.active_pipes.store(pipes.len(), Ordering::Release);
-            let new_active_link_id =
-                best_pipe_transport(pipes).and_then(|k| pipes.get(&k).map(|p| p.link_id));
+            let new_active_link_id = pipes.active().map(|p| p.link_id);
             let active_pipe_changed = prev_active_link_id != new_active_link_id;
             let mut replay = session.replay.lock().unwrap();
             if session_resumed {
@@ -3832,27 +5195,7 @@ fn apply_pipe_command(
                 session.immediate_ack_needed.store(true, Ordering::Release);
             }
         }
-        PipeCommand::Detach { link_id, transport } => {
-            session.remove_pong(link_id);
-            let matches = pipes
-                .get(&transport)
-                .is_some_and(|p| p.link_id == link_id);
-            if matches {
-                let was_active = best_pipe_transport(pipes).as_ref() == Some(&transport);
-                if let Some(removed) = pipes.remove(&transport) {
-                    removed.cancel.cancel();
-                    spawn_close_pipe_writer(removed.writer);
-                }
-                session.active_pipes.store(pipes.len(), Ordering::Release);
-                if was_active {
-                    let mut replay = session.replay.lock().unwrap();
-                    let acked = replay.acked_seq();
-                    replay.prepare_replay(acked);
-                    drop(replay);
-                    session.immediate_ack_needed.store(true, Ordering::Release);
-                }
-            }
-        }
+        PipeCommand::Detach { link_id } => evict_pipe(pipes, link_id, session),
     }
 }
 
@@ -3864,7 +5207,7 @@ async fn run_reliable_session_pump(
     write_timeout: Duration,
     ack_stall_timeout: Duration,
 ) {
-    let mut pipes: HashMap<TransportKind, PhysicalPipe> = HashMap::new();
+    let mut pipes = LinkSet::<PhysicalPipe>::new();
     let mut ack_flush_deadline: Option<tokio::time::Instant> = None;
     let mut deferred_high: Option<Frame> = None;
     let mut deferred_bulk: Option<Frame> = None;
@@ -3921,9 +5264,8 @@ async fn run_reliable_session_pump(
             continue;
         }
 
-        let Some(active_kind) = best_pipe_transport(&pipes) else {
-            continue;
-        };
+        let active_pipe = pipes.active().unwrap();
+        let active_id = active_pipe.link_id;
 
         // 3. Proactive half-open blackhole detection when a standby backup pipe is available.
         let has_standby = pipes.len() >= 2;
@@ -3937,11 +5279,11 @@ async fn run_reliable_session_pump(
             if stalled {
                 warn!(
                     peer_id = %session.peer_id,
-                    transport = %active_kind.as_str(),
+                    transport = %active_pipe.transport.as_str(),
                     ?ack_stall_timeout,
                     "active transport made no ACK progress while standby is available; failing over"
                 );
-                evict_pipe(&mut pipes, &active_kind, &session, true);
+                evict_pipe(&mut pipes, active_id, &session);
                 continue;
             }
         }
@@ -3975,7 +5317,7 @@ async fn run_reliable_session_pump(
             let ack_frame = Frame::ack(ack_seq);
             match write_frame_on_active_pipe(
                 &mut pipes,
-                &active_kind,
+                active_id,
                 &ack_frame,
                 &session,
                 write_timeout,
@@ -3997,15 +5339,11 @@ async fn run_reliable_session_pump(
         //    the pipe's writer lock for ordering) so a stalled standby Wi-Fi link NEVER blocks
         //    healthy active USB business traffic.
         if let Some((target_link_id, frame)) = session.pop_one_pong() {
-            let target_kind = pipes
-                .iter()
-                .find(|(_, p)| p.link_id == target_link_id)
-                .map(|(k, _)| k.clone());
-            if let Some(kind) = target_kind {
-                if kind == active_kind {
+            if let Some(target) = pipes.get(target_link_id) {
+                if target_link_id == active_id {
                     match write_frame_on_active_pipe(
                         &mut pipes,
-                        &active_kind,
+                        active_id,
                         &frame,
                         &session,
                         write_timeout,
@@ -4017,15 +5355,14 @@ async fn run_reliable_session_pump(
                         PipeWriteOutcome::PipeEvicted => continue,
                         PipeWriteOutcome::SessionCancelled => break,
                     }
-                } else if let Some(standby_pipe) = pipes.get(&kind) {
-                    enqueue_standby_pong(standby_pipe, frame, &session, write_timeout);
+                } else {
+                    enqueue_standby_pong(target, frame, &session, write_timeout);
                 }
             }
         }
 
-        let Some(active_kind) = best_pipe_transport(&pipes) else {
-            continue;
-        };
+        let active_pipe = pipes.active().unwrap();
+        let active_id = active_pipe.link_id;
 
         // 6. Priority 0b: Drain unacknowledged replay frames in strict ascending seq order BEFORE
         //    pulling any new frames from `out_rx`.
@@ -4033,7 +5370,7 @@ async fn run_reliable_session_pump(
         if let Some(replay_frame) = next_replay {
             match write_frame_on_active_pipe(
                 &mut pipes,
-                &active_kind,
+                active_id,
                 &replay_frame,
                 &session,
                 write_timeout,
@@ -4116,9 +5453,6 @@ async fn run_reliable_session_pump(
                 continue;
             }
 
-            let Some(active_pipe) = pipes.get(&active_kind) else {
-                continue;
-            };
             let active_cancel = active_pipe.cancel.clone();
             let active_disconnect = active_pipe.disconnect.clone();
 
@@ -4133,11 +5467,11 @@ async fn run_reliable_session_pump(
                     continue;
                 }
                 _ = active_cancel.cancelled() => {
-                    evict_pipe(&mut pipes, &active_kind, &session, true);
+                    evict_pipe(&mut pipes, active_id, &session);
                     continue;
                 }
                 _ = active_disconnect.cancelled() => {
-                    evict_pipe(&mut pipes, &active_kind, &session, true);
+                    evict_pipe(&mut pipes, active_id, &session);
                     continue;
                 }
                 _ = session.wake_notify.notified() => {
@@ -4146,11 +5480,11 @@ async fn run_reliable_session_pump(
                 _ = wait_until_ack_stalled(&session, ack_stall_timeout), if has_standby => {
                     warn!(
                         peer_id = %session.peer_id,
-                        transport = %active_kind.as_str(),
+                        transport = %active_pipe.transport.as_str(),
                         ?ack_stall_timeout,
                         "active transport idle-stalled without ACK; failing over to standby"
                     );
-                    evict_pipe(&mut pipes, &active_kind, &session, true);
+                    evict_pipe(&mut pipes, active_id, &session);
                     continue;
                 }
                 _ = async {
@@ -4202,7 +5536,7 @@ async fn run_reliable_session_pump(
 
         match write_frame_on_active_pipe(
             &mut pipes,
-            &active_kind,
+            active_id,
             &wire_frame,
             &session,
             write_timeout,
@@ -4218,9 +5552,920 @@ async fn run_reliable_session_pump(
 
     // Session terminated: close all remaining physical pipes cleanly.
     session.clear_pongs();
-    for (_, pipe) in pipes.drain() {
+    for pipe in pipes.into_values() {
         pipe.cancel.cancel();
         spawn_close_pipe_writer(pipe.writer);
+    }
+    session.active_pipes.store(0, Ordering::Release);
+}
+
+const MULTIPATH_WORKER_STREAM_CAPACITY: usize = 64;
+const MULTIPATH_PING_PROBE_INTERVAL: Duration = Duration::from_secs(2);
+
+struct PipeWorker {
+    link_id: u64,
+    transport: TransportKind,
+    ctrl_tx: mpsc::UnboundedSender<Frame>,
+    lane0_tx: mpsc::UnboundedSender<(Frame, usize)>,
+    stream_tx: mpsc::Sender<(Frame, usize)>,
+    queued_bytes: Arc<AtomicU64>,
+    cancel: CancellationToken,
+}
+
+fn spawn_multipath_pipe_worker(
+    pipe: PhysicalPipe,
+    session: &Arc<ReliablePeerSession>,
+    mp: &Arc<MultipathController>,
+    write_timeout: Duration,
+    worker_ready: Arc<Notify>,
+) -> PipeWorker {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<Frame>();
+    let (lane0_tx, mut lane0_rx) = mpsc::unbounded_channel::<(Frame, usize)>();
+    let (stream_tx, mut stream_rx) =
+        mpsc::channel::<(Frame, usize)>(MULTIPATH_WORKER_STREAM_CAPACITY);
+
+    let link_id = pipe.link_id;
+    let transport = pipe.transport.clone();
+    let queued_bytes = pipe.queued_bytes.clone();
+    let cancel = pipe.cancel.clone();
+    let disconnect = pipe.disconnect.clone();
+
+    let burst_limit = session.high_priority_burst_limit;
+    let worker_peer_id = session.peer_id.clone();
+    let worker_transport = transport.clone();
+    let worker_group = pipe.group;
+    let worker_queued = queued_bytes.clone();
+    let worker_cancel = cancel.clone();
+    let worker_disconnect = disconnect.clone();
+    let worker_writer = pipe.writer;
+    let worker_pipe_cmd = session.pipe_cmd_tx.clone();
+    let worker_wake = session.wake_notify.clone();
+    let worker_mp = mp.clone();
+
+    tokio::spawn(async move {
+        let mut writer_opt = {
+            let mut guard = worker_writer.lock().await;
+            guard.take()
+        };
+        let Some(mut writer) = writer_opt.take() else {
+            return;
+        };
+        let mut failed = false;
+        let mut ordinary_streak = 0usize;
+        loop {
+            let yield_to_stream =
+                burst_limit > 0 && ordinary_streak >= burst_limit && !stream_rx.is_empty();
+            let next_item: Option<(Frame, usize, bool)> = tokio::select! {
+                biased;
+                _ = worker_cancel.cancelled() => None,
+                _ = worker_disconnect.cancelled() => None,
+                ctrl = ctrl_rx.recv() => ctrl.map(|f| (f, 0, false)),
+                l0 = lane0_rx.recv(), if !yield_to_stream => l0.map(|(f, b)| (f, b, false)),
+                st = stream_rx.recv() => st.map(|(f, b)| (f, b, true)),
+            };
+            let Some((mut frame, bytes, is_stream)) = next_item else {
+                break;
+            };
+            stamp_file_open_group(&mut frame, &worker_group);
+            if is_stream {
+                ordinary_streak = 0;
+                worker_ready.notify_one();
+            } else if bytes > 0 {
+                ordinary_streak = ordinary_streak.saturating_add(1);
+            }
+            let write_res = tokio::select! {
+                biased;
+                _ = worker_cancel.cancelled() => Err(ConnektError::Closed),
+                _ = worker_disconnect.cancelled() => Err(ConnektError::Closed),
+                res = tokio::time::timeout(write_timeout, writer.write_frame(&frame)) => {
+                    res.map_err(|_| ConnektError::Timeout(write_timeout)).and_then(|r| r)
+                }
+            };
+            if bytes > 0 {
+                let _ = worker_queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                    Some(cur.saturating_sub(bytes as u64))
+                });
+            }
+            if let Err(err) = write_res {
+                debug!(
+                    peer_id = %worker_peer_id,
+                    transport = %worker_transport.as_str(),
+                    error = %err,
+                    "multipath pipe write failed; detaching link"
+                );
+                failed = true;
+                break;
+            }
+            worker_mp.scheduler.lock().unwrap().record_wire_tx(
+                link_id,
+                frame.wire_len(),
+                Instant::now(),
+            );
+        }
+        worker_queued.store(0, Ordering::Release);
+        spawn_close_writer(writer);
+        if failed {
+            worker_mp.scheduler.lock().unwrap().set_healthy(link_id, false);
+            worker_cancel.cancel();
+            let _ = worker_pipe_cmd.send(PipeCommand::Detach { link_id });
+            worker_wake.notify_one();
+        }
+    });
+
+    PipeWorker {
+        link_id,
+        transport,
+        ctrl_tx,
+        lane0_tx,
+        stream_tx,
+        queued_bytes,
+        cancel,
+    }
+}
+
+fn evict_multipath_worker(
+    workers: &mut LinkSet<PipeWorker>,
+    link_id: u64,
+    session: &Arc<ReliablePeerSession>,
+    mp: &Arc<MultipathController>,
+) {
+    if let Some(removed) = workers.remove(link_id) {
+        session.remove_pong(removed.link_id);
+        removed.cancel.cancel();
+        removed.queued_bytes.store(0, Ordering::Release);
+        session.active_pipes.store(workers.len(), Ordering::Release);
+        mp.scheduler.lock().unwrap().remove_link(link_id);
+        let replayed = {
+            let mut st = mp.state.lock().unwrap();
+            let count = st.prepare_replays_for_evicted_link(link_id);
+            if !workers.is_empty() {
+                // Re-transmit cumulative ACKs for every open domain on surviving link(s) so any
+                // ACK that was lost in flight on the evicted link recovers immediately.
+                st.queue_all_immediate_acks();
+            }
+            count
+        };
+        if replayed > 0 && !workers.is_empty() {
+            debug!(
+                peer_id = %session.peer_id,
+                transport = %removed.transport.as_str(),
+                replayed,
+                remaining_links = workers.len(),
+                "evicted multipath link; scheduled replay on surviving links"
+            );
+        }
+    }
+}
+
+fn apply_multipath_pipe_command(
+    cmd: PipeCommand,
+    workers: &mut LinkSet<PipeWorker>,
+    session: &Arc<ReliablePeerSession>,
+    mp: &Arc<MultipathController>,
+    write_timeout: Duration,
+    worker_ready: &Arc<Notify>,
+) {
+    match cmd {
+        PipeCommand::Attach {
+            key,
+            pipe,
+            remote_last_rx_seq,
+            remote_stream_rx_seqs,
+            session_resumed,
+        } => {
+            let was_empty = workers.is_empty();
+            let link_id = pipe.link_id;
+            let transport = pipe.transport.clone();
+            let queued = pipe.queued_bytes.clone();
+            mp.scheduler
+                .lock()
+                .unwrap()
+                .add_link(link_id, transport, pipe.group.clone(), queued);
+            let worker =
+                spawn_multipath_pipe_worker(pipe, session, mp, write_timeout, worker_ready.clone());
+            if let Some(old) = workers.insert(key, worker) {
+                session.remove_pong(old.link_id);
+                old.cancel.cancel();
+                old.queued_bytes.store(0, Ordering::Release);
+                mp.scheduler.lock().unwrap().remove_link(old.link_id);
+                mp.state
+                    .lock()
+                    .unwrap()
+                    .prepare_replays_for_evicted_link(old.link_id);
+            }
+            session.active_pipes.store(workers.len(), Ordering::Release);
+            if session_resumed {
+                let now = Instant::now();
+                let mut finished_streams = Vec::new();
+                {
+                    let mut state = mp.state.lock().unwrap();
+                    if was_empty {
+                        state.prepare_all_replays(remote_last_rx_seq, &remote_stream_rx_seqs);
+                        state.queue_all_immediate_acks();
+                    } else {
+                        let _ = state.on_ack(0, remote_last_rx_seq, now);
+                        for (&sid, &seq) in &remote_stream_rx_seqs {
+                            let (_, _, _, _, finished_stream) = state.on_ack(sid, seq, now);
+                            if let Some(finished_sid) = finished_stream {
+                                finished_streams.push(finished_sid);
+                            }
+                        }
+                    }
+                }
+                if !finished_streams.is_empty() {
+                    let mut sched = mp.scheduler.lock().unwrap();
+                    for finished_sid in finished_streams {
+                        sched.remove_stream(finished_sid);
+                    }
+                }
+            }
+        }
+        PipeCommand::Detach { link_id } => evict_multipath_worker(workers, link_id, session, mp),
+    }
+}
+
+async fn run_multipath_session_pump(
+    inner: Weak<HubInner>,
+    session: Arc<ReliablePeerSession>,
+    mp: Arc<MultipathController>,
+    mut out_rx: LinkRx,
+    mut pipe_cmd_rx: mpsc::UnboundedReceiver<PipeCommand>,
+    write_timeout: Duration,
+    ack_stall_timeout: Duration,
+) {
+    const MAX_DEFERRED_BULK_PER_DOMAIN: usize = 4;
+    const MAX_DEFERRED_BULK_TOTAL: usize = 16;
+
+    let mut workers = LinkSet::<PipeWorker>::new();
+    let worker_ready = Arc::new(Notify::new());
+    let mut ack_flush_deadline: Option<tokio::time::Instant> = None;
+    let mut last_probe: Option<(u64, Option<Instant>, Instant)> = None;
+    let mut deferred_replay = BTreeMap::<u32, Frame>::new();
+    let mut deferred_high: Option<Frame> = None;
+    let mut deferred_bulk_by_domain: BTreeMap<u32, VecDeque<Frame>> = BTreeMap::new();
+    let mut deferred_bulk_total: usize = 0;
+    let mut deferred_bulk_rr_cursor: u32 = 0;
+    let mut ping_probe_interval = tokio::time::interval(MULTIPATH_PING_PROBE_INTERVAL);
+    ping_probe_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let push_deferred_bulk =
+        |map: &mut BTreeMap<u32, VecDeque<Frame>>,
+         total: &mut usize,
+         domain: u32,
+         frame: Frame,
+         to_front: bool| {
+            let entry = map.entry(domain).or_default();
+            if to_front {
+                entry.push_front(frame);
+            } else {
+                entry.push_back(frame);
+            }
+            *total += 1;
+        };
+
+    let should_skip_frame = |frame: &Frame| -> bool {
+        if !is_valid_outbound_frame(frame) {
+            warn!(
+                peer_id = %session.peer_id,
+                header_len = frame.header.len(),
+                payload_len = frame.payload.len(),
+                "dropping invalid oversized outbound frame before multipath replay buffer"
+            );
+            return true;
+        }
+        if frame.frame_type == FrameType::Req
+            && !inner
+                .upgrade()
+                .is_some_and(|h| h.is_outbound_req_active(&session.peer_id, frame.req_id))
+        {
+            debug!(
+                peer_id = %session.peer_id,
+                req_id = frame.req_id,
+                "skipping expired unsent REQ before sequencing"
+            );
+            return true;
+        }
+        false
+    };
+
+    loop {
+        if session.session_cancel.is_cancelled() {
+            break;
+        }
+
+        // 1. Drain any pending attach/detach commands immediately.
+        while let Ok(cmd) = pipe_cmd_rx.try_recv() {
+            apply_multipath_pipe_command(
+                cmd,
+                &mut workers,
+                &session,
+                &mp,
+                write_timeout,
+                &worker_ready,
+            );
+        }
+
+        // 2. If suspended (0 physical pipes), park without pulling from `out_rx` or replay queues.
+        if workers.is_empty() {
+            session.clear_pongs();
+            ack_flush_deadline = None;
+            tokio::select! {
+                biased;
+                _ = session.session_cancel.cancelled() => break,
+                maybe_cmd = pipe_cmd_rx.recv() => {
+                    match maybe_cmd {
+                        Some(cmd) => apply_multipath_pipe_command(
+                            cmd,
+                            &mut workers,
+                            &session,
+                            &mp,
+                            write_timeout,
+                            &worker_ready,
+                        ),
+                        None => break,
+                    }
+                }
+            }
+            continue;
+        }
+
+        let now = Instant::now();
+
+        // Check ACK progress even on the last link. A dropped final ACK gets a
+        // replay probe before detaching; subsequent recovery uses the same session.
+        let active_ids = workers.link_ids();
+        let stalled = mp
+            .state
+            .lock()
+            .unwrap()
+            .stalled_links(ack_stall_timeout, &active_ids);
+        let mut evicted = false;
+        for link_id in stalled {
+            if workers.len() == 1 {
+                let mut state = mp.state.lock().unwrap();
+                let progress = state.last_ack_at(link_id);
+                match last_probe {
+                    Some((id, ack, retry_at)) if id == link_id && ack == progress => {
+                        if now < retry_at {
+                            continue;
+                        }
+                    }
+                    _ => {
+                        state.probe_unacknowledged();
+                        last_probe = Some((link_id, progress, now + ack_stall_timeout));
+                        continue;
+                    }
+                }
+            }
+            warn!(peer_id = %session.peer_id, link_id, ?ack_stall_timeout, "link stopped acknowledging business data; detaching");
+            evict_multipath_worker(&mut workers, link_id, &session, &mp);
+            evicted = true;
+        }
+        if evicted {
+            continue;
+        }
+
+        // 4. Priority 0a: Immediate and periodic domain-scoped ACKs on the lowest-latency link.
+        let acks_to_send = {
+            let mut st = mp.state.lock().unwrap();
+            let mut acks = st.take_immediate_acks();
+            if st.has_pending_periodic_ack() {
+                let t_now = tokio::time::Instant::now();
+                let dl = *ack_flush_deadline.get_or_insert(t_now + ACK_FLUSH_INTERVAL);
+                if t_now >= dl {
+                    ack_flush_deadline = None;
+                    acks.extend(st.take_pending_periodic_acks());
+                }
+            } else {
+                ack_flush_deadline = None;
+            }
+            acks
+        };
+        if !acks_to_send.is_empty() {
+            let fallback_link = mp
+                .scheduler
+                .lock()
+                .unwrap()
+                .select_lane0_link(now)
+                .or_else(|| workers.active().map(|w| w.link_id));
+            for (domain, ack_seq, preferred_link) in acks_to_send {
+                let target_link = preferred_link
+                    .filter(|id| workers.get(*id).is_some())
+                    .or(fallback_link);
+                if let Some(worker) = target_link.and_then(|id| workers.get(id)) {
+                    let ack_frame = Frame::ack_for_stream(domain, ack_seq);
+                    let _ = worker.ctrl_tx.send(ack_frame);
+                }
+            }
+        }
+
+        // 5. Flush pending targeted PONGs onto their exact physical link (non-blocking).
+        while let Some((target_link_id, pong_frame)) = session.pop_one_pong() {
+            if let Some(worker) = workers.get(target_link_id) {
+                let _ = worker.ctrl_tx.send(pong_frame);
+            }
+        }
+
+        // 6. Priority 0b: Drain replay frames (Lane 0 first, then streams) without blocking Lane 0
+        //    if a stream worker queue is temporarily saturated.
+        let mut blocked_replays = HashSet::new();
+        loop {
+            let parked = deferred_replay.keys().copied().find(|id| !blocked_replays.contains(id));
+            let candidate = match parked {
+                Some(id) => deferred_replay.remove(&id).map(|frame| (id, frame)),
+                None => mp.state.lock().unwrap().pop_next_replay(&blocked_replays),
+            };
+            let Some((domain, replay_frame)) = candidate else {
+                break;
+            };
+            let target_id = if domain == 0 {
+                mp.scheduler
+                    .lock()
+                    .unwrap()
+                    .select_lane0_link(now)
+                    .or_else(|| workers.active().map(|w| w.link_id))
+            } else {
+                mp.scheduler
+                    .lock()
+                    .unwrap()
+                    .select_stream_link(domain, now)
+                    .map(|(id, _)| id)
+                    .or_else(|| workers.active().map(|w| w.link_id))
+            };
+            let Some(link_id) = target_id else {
+                deferred_replay.insert(domain, replay_frame);
+                blocked_replays.insert(domain);
+                continue;
+            };
+            let Some(worker) = workers.get(link_id) else {
+                deferred_replay.insert(domain, replay_frame);
+                blocked_replays.insert(domain);
+                continue;
+            };
+            let bytes = frame_accounted_bytes(&replay_frame);
+            let replay_seq = replay_frame.seq;
+            let replay_now = Instant::now();
+            if domain == 0 {
+                worker
+                    .queued_bytes
+                    .fetch_add(bytes as u64, Ordering::AcqRel);
+                if worker.lane0_tx.send((replay_frame, bytes)).is_err() {
+                    let _ = worker.queued_bytes.fetch_update(
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                        |cur| Some(cur.saturating_sub(bytes as u64)),
+                    );
+                    mp.state
+                        .lock()
+                        .unwrap()
+                        .record_replay_sent(0, replay_seq, link_id, replay_now);
+                    evict_multipath_worker(&mut workers, link_id, &session, &mp);
+                    break;
+                }
+                mp.state
+                    .lock()
+                    .unwrap()
+                    .record_replay_sent(0, replay_seq, link_id, replay_now);
+            } else {
+                match worker.stream_tx.clone().try_reserve_owned() {
+                    Ok(permit) => {
+                        worker.queued_bytes.fetch_add(bytes as u64, Ordering::AcqRel);
+                        permit.send((replay_frame, bytes));
+                        mp.state
+                            .lock()
+                            .unwrap()
+                            .record_replay_sent(domain, replay_seq, link_id, replay_now);
+                    }
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        deferred_replay.insert(domain, replay_frame);
+                        blocked_replays.insert(domain);
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        mp.state
+                            .lock()
+                            .unwrap()
+                            .record_replay_sent(domain, replay_seq, link_id, replay_now);
+                        evict_multipath_worker(&mut workers, link_id, &session, &mp);
+                        break;
+                    }
+                }
+            }
+        }
+        if workers.is_empty() {
+            continue;
+        }
+
+        // 7. Priority 1: Check deferred candidates & pull next frame from `out_rx`.
+        if let Some(ref f) = deferred_high {
+            if should_skip_frame(f) {
+                deferred_high = None;
+                continue;
+            }
+        }
+        if deferred_bulk_total > 0 {
+            deferred_bulk_by_domain.retain(|_, q| {
+                let before = q.len();
+                q.retain(|f| !should_skip_frame(f));
+                deferred_bulk_total = deferred_bulk_total.saturating_sub(before - q.len());
+                !q.is_empty()
+            });
+        }
+
+        let ready_deferred: Option<(Frame, bool, bool)> = {
+            let active_links = workers.len().max(1);
+            let st = mp.state.lock().unwrap();
+            if deferred_high
+                .as_ref()
+                .is_some_and(|f| st.can_fit_new_high(frame_accounted_bytes(f)))
+            {
+                deferred_high.take().map(|frame| (frame, true, true))
+            } else if deferred_bulk_total > 0 {
+                let sched = mp.scheduler.lock().unwrap();
+                let is_domain_ready = |&dom: &u32, q: &VecDeque<Frame>| -> bool {
+                    let Some(f) = q.front() else {
+                        return false;
+                    };
+                    if deferred_replay.contains_key(&dom)
+                        || st.has_pending_replay_for(dom)
+                    {
+                        return false;
+                    }
+                    if !st.can_fit_new_bulk(dom, frame_accounted_bytes(f), active_links) {
+                        return false;
+                    }
+                    if dom == 0 {
+                        return true;
+                    }
+                    // Ensure the target link's stream queue actually has capacity before
+                    // taking a deferred frame, without mutating stream affinity.
+                    let target_link = sched.peek_stream_link(dom);
+                    target_link
+                        .and_then(|id| workers.get(id))
+                        .is_none_or(|w| w.stream_tx.capacity() > 0)
+                };
+                let chosen_dom = deferred_bulk_by_domain
+                    .range((
+                        std::ops::Bound::Excluded(deferred_bulk_rr_cursor),
+                        std::ops::Bound::Unbounded,
+                    ))
+                    .find(|(dom, q)| is_domain_ready(dom, q))
+                    .or_else(|| {
+                        deferred_bulk_by_domain
+                            .range(..=deferred_bulk_rr_cursor)
+                            .find(|(dom, q)| is_domain_ready(dom, q))
+                    })
+                    .map(|(&dom, _)| dom);
+                drop(sched);
+                if let Some(dom) = chosen_dom {
+                    deferred_bulk_rr_cursor = dom;
+                    let frame = deferred_bulk_by_domain
+                        .get_mut(&dom)
+                        .and_then(|q| q.pop_front());
+                    if deferred_bulk_by_domain
+                        .get(&dom)
+                        .is_some_and(|q| q.is_empty())
+                    {
+                        deferred_bulk_by_domain.remove(&dom);
+                    }
+                    frame.map(|f| {
+                        deferred_bulk_total = deferred_bulk_total.saturating_sub(1);
+                        (f, false, true)
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        let (can_high, can_bulk) = {
+            let active_links = workers.len().max(1);
+            let st = mp.state.lock().unwrap();
+            let high_ok = st.can_fit_new_high(1);
+            let bulk_ok = st.can_fit_new_bulk(0, 1, active_links);
+            (high_ok, bulk_ok)
+        };
+        let allow_high = deferred_high.is_none() && can_high;
+        let allow_bulk = deferred_bulk_total < MAX_DEFERRED_BULK_TOTAL && can_bulk;
+        let eligible = |frame: &Frame| {
+            deferred_bulk_by_domain
+                .get(&frame_domain(frame))
+                .is_none_or(|queue| queue.len() < MAX_DEFERRED_BULK_PER_DOMAIN)
+        };
+
+        let fast_pulled = if ready_deferred.is_some() {
+            ready_deferred
+        } else if allow_high || allow_bulk {
+            loop {
+                let candidate = out_rx.try_recv_eligible(allow_high, allow_bulk, eligible);
+                match candidate {
+                    Some((frame, _)) if should_skip_frame(&frame) => continue,
+                    Some((frame, high)) => break Some((frame, high, false)),
+                    None => break None,
+                }
+            }
+        } else {
+            None
+        };
+
+        let (raw_frame, is_high, from_deferred) = if let Some(frame) = fast_pulled {
+            frame
+        } else {
+            let active_ids = workers.link_ids();
+            let stall_deadline = {
+                let state = mp.state.lock().unwrap();
+                state
+                    .next_stall_deadline(ack_stall_timeout, &active_ids)
+                    .map(|deadline| {
+                        let next = if let Some((id, ack, retry_at)) = last_probe {
+                            if active_ids.as_slice() == [id] && state.last_ack_at(id) == ack {
+                                deadline.max(retry_at)
+                            } else {
+                                deadline
+                            }
+                        } else {
+                            deadline
+                        };
+                        tokio::time::Instant::from_std(next)
+                    })
+            };
+            let wait_worker_ready = !deferred_replay.is_empty() || deferred_bulk_total > 0;
+
+            let next_frame: Option<(Frame, bool)> = tokio::select! {
+                biased;
+                _ = session.session_cancel.cancelled() => break,
+                maybe_cmd = pipe_cmd_rx.recv() => {
+                    match maybe_cmd {
+                        Some(cmd) => apply_multipath_pipe_command(
+                            cmd,
+                            &mut workers,
+                            &session,
+                            &mp,
+                            write_timeout,
+                            &worker_ready,
+                        ),
+                        None => break,
+                    }
+                    continue;
+                }
+                _ = session.wake_notify.notified() => {
+                    continue;
+                }
+                _ = worker_ready.notified(), if wait_worker_ready => {
+                    continue;
+                }
+                _ = async {
+                    if let Some(dl) = stall_deadline {
+                        tokio::time::sleep_until(dl).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                }, if stall_deadline.is_some() => {
+                    continue;
+                }
+                _ = async {
+                    if let Some(dl) = ack_flush_deadline {
+                        tokio::time::sleep_until(dl).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                }, if ack_flush_deadline.is_some() => {
+                    continue;
+                }
+                _ = ping_probe_interval.tick() => {
+                    let probe_now = Instant::now();
+                    let need_probe = mp
+                        .scheduler
+                        .lock()
+                        .unwrap()
+                        .links_needing_probe(probe_now, MULTIPATH_PING_PROBE_INTERVAL);
+                    for link_id in need_probe {
+                        if let Some(worker) = workers.get(link_id) {
+                            let ping = Frame {
+                                payload: encode_ping_probe(mp.ping_origin, probe_now),
+                                ..Frame::new(FrameType::Ping)
+                            };
+                            let _ = worker.ctrl_tx.send(ping);
+                        }
+                    }
+                    continue;
+                }
+                maybe_frame = out_rx.recv_eligible(allow_high, allow_bulk, eligible),
+                    if allow_high || allow_bulk => maybe_frame,
+            };
+
+            let Some((frame, high)) = next_frame else {
+                break;
+            };
+            if should_skip_frame(&frame) {
+                continue;
+            }
+            (frame, high, false)
+        };
+
+        // 8. Select physical link, check exact replay/queue budget, stamp domain seq, and dispatch.
+        let domain = frame_domain(&raw_frame);
+        let bytes = frame_accounted_bytes(&raw_frame);
+        let dispatch_now = Instant::now();
+
+        // Preserve strict per-domain FIFO: a fresh bulk frame must queue behind any earlier
+        // deferred frames already waiting for the same domain.
+        if !is_high && !from_deferred && deferred_bulk_by_domain.contains_key(&domain) {
+            push_deferred_bulk(
+                &mut deferred_bulk_by_domain,
+                &mut deferred_bulk_total,
+                domain,
+                raw_frame,
+                false,
+            );
+            continue;
+        }
+
+        if domain == 0 {
+            let link_id = mp
+                .scheduler
+                .lock()
+                .unwrap()
+                .select_lane0_link(dispatch_now)
+                .filter(|id| workers.get(*id).is_some())
+                .or_else(|| workers.active().map(|w| w.link_id));
+            let Some(link_id) = link_id else {
+                if is_high {
+                    deferred_high = Some(raw_frame);
+                } else {
+                    push_deferred_bulk(
+                        &mut deferred_bulk_by_domain,
+                        &mut deferred_bulk_total,
+                        0,
+                        raw_frame,
+                        from_deferred,
+                    );
+                }
+                continue;
+            };
+            // Verify worker exists BEFORE stamping sequence so frames are never dropped.
+            if workers.get(link_id).is_none() {
+                if is_high {
+                    deferred_high = Some(raw_frame);
+                } else {
+                    push_deferred_bulk(
+                        &mut deferred_bulk_by_domain,
+                        &mut deferred_bulk_total,
+                        0,
+                        raw_frame,
+                        from_deferred,
+                    );
+                }
+                continue;
+            }
+            let wire_frame = if raw_frame.is_reliable_business_frame() {
+                let mut st = mp.state.lock().unwrap();
+                if is_high && !st.can_fit_new_high(bytes) {
+                    drop(st);
+                    deferred_high = Some(raw_frame);
+                    continue;
+                }
+                if !is_high
+                    && (deferred_replay.contains_key(&0)
+                        || st.has_pending_replay_for(0)
+                        || !st.can_fit_new_bulk(0, bytes, workers.len().max(1)))
+                {
+                    drop(st);
+                    push_deferred_bulk(
+                        &mut deferred_bulk_by_domain,
+                        &mut deferred_bulk_total,
+                        0,
+                        raw_frame,
+                        from_deferred,
+                    );
+                    continue;
+                }
+                st.stamp_and_record(raw_frame, link_id, dispatch_now)
+            } else {
+                raw_frame
+            };
+            if let Some(worker) = workers.get(link_id) {
+                worker
+                    .queued_bytes
+                    .fetch_add(bytes as u64, Ordering::AcqRel);
+                if worker.lane0_tx.send((wire_frame, bytes)).is_err() {
+                    let _ = worker.queued_bytes.fetch_update(
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                        |cur| Some(cur.saturating_sub(bytes as u64)),
+                    );
+                    evict_multipath_worker(&mut workers, link_id, &session, &mp);
+                }
+            }
+        } else {
+            // Stream frame (`STREAM_OPEN` / `STREAM_CHUNK` / `STREAM_CLOSE`)
+            if deferred_replay.contains_key(&domain)
+                || mp.state.lock().unwrap().has_pending_replay_for(domain)
+            {
+                push_deferred_bulk(
+                    &mut deferred_bulk_by_domain,
+                    &mut deferred_bulk_total,
+                    domain,
+                    raw_frame,
+                    from_deferred,
+                );
+                continue;
+            }
+            if raw_frame.frame_type == FrameType::StreamOpen {
+                if let Ok(route) = raw_frame.parse_header::<RouteHeader>() {
+                    if let Some(group) = route.meta.get("_mp_group") {
+                        mp.scheduler
+                            .lock()
+                            .unwrap()
+                            .pin_stream_group(domain, group.clone());
+                    }
+                }
+            }
+            let selection = mp
+                .scheduler
+                .lock()
+                .unwrap()
+                .select_stream_link(domain, dispatch_now);
+            let Some((link_id, migrated)) = selection else {
+                push_deferred_bulk(
+                    &mut deferred_bulk_by_domain,
+                    &mut deferred_bulk_total,
+                    domain,
+                    raw_frame,
+                    from_deferred,
+                );
+                continue;
+            };
+            if migrated {
+                let replayed = mp
+                    .state
+                    .lock()
+                    .unwrap()
+                    .prepare_domain_replay_from_acked(domain);
+                if replayed > 0 {
+                    push_deferred_bulk(
+                        &mut deferred_bulk_by_domain,
+                        &mut deferred_bulk_total,
+                        domain,
+                        raw_frame,
+                        from_deferred,
+                    );
+                    continue;
+                }
+            }
+            // Reserve a slot in the target worker BEFORE stamping seq so we never assign a seq
+            // to a frame that gets backpressured into `deferred_bulk_by_domain`.
+            let reserve_outcome = match workers.get(link_id) {
+                Some(worker) => match worker.stream_tx.clone().try_reserve_owned() {
+                    Ok(permit) => Ok((permit, worker.queued_bytes.clone())),
+                    Err(mpsc::error::TrySendError::Full(_)) => Err(false),
+                    Err(mpsc::error::TrySendError::Closed(_)) => Err(true),
+                },
+                None => Err(false),
+            };
+            let (permit, queued) = match reserve_outcome {
+                Ok(p) => p,
+                Err(closed) => {
+                    if closed {
+                        evict_multipath_worker(&mut workers, link_id, &session, &mp);
+                    }
+                    push_deferred_bulk(
+                        &mut deferred_bulk_by_domain,
+                        &mut deferred_bulk_total,
+                        domain,
+                        raw_frame,
+                        from_deferred,
+                    );
+                    continue;
+                }
+            };
+            let wire_frame = {
+                let mut st = mp.state.lock().unwrap();
+                if !st.can_fit_new_bulk(domain, bytes, workers.len().max(1)) {
+                    drop(st);
+                    drop(permit);
+                    push_deferred_bulk(
+                        &mut deferred_bulk_by_domain,
+                        &mut deferred_bulk_total,
+                        domain,
+                        raw_frame,
+                        from_deferred,
+                    );
+                    continue;
+                }
+                st.stamp_and_record(raw_frame, link_id, dispatch_now)
+            };
+            queued.fetch_add(bytes as u64, Ordering::AcqRel);
+            permit.send((wire_frame, bytes));
+        }
+    }
+
+    // Session terminated: cancel all remaining workers cleanly.
+    session.clear_pongs();
+    for worker in workers.into_values() {
+        worker.cancel.cancel();
+        worker.queued_bytes.store(0, Ordering::Release);
     }
     session.active_pipes.store(0, Ordering::Release);
 }
@@ -4230,14 +6475,23 @@ async fn handle_reliable_connection(
     mut conn: InboundConnection,
     hello: HelloHeader,
     transport_kind: TransportKind,
-    link_id: u64,
+    group: String,
+    secondary: bool,
+    policy: SessionPolicy,
+    proof: HandshakePairing,
 ) {
     let peer_id = hello.peer_id.clone();
     let session_id = hello.session_id.clone();
     let remote_last_rx_seq = hello.last_rx_seq;
+    let remote_stream_rx_seqs = hello.stream_rx_seqs.clone();
+    let authenticated_lan = matches!(proof, HandshakePairing::AuthenticatedLan);
 
     let handshake = inner.handshake_for(&peer_id);
     let gate = handshake.gate.lock().await;
+
+    let link_id = inner.alloc_link_id();
+    let client_supports_parallel = hello.caps.iter().any(|cap| cap == CAP_PARALLEL_LINKS);
+    let client_supports_multipath = hello.supports_multipath();
 
     // 1. Read-only peek BEFORE writing HELLO_ACK: do NOT cancel any grace timer, do NOT spawn a
     //    pump, and do NOT tear down any existing live session until the handshake write succeeds.
@@ -4245,18 +6499,62 @@ async fn handle_reliable_connection(
     //    USB-protected (active USB link OR USB-authenticated reliable session in grace/failover),
     //    reject any lower-trust transport (`lan`/`relay`/custom) whose `session_id` does not match
     //    the active reliable session.
-    let (planned_existing, resumed, last_rx_seq) = {
+    let (planned_existing, resumed, last_rx_seq, stream_rx_seqs, key) = {
         let sessions = inner.peer_sessions.read().await;
         let reg = inner.registry.read().await;
+        let key = reg
+            .link_key(&peer_id, transport_kind.clone(), link_id, secondary)
+            .with_policy(policy.effective.as_ref())
+            .with_group(&group);
+        // A connection without a policy is allowed to use wireless ADB by
+        // default, but cannot rely on it to displace a protected session.
+        if transport_kind.is_usb()
+            && !conn.meta.wired_usb
+            && sessions
+                .get(&peer_id)
+                .is_some_and(|s| s.policy.effective.is_some())
+        {
+            drop(reg);
+            drop(sessions);
+            return reject_connection_policy(&inner, conn, &hello, "USB_NOT_VERIFIED").await;
+        }
         match sessions.get(&peer_id).cloned() {
             Some(existing)
                 if existing.session_id == session_id && !existing.session_cancel.is_cancelled() =>
             {
-                let rx_seq = existing.inbound.lock().unwrap().last_contiguous_seq();
-                (Some(existing), true, rx_seq)
+                if (existing.policy.effective.is_some() || policy.effective.is_some())
+                    && (existing.policy != policy || !reg.matches_peer_identity(&hello))
+                {
+                    drop(reg);
+                    drop(sessions);
+                    return reject_connection_policy(&inner, conn, &hello, "POLICY_MISMATCH").await;
+                }
+                // Check the negotiated session, not this HELLO's advertised caps.
+                // A default LAN reconnect must not change identity under a live spare.
+                if (secondary && !existing.parallel_links)
+                    || (existing.parallel_links
+                        && transport_kind == TransportKind::Lan
+                        && !reg.matches_peer_identity(&hello))
+                {
+                    spawn_close_writer(conn.writer);
+                    return;
+                }
+                let (rx_seq, s_rx_seqs) = if let Some(mp) = &existing.multipath {
+                    let st = mp.state.lock().unwrap();
+                    (st.lane0_rx_seq(), st.stream_rx_seqs())
+                } else {
+                    (existing.inbound.lock().unwrap().last_contiguous_seq(), BTreeMap::new())
+                };
+                (Some(existing), true, rx_seq, s_rx_seqs, key)
+            }
+            // An explicit join may resume an existing session but never creates
+            // one or tears down a different session, even on a LAN-only peer.
+            _ if secondary => {
+                spawn_close_writer(conn.writer);
+                return;
             }
             _ => {
-                if !transport_kind.is_usb() && is_usb_protected(&sessions, &reg, &peer_id) {
+                if !authenticated_lan && !transport_kind.is_usb() && is_usb_protected(&sessions, &reg, &peer_id) {
                     warn!(
                         peer_id = %peer_id,
                         transport = %transport_kind.as_str(),
@@ -4265,27 +6563,43 @@ async fn handle_reliable_connection(
                     spawn_close_writer(conn.writer);
                     return;
                 }
-                (None, false, 0)
+                (None, false, 0, BTreeMap::new(), key)
             }
         }
     };
+    let parallel_links =
+        client_supports_parallel && planned_existing.as_ref().is_none_or(|s| s.parallel_links);
+    let multipath_enabled = client_supports_multipath
+        && planned_existing
+            .as_ref()
+            .is_none_or(|s| s.multipath.is_some());
+    let mut caps = vec![CAP_RELIABLE_FAILOVER.to_string()];
+    if parallel_links {
+        caps.push(CAP_PARALLEL_LINKS.to_string());
+    }
+    if multipath_enabled {
+        caps.push(CAP_MULTIPATH_V1.to_string());
+    }
 
     // 2. Send HELLO_ACK advertising unique `hub_id`, `reliable_failover`, `last_rx_seq`, and `resumed`.
-    let lan_urls = match inner.lan_ws_endpoint.read().await.clone() {
-        Some((addr, path)) => bound_lan_ws_urls(addr, &path),
-        None => Vec::new(),
-    };
+    let lan_urls = inner.mobile_lan_hints().await;
     let ack = HelloAckHeader {
         hub_id: inner.hub_id.clone(),
         hub_version: HUB_VERSION.to_string(),
         accepted_peer_id: peer_id.clone(),
         heartbeat_interval_ms: inner.config.heartbeat_interval.as_millis() as u64,
         lan_urls,
-        caps: vec![CAP_RELIABLE_FAILOVER.to_string()],
+        caps,
         last_rx_seq,
+        stream_rx_seqs,
         resumed,
     };
-    let ack = AppHeader::new(&inner.app_id, ack);
+    let mut ack = policy.ack(&inner.app_id, ack, &conn.meta);
+    if (matches!(proof, HandshakePairing::AuthenticatedLan) && conn.disconnect.is_cancelled())
+        || !authorize_pairing(&inner, &hello, &conn.meta, &policy, &proof, &mut ack)
+    {
+        return reject_connection_policy(&inner, conn, &hello, "PAIRING_REQUIRED").await;
+    }
     let ack_frame = match Frame::with_json_header(FrameType::HelloAck, &ack, Bytes::new()) {
         Ok(f) => f,
         Err(err) => {
@@ -4328,11 +6642,10 @@ async fn handle_reliable_connection(
             if transport_kind.is_usb() {
                 existing.usb_authenticated.store(true, Ordering::Release);
             }
-            reg.register_link(
+            reg.register_path(
                 hello,
-                transport_kind.clone(),
+                key.clone(),
                 conn.meta.serial.clone(),
-                link_id,
                 existing.tx.clone(),
                 link_cancel.clone(),
             )
@@ -4363,7 +6676,7 @@ async fn handle_reliable_connection(
                     NewSessionCommit::Rejected
                 }
                 maybe_old => {
-                    if !transport_kind.is_usb() && is_usb_protected(&sessions, &reg, &peer_id) {
+                    if !authenticated_lan && !transport_kind.is_usb() && is_usb_protected(&sessions, &reg, &peer_id) {
                         warn!(
                             peer_id = %peer_id,
                             transport = %transport_kind.as_str(),
@@ -4379,8 +6692,27 @@ async fn handle_reliable_connection(
                             inner.config.high_priority_burst_limit,
                         );
                         let (pipe_cmd_tx, pipe_cmd_rx) = mpsc::unbounded_channel();
+                        let multipath = if multipath_enabled {
+                            let prefer = policy
+                                .effective
+                                .as_ref()
+                                .map(|p| p.prefer.clone())
+                                .unwrap_or_default();
+                            Some(Arc::new(MultipathController {
+                                state: StdMutex::new(MultipathReliableState::new(
+                                    inner.config.replay_max_bytes,
+                                )),
+                                scheduler: StdMutex::new(LinkScheduler::new(prefer)),
+                                ping_origin: Instant::now(),
+                            }))
+                        } else {
+                            None
+                        };
                         let new_session = Arc::new(ReliablePeerSession {
+                            high_priority_burst_limit: inner.config.high_priority_burst_limit,
                             peer_id: peer_id.clone(),
+                            parallel_links,
+                            policy,
                             session_id: session_id.clone(),
                             session_epoch: inner.alloc_link_id(),
                             usb_authenticated: AtomicBool::new(transport_kind.is_usb()),
@@ -4389,7 +6721,9 @@ async fn handle_reliable_connection(
                                 inner.config.replay_max_bytes,
                             )),
                             inbound: StdMutex::new(InboundReorderBuffer::new()),
+                            multipath: multipath.clone(),
                             inbound_dispatch: Mutex::new(()),
+                            stream_dispatch: StdMutex::new(HashMap::new()),
                             pipe_cmd_tx,
                             pending_pongs: StdMutex::new(VecDeque::new()),
                             wake_notify: Arc::new(Notify::new()),
@@ -4404,17 +6738,32 @@ async fn handle_reliable_connection(
                         let pump_session = new_session.clone();
                         let write_timeout = inner.config.write_timeout;
                         let ack_stall_timeout = inner.config.ack_stall_timeout;
-                        tokio::spawn(async move {
-                            run_reliable_session_pump(
-                                pump_inner,
-                                pump_session,
-                                session_rx,
-                                pipe_cmd_rx,
-                                write_timeout,
-                                ack_stall_timeout,
-                            )
-                            .await;
-                        });
+                        if let Some(mp) = multipath {
+                            tokio::spawn(async move {
+                                run_multipath_session_pump(
+                                    pump_inner,
+                                    pump_session,
+                                    mp,
+                                    session_rx,
+                                    pipe_cmd_rx,
+                                    write_timeout,
+                                    ack_stall_timeout,
+                                )
+                                .await;
+                            });
+                        } else {
+                            tokio::spawn(async move {
+                                run_reliable_session_pump(
+                                    pump_inner,
+                                    pump_session,
+                                    session_rx,
+                                    pipe_cmd_rx,
+                                    write_timeout,
+                                    ack_stall_timeout,
+                                )
+                                .await;
+                            });
+                        }
                         let link_cancel = new_session.session_cancel.child_token();
                         if let Some(old_session) = maybe_old {
                             old_session.cancel_grace_timer();
@@ -4426,12 +6775,20 @@ async fn handle_reliable_connection(
                                 old_epoch: old_session.session_epoch,
                                 old_tokens,
                             }
+                        } else if let Some(old_epoch) = reg.peer_epoch(&peer_id) {
+                            // A reliable session may replace a same-id legacy client, but
+                            // must never inherit its unnegotiated links or queued work.
+                            NewSessionCommit::ReplacedOld {
+                                session: new_session,
+                                link_cancel,
+                                old_epoch,
+                                old_tokens: reg.force_remove_peer(&peer_id),
+                            }
                         } else {
-                            let outcome = reg.register_link(
+                            let outcome = reg.register_path(
                                 hello_opt.take().unwrap(),
-                                transport_kind.clone(),
+                                key.clone(),
                                 conn.meta.serial.clone(),
-                                link_id,
                                 new_session.tx.clone(),
                                 link_cancel.clone(),
                             );
@@ -4477,11 +6834,10 @@ async fn handle_reliable_connection(
                         spawn_close_writer(conn.writer);
                         return;
                     }
-                    inner.registry.write().await.register_link(
+                    inner.registry.write().await.register_path(
                         hello_opt.take().unwrap(),
-                        transport_kind.clone(),
+                        key.clone(),
                         conn.meta.serial.clone(),
-                        link_id,
                         session.tx.clone(),
                         link_cancel.clone(),
                     )
@@ -4492,20 +6848,27 @@ async fn handle_reliable_connection(
     };
 
     // 4. Attach physical pipe writer to session pump before entering the read loop.
+    //    `apply_multipath_pipe_command` registers the link in `mp.scheduler` atomically
+    //    alongside inserting the `PipeWorker` into `workers`.
+    let queued_bytes = Arc::new(AtomicU64::new(0));
     let pipe = PhysicalPipe {
         link_id,
+        group: group.clone(),
         transport: transport_kind.clone(),
         writer: Arc::new(Mutex::new(Some(conn.writer))),
         standby_pong_pending: Arc::new(StdMutex::new(None)),
         standby_pong_running: Arc::new(AtomicBool::new(false)),
+        queued_bytes,
         cancel: link_cancel.clone(),
         disconnect: conn.disconnect.clone(),
     };
     if session
         .pipe_cmd_tx
         .send(PipeCommand::Attach {
+            key,
             pipe,
             remote_last_rx_seq,
+            remote_stream_rx_seqs,
             session_resumed: attach_resumed,
         })
         .is_err()
@@ -4517,12 +6880,14 @@ async fn handle_reliable_connection(
             .unregister_link(&peer_id, &transport_kind, link_id);
         return;
     }
+    session.wake_notify.notify_one();
 
     drop(gate);
     drop(handshake);
 
     match register_outcome {
-        RegisterOutcome::Online(info) => {
+        RegisterOutcome::Online(mut info) => {
+            inner.enrich_peer_info(&mut info).await;
             info!(
                 peer_id = %info.peer_id,
                 transport = %transport_kind.as_str(),
@@ -4533,12 +6898,13 @@ async fn handle_reliable_connection(
             inner.emit_hub_event(HubEvent::PeerOnline(info));
         }
         RegisterOutcome::Updated {
-            info,
+            mut info,
             replaced_link_cancel,
         } => {
             if let Some(old_cancel) = replaced_link_cancel {
                 old_cancel.cancel();
             }
+            inner.enrich_peer_info(&mut info).await;
             info!(
                 peer_id = %info.peer_id,
                 transport = %transport_kind.as_str(),
@@ -4557,9 +6923,10 @@ async fn handle_reliable_connection(
         peer_id: peer_id.clone(),
         session: session.clone(),
     };
+    let observed_group: Arc<str> = Arc::from(group.as_str());
     let mut reader = conn.reader;
     loop {
-        let next_frame = tokio::select! {
+        let mut next_frame = tokio::select! {
             _ = link_cancel.cancelled() => break,
             _ = conn.disconnect.cancelled() => break,
             res = tokio::time::timeout(inner.config.idle_timeout, reader.read_frame()) => {
@@ -4581,28 +6948,71 @@ async fn handle_reliable_connection(
             }
         };
 
+        if let Some(mp) = &session.multipath {
+            mp.scheduler.lock().unwrap().record_wire_rx(
+                link_id,
+                next_frame.wire_len(),
+                Instant::now(),
+            );
+        }
+        stamp_file_open_group(&mut next_frame, &group);
         match next_frame.frame_type {
             FrameType::Ack => {
                 if let Some(ack_seq) = next_frame.ack_seq() {
-                    let (freed, out_of_range, last_sent) = {
-                        let mut replay = session.replay.lock().unwrap();
-                        let last_sent = replay.last_sent_seq();
-                        if ack_seq > last_sent {
-                            (0, true, last_sent)
+                    if let Some(mp) = &session.multipath {
+                        let domain = next_frame.stream_id;
+                        let now = Instant::now();
+                        let (freed, out_of_range, acked_bytes, rtt_samples, finished_stream) =
+                            mp.state.lock().unwrap().on_ack(domain, ack_seq, now);
+                        if out_of_range {
+                            warn!(
+                                peer_id = %peer_id,
+                                domain,
+                                ack_seq,
+                                "ignoring out-of-range multipath ACK frame"
+                            );
                         } else {
-                            (replay.on_ack(ack_seq), false, last_sent)
+                            if !acked_bytes.is_empty()
+                                || !rtt_samples.is_empty()
+                                || finished_stream.is_some()
+                            {
+                                let mut sched = mp.scheduler.lock().unwrap();
+                                for (lid, bytes) in acked_bytes {
+                                    sched.record_tx_acked(lid, bytes, now);
+                                }
+                                for (lid, rtt_ms) in rtt_samples {
+                                    sched.record_rtt_ms(lid, rtt_ms, now);
+                                }
+                                if let Some(sid) = finished_stream {
+                                    sched.remove_stream(sid);
+                                }
+                            }
+                            if freed > 0 {
+                                session.wake_notify.notify_one();
+                                session.ack_progress_notify.notify_waiters();
+                            }
                         }
-                    };
-                    if out_of_range {
-                        warn!(
-                            peer_id = %peer_id,
-                            ack_seq,
-                            last_sent,
-                            "ignoring out-of-range ACK frame"
-                        );
-                    } else if freed > 0 {
-                        session.wake_notify.notify_one();
-                        session.ack_progress_notify.notify_waiters();
+                    } else {
+                        let (freed, out_of_range, last_sent) = {
+                            let mut replay = session.replay.lock().unwrap();
+                            let last_sent = replay.last_sent_seq();
+                            if ack_seq > last_sent {
+                                (0, true, last_sent)
+                            } else {
+                                (replay.on_ack(ack_seq), false, last_sent)
+                            }
+                        };
+                        if out_of_range {
+                            warn!(
+                                peer_id = %peer_id,
+                                ack_seq,
+                                last_sent,
+                                "ignoring out-of-range ACK frame"
+                            );
+                        } else if freed > 0 {
+                            session.wake_notify.notify_one();
+                            session.ack_progress_notify.notify_waiters();
+                        }
                     }
                 }
             }
@@ -4611,24 +7021,80 @@ async fn handle_reliable_connection(
                 session.queue_pong(link_id, pong);
                 session.wake_notify.notify_one();
             }
-            FrameType::Pong => {}
-            _ => {
-                // Serialize reorder extraction + dispatch across concurrent USB/LAN readers so
-                // frames popped in strict seq order can never overtake each other before dispatch.
-                let _dispatch_guard = session.inbound_dispatch.lock().await;
-                let (ready_frames, should_ack, has_pending_ack) = {
-                    let mut inbound = session.inbound.lock().unwrap();
-                    let (ready, ack_now) = inbound.on_frame(next_frame);
-                    let pending = inbound.has_pending_ack();
-                    (ready, ack_now, pending)
-                };
-                if should_ack {
-                    session.immediate_ack_needed.store(true, Ordering::Release);
-                    session.wake_notify.notify_one();
-                } else if has_pending_ack {
-                    // Wake pump once so it arms the 20ms periodic ACK flush timer if idle.
-                    session.wake_notify.notify_one();
+            FrameType::Pong => {
+                if let Some(mp) = &session.multipath {
+                    let now = Instant::now();
+                    if let Some(rtt_ms) =
+                        decode_pong_rtt_ms(mp.ping_origin, now, &next_frame.payload)
+                    {
+                        mp.scheduler.lock().unwrap().record_rtt_ms(link_id, rtt_ms, now);
+                    }
                 }
+            }
+            _ => {
+                // Legacy sessions share an ordered lane. Negotiated multipath streams
+                // each have their own sequence space; a blocked stream or message
+                // consumer cannot own a different domain's delivery lock.
+                let domain = if session.multipath.is_some() {
+                    crate::multipath::frame_domain(&next_frame)
+                } else {
+                    0
+                };
+                let stream_gate = if domain == 0 {
+                    None
+                } else {
+                    let mut gates = session.stream_dispatch.lock().unwrap();
+                    Some(
+                        match gates.get(&domain).and_then(std::sync::Weak::upgrade) {
+                            Some(gate) => gate,
+                            None => {
+                                gates.retain(|_, gate| gate.strong_count() > 0);
+                                let gate = Arc::new(Mutex::new(()));
+                                gates.insert(domain, Arc::downgrade(&gate));
+                                gate
+                            }
+                        },
+                    )
+                };
+                let gate = stream_gate.as_deref().unwrap_or(&session.inbound_dispatch);
+                let _dispatch_guard = tokio::select! {
+                    biased;
+                    _ = session.session_cancel.cancelled() => break,
+                    _ = inner.shutdown.cancelled() => break,
+                    guard = gate.lock() => guard,
+                };
+                let received = ReceivedFrame {
+                    group: (next_frame.frame_type == FrameType::StreamChunk)
+                        .then(|| observed_group.clone()),
+                    frame: next_frame,
+                };
+                let ready_frames = if let Some(mp) = &session.multipath {
+                    let (ready, wake) = {
+                        let mut st = mp.state.lock().unwrap();
+                        let ready = st.on_received(received, link_id);
+                        let wake = st.has_immediate_acks() || st.has_pending_periodic_ack();
+                        (ready, wake)
+                    };
+                    if wake {
+                        session.wake_notify.notify_one();
+                    }
+                    ready
+                } else {
+                    let (ready, should_ack, has_pending_ack) = {
+                        let mut inbound = session.inbound.lock().unwrap();
+                        let (ready, ack_now) = inbound.on_received(received);
+                        let pending = inbound.has_pending_ack();
+                        (ready, ack_now, pending)
+                    };
+                    if should_ack {
+                        session.immediate_ack_needed.store(true, Ordering::Release);
+                        session.wake_notify.notify_one();
+                    } else if has_pending_ack {
+                        // Wake pump once so it arms the 20ms periodic ACK flush timer if idle.
+                        session.wake_notify.notify_one();
+                    }
+                    ready
+                };
 
                 for ordered_frame in ready_frames {
                     handle_inbound_frame(
@@ -4637,7 +7103,8 @@ async fn handle_reliable_connection(
                         &transport_kind,
                         &session.tx,
                         &reply_target,
-                        ordered_frame,
+                        ordered_frame.group,
+                        ordered_frame.frame,
                     )
                     .await;
                 }
@@ -4647,10 +7114,10 @@ async fn handle_reliable_connection(
 
     // 6. Detach closed pipe immediately; keep session + streams alive on surviving pipe or grace window!
     link_cancel.cancel();
-    let _ = session.pipe_cmd_tx.send(PipeCommand::Detach {
-        link_id,
-        transport: transport_kind.clone(),
-    });
+    if let Some(mp) = &session.multipath {
+        mp.scheduler.lock().unwrap().remove_link(link_id);
+    }
+    let _ = session.pipe_cmd_tx.send(PipeCommand::Detach { link_id });
 
     // Unregistering the last pipe and arming its grace timer must be atomic
     // with respect to a new HELLO from the same peer.
@@ -4667,7 +7134,8 @@ async fn handle_reliable_connection(
 
     match unregister_outcome {
         UnregisterOutcome::Noop => {}
-        UnregisterOutcome::Updated(info) => {
+        UnregisterOutcome::Updated(mut info) => {
+            inner.enrich_peer_info(&mut info).await;
             info!(
                 peer_id = %info.peer_id,
                 active = %info.active_transport.as_str(),
@@ -4676,7 +7144,8 @@ async fn handle_reliable_connection(
             inner.emit_hub_event(HubEvent::PeerUpdated(info));
             inner.broadcast_peer_list().await;
         }
-        UnregisterOutcome::Suspended(info) => {
+        UnregisterOutcome::Suspended(mut info) => {
+            inner.enrich_peer_info(&mut info).await;
             let grace_timeout = inner.config.session_resume_timeout;
             info!(
                 peer_id = %info.peer_id,
@@ -4756,7 +7225,7 @@ async fn deliver_pc_message(
     dst: &str,
     channel: &str,
     payload: &Bytes,
-) {
+) -> bool {
     let msg = IncomingMessage {
         src: src.to_string(),
         dst: dst.to_string(),
@@ -4766,22 +7235,26 @@ async fn deliver_pc_message(
     };
     inner.emit_hub_event(HubEvent::Message(msg.clone()));
     let Some(lane) = inner.message_handlers.read().await.get(channel).cloned() else {
-        return;
+        return true;
     };
     let cost = msg.payload.len().clamp(1, MAX_EVENT_BROADCAST_BYTES) as u32;
-    tokio::select! {
-        _ = inner.shutdown.cancelled() => {}
-        _ = async {
-            let Ok(budget) = inner.handler_budget.clone().acquire_many_owned(cost).await else {
-                return;
-            };
-            let _ = lane.tx.send(MessageJob {
-                handlers: lane.handlers,
-                message: msg,
-                _budget: budget,
-            }).await;
-        } => {}
+    let queued = inner
+        .handler_budget
+        .clone()
+        .try_acquire_many_owned(cost)
+        .is_ok_and(|budget| {
+            lane.tx
+                .try_send(MessageJob {
+                    handlers: lane.handlers,
+                    message: msg,
+                    _budget: budget,
+                })
+                .is_ok()
+        });
+    if !queued {
+        lane.rejections.fetch_add(1, Ordering::Relaxed);
     }
+    queued
 }
 
 async fn handle_inbound_frame(
@@ -4790,6 +7263,7 @@ async fn handle_inbound_frame(
     transport_kind: &TransportKind,
     link_tx: &LinkTx,
     reply_target: &ReplyTarget,
+    source_group: Option<Arc<str>>,
     frame: Frame,
 ) {
     let src_peer_id = reply_target.peer_id();
@@ -4815,12 +7289,15 @@ async fn handle_inbound_frame(
                 || route.dsts.iter().any(|id| id.trim() == PEER_BROADCAST);
             if !broadcast && route.dsts.is_empty() {
                 let ok = if route.dst == PEER_PC {
-                    deliver_pc_message(inner, &route.src, PEER_PC, &route.ch, &frame.payload).await;
-                    true
+                    deliver_pc_message(inner, &route.src, PEER_PC, &route.ch, &frame.payload).await
                 } else if let Ok(fwd) =
                     Frame::with_json_header(FrameType::Data, &route, frame.payload)
                 {
-                    let tx = inner.registry.read().await.active_sender(&route.dst);
+                    let tx = {
+                        let reg = inner.registry.read().await;
+                        reg.active_sender(&route.dst)
+                            .filter(|_| reg.can_relay(src_peer_id, link_tx, &route.dst))
+                    };
                     inner.forward_data(&route.dst, tx, fwd)
                 } else {
                     false
@@ -4841,22 +7318,23 @@ async fn handle_inbound_frame(
                 || route.dst == PEER_PC
                 || route.dsts.iter().any(|id| id.trim() == PEER_PC);
             let mut delivered = Vec::new();
+            let mut ok = true;
             if deliver_to_pc {
                 let dst = if broadcast { PEER_BROADCAST } else { PEER_PC };
-                deliver_pc_message(inner, &route.src, dst, &route.ch, &frame.payload).await;
-                delivered.push(PEER_PC.to_string());
+                ok = deliver_pc_message(inner, &route.src, dst, &route.ch, &frame.payload).await;
+                if ok {
+                    delivered.push(PEER_PC.to_string());
+                }
             }
 
             // Resolve the whole group in one registry read, then queue independently.
-            let mut ok = true;
             let targets = if broadcast {
                 route.dst = PEER_BROADCAST.to_string();
                 route.dsts.clear();
-                inner
-                    .registry
-                    .read()
-                    .await
-                    .all_active_senders(Some(src_peer_id))
+                let reg = inner.registry.read().await;
+                let mut targets = reg.all_active_senders(Some(src_peer_id));
+                targets.retain(|(id, _)| reg.can_relay(src_peer_id, link_tx, id));
+                targets
             } else {
                 let mut seen = std::collections::HashSet::new();
                 let mut resolved = Vec::new();
@@ -4866,10 +7344,13 @@ async fn handle_inbound_frame(
                         if id.is_empty() || id == PEER_PC || id == src_peer_id || !seen.insert(id) {
                             continue;
                         }
-                        if let Some(tx) = registry.active_sender(id) {
+                        if let Some(tx) = registry
+                            .active_sender(id)
+                            .filter(|_| registry.can_relay(src_peer_id, link_tx, id))
+                        {
                             resolved.push((id.to_owned(), tx));
                         } else {
-                            debug!(peer_id = id, "multicast destination offline");
+                            debug!(peer_id = id, "multicast destination offline or disallowed");
                             ok = false;
                         }
                     }
@@ -4932,6 +7413,19 @@ async fn handle_inbound_frame(
                 return;
             }
 
+            if let ReplyTarget::Reliable { session, .. } = reply_target {
+                if let Some(mp) = &session.multipath {
+                    if !mp.state.lock().unwrap().req_dedup.check_and_record(orig_req_id) {
+                        debug!(
+                            src = %src_peer_id,
+                            req_id = orig_req_id,
+                            "ignoring duplicate replayed REQ in multipath session"
+                        );
+                        return;
+                    }
+                }
+            }
+
             if route.dst == PEER_BROADCAST {
                 inner
                     .send_error_resp_to_target(
@@ -4945,6 +7439,29 @@ async fn handle_inbound_frame(
                 return;
             }
 
+            // Resolve and authorize as one operation before admitting a file
+            // offer or enqueuing a request. Reply traffic is bound to this session.
+            let target = if route.dst != PEER_PC {
+                let reg = inner.registry.read().await;
+                let sender = reg.active_sender(&route.dst);
+                if sender.is_some() && !reg.can_relay(src_peer_id, link_tx, &route.dst) {
+                    drop(reg);
+                    inner
+                        .send_error_resp_to_target(
+                            reply_target,
+                            orig_req_id,
+                            &route.ch,
+                            ErrorCode::InvalidRequest,
+                            RELAY_POLICY_MISMATCH,
+                        )
+                        .await;
+                    return;
+                }
+                sender
+            } else {
+                None
+            };
+
             inner.emit_traffic(
                 TrafficKind::Req,
                 route.src.clone(),
@@ -4955,6 +7472,23 @@ async fn handle_inbound_frame(
                 Some(transport_kind.clone()),
             );
 
+            let file_offer = match inner.file_admission.request(
+                src_peer_id,
+                &route.dst,
+                &route.ch,
+                &frame.payload,
+            ) {
+                Ok(slot) => slot,
+                Err(reply) => {
+                    // Bounded, non-blocking reply. A saturated receiver can retry the offer.
+                    if let Ok(response) =
+                        HubInner::reply_frame(reply_target, orig_req_id, &route.ch, Ok(reply))
+                    {
+                        let _ = link_tx.try_send_high(response);
+                    }
+                    return;
+                }
+            };
             if route.dst == PEER_PC {
                 let incoming = IncomingRequest {
                     req_id: orig_req_id,
@@ -4975,22 +7509,60 @@ async fn handle_inbound_frame(
 
                 match handler {
                     Some(h) => {
-                        let mut guard = InboundPcReqGuard {
-                            inner: inner.clone(),
-                            key: (src_peer_id.to_string(), orig_req_id),
-                            target: Arc::new(reply_target.clone()),
-                            finished: false,
+                        let key = (src_peer_id.to_owned(), orig_req_id);
+                        let call = Arc::new(InboundCall {
+                            target: reply_target.clone(),
+                            replied: AtomicBool::new(false),
+                            cancel: inner.shutdown.child_token(),
+                        });
+                        let slot = {
+                            let mut calls = inner.inbound_pc_reqs.lock().unwrap();
+                            if let Some(previous) = calls.get(&key) {
+                                if previous.target.same_origin(reply_target) {
+                                    return;
+                                }
+                                // A replacement session may reuse the wire request ID.
+                                previous.cancel.cancel();
+                                calls.remove(&key);
+                            }
+                            let peer_count =
+                                calls.keys().filter(|(peer, _)| peer == src_peer_id).count();
+                            let slot = if peer_count < MAX_INBOUND_RPC_PER_PEER {
+                                inner.inbound_rpc_slots.clone().try_acquire_owned().ok()
+                            } else {
+                                None
+                            };
+                            if slot.is_some() {
+                                calls.insert(key.clone(), call.clone());
+                            }
+                            slot
                         };
-                        inner
-                            .inbound_pc_reqs
-                            .lock()
-                            .unwrap()
-                            .insert(guard.key.clone(), guard.target.clone());
-                        // Event subscribers can reply as soon as they receive this event.
+                        let Some(slot) = slot else {
+                            inner
+                                .send_error_resp_to_target(
+                                    reply_target,
+                                    orig_req_id,
+                                    &route.ch,
+                                    ErrorCode::HandlerError,
+                                    "Too many active requests",
+                                )
+                                .await;
+                            return;
+                        };
+                        let guard = InboundPcReqGuard {
+                            inner: inner.clone(),
+                            key,
+                            call,
+                        };
                         inner.emit_hub_event(HubEvent::Request(incoming.clone()));
                         tokio::spawn(async move {
-                            let mut result = h(incoming).await;
-                            if !guard.claim() {
+                            let _slot = slot;
+                            let mut result = tokio::select! {
+                                biased;
+                                _ = guard.call.cancel.cancelled() => return,
+                                result = h(incoming) => result,
+                            };
+                            if !guard.call.claim() {
                                 return;
                             }
                             if let Ok(payload) = &result {
@@ -4998,9 +7570,12 @@ async fn handle_inbound_frame(
                                     result = Err((ErrorCode::InvalidRequest, err.to_string()));
                                 }
                             }
+                            if let (Some(offer), Ok(bytes)) = (file_offer, &result) {
+                                offer.response(bytes);
+                            }
                             let _ = guard
                                 .inner
-                                .send_reply(&guard.target, orig_req_id, &route.ch, result)
+                                .send_reply(&guard.call.target, orig_req_id, &route.ch, result)
                                 .await;
                         });
                     }
@@ -5032,6 +7607,8 @@ async fn handle_inbound_frame(
                     inner.forward_pending.lock().unwrap().insert(
                         hub_req_id,
                         ForwardPending {
+                            responder: target.clone(),
+                            file_offer,
                             orig_src: src_peer_id.to_string(),
                             orig_reply_target: reply_target.clone(),
                             dst_peer_id: route.dst.clone(),
@@ -5049,10 +7626,7 @@ async fn handle_inbound_frame(
                     orig_req_id,
                     channel: route.ch.clone(),
                 };
-                match inner
-                    .forward_frame_to_peer(&route.dst, fwd_frame, Some(req_ctx), None)
-                    .await
-                {
+                match inner.enqueue_forward(&route.dst, target, fwd_frame, Some(req_ctx), None) {
                     ForwardEnqueueResult::Sent | ForwardEnqueueResult::Queued => {
                         // Spawn bounded timeout cleanup for forwarded requests so abandoned
                         // entries never leak; cancelled immediately when reply arrives.
@@ -5128,12 +7702,13 @@ async fn handle_inbound_frame(
             };
 
             // 1. Check if this RESP belongs to a PC-initiated `hub.request_to(...)`.
-            //    Verify `dst_peer_id == src_peer_id` BEFORE removing so another peer can never
-            //    hijack or consume an in-flight request addressed to a different target.
+            //    Check both address and original sender before consuming the response.
             let pc_pending = {
                 let mut map = inner.pc_pending.lock().unwrap();
                 match map.get(&req_id) {
-                    Some(p) if p.dst_peer_id == src_peer_id => map.remove(&req_id),
+                    Some(p) if p.dst_peer_id == src_peer_id && p.responder.same_sender(link_tx) => {
+                        map.remove(&req_id)
+                    }
                     Some(p) => {
                         warn!(
                             req_id,
@@ -5174,7 +7749,14 @@ async fn handle_inbound_frame(
             let fwd_pending = {
                 let mut map = inner.forward_pending.lock().unwrap();
                 match map.get(&req_id) {
-                    Some(p) if p.dst_peer_id == src_peer_id => map.remove(&req_id),
+                    Some(p)
+                        if p.dst_peer_id == src_peer_id
+                            && p.responder
+                                .as_ref()
+                                .is_some_and(|tx| tx.same_sender(link_tx)) =>
+                    {
+                        map.remove(&req_id)
+                    }
                     Some(p) => {
                         warn!(
                             req_id,
@@ -5187,8 +7769,11 @@ async fn handle_inbound_frame(
                     None => None,
                 }
             };
-            if let Some(pending) = fwd_pending {
+            if let Some(mut pending) = fwd_pending {
                 let ok = !frame.is_error();
+                if let (true, Some(offer)) = (ok, pending.file_offer.take()) {
+                    offer.response(&frame.payload);
+                }
                 inner.emit_traffic(
                     TrafficKind::Resp,
                     src_peer_id,
@@ -5219,10 +7804,10 @@ async fn handle_inbound_frame(
             handle_stream_open(inner, src_peer_id, link_id, transport_kind, link_tx, frame).await;
         }
         FrameType::StreamChunk => {
-            handle_stream_chunk(inner, src_peer_id, frame).await;
+            handle_stream_chunk(inner, src_peer_id, link_tx, source_group, frame).await;
         }
         FrameType::StreamClose => {
-            handle_stream_close(inner, src_peer_id, frame).await;
+            handle_stream_close(inner, src_peer_id, link_tx, frame).await;
         }
         other => {
             debug!(peer_id = %src_peer_id, frame_type = ?other, "ignoring unsupported frame type");
@@ -5241,8 +7826,9 @@ fn spawn_local_pc_relay(
     tokio::spawn(async move {
         while let Some(item) = relay_rx.recv().await {
             match item {
-                StreamRelayItem::Chunk(bytes) => {
-                    match tokio::time::timeout(timeout, pc_tx.send(StreamItem::Chunk(bytes))).await
+                StreamRelayItem::Chunk(bytes, group) => {
+                    match tokio::time::timeout(timeout, pc_tx.send(StreamItem::Chunk(bytes, group)))
+                        .await
                     {
                         Ok(Ok(())) => {}
                         Ok(Err(_)) => break,
@@ -5292,6 +7878,7 @@ fn spawn_peer_relay(
     peer_id: String,
     downstream_stream_id: u32,
     channel: String,
+    is_multipath: bool,
     tx: LinkTx,
     initial_open: Option<Frame>,
     mut relay_rx: mpsc::Receiver<StreamRelayItem>,
@@ -5322,7 +7909,10 @@ fn spawn_peer_relay(
         }
         while let Some(item) = relay_rx.recv().await {
             match item {
-                StreamRelayItem::Chunk(bytes) => {
+                StreamRelayItem::Chunk(bytes, _) => {
+                    if !is_multipath && channel.starts_with(crate::file::PREFIX) {
+                        tx.pace_file().await;
+                    }
                     let frame = build_chunk_frame(downstream_stream_id, bytes);
                     match tokio::time::timeout(timeout, tx.send_bulk(frame)).await {
                         Ok(Ok(())) => {}
@@ -5369,6 +7959,26 @@ fn spawn_peer_relay(
     });
 }
 
+// File path statistics describe this hop. Stamp at read/write before reorder
+// or after final link selection, so replay and failover use their actual link.
+// An application stream's metadata remains opaque.
+fn stamp_file_open_group(frame: &mut Frame, group: &str) {
+    if frame.frame_type != FrameType::StreamOpen {
+        return;
+    }
+    let Ok(mut route) = frame.parse_header::<RouteHeader>() else {
+        return;
+    };
+    if !route.ch.starts_with(crate::file::PREFIX) || !route.meta.get("mp").is_some_and(|v| v == "1")
+    {
+        return;
+    }
+    route.meta.insert("_mp_group".into(), group.to_owned());
+    if let Ok(header) = serde_json::to_vec(&route) {
+        frame.header = header.into();
+    }
+}
+
 async fn handle_stream_open(
     inner: &Arc<HubInner>,
     src_peer_id: &str,
@@ -5397,6 +8007,25 @@ async fn handle_stream_open(
         let _ = link_tx.try_send_high(close);
         return;
     }
+
+    let file_slot = match inner
+        .file_admission
+        .open(src_peer_id, &route.dst, &route.ch, &route.meta)
+    {
+        Ok(slot) if slot.is_none() || route.dsts.is_empty() => slot,
+        _ => {
+            let error = (
+                ErrorCode::InvalidRequest,
+                "file stream needs one accepted offer".into(),
+            );
+            let _ = link_tx.try_send_high(build_close_frame(
+                upstream_stream_id,
+                &route.ch,
+                Some(error),
+            ));
+            return;
+        }
+    };
 
     // Parse destination set (`dst` and/or `dsts`).
     let mut is_broadcast = route.dst == PEER_BROADCAST;
@@ -5427,7 +8056,12 @@ async fn handle_stream_open(
         deliver_to_pc = true;
     }
 
-    let relay_cap = inner.config.stream_buffer_chunks.clamp(4, 16);
+    let is_multipath_file = file_slot.as_ref().is_some_and(|s| s.is_multipath());
+    let relay_cap = if is_multipath_file {
+        inner.config.bulk_queue_capacity.clamp(64, 128)
+    } else {
+        inner.config.stream_buffer_chunks.clamp(4, 16)
+    };
     let mut downstream_targets: Vec<DownstreamTarget> = Vec::new();
     let mut telemetry_dsts: Vec<String> = Vec::new();
     let mut pc_no_handler = false;
@@ -5479,26 +8113,17 @@ async fn handle_stream_open(
     }
 
     // 2. Remote peer targets (single, multicast subset, or broadcast).
-    let resolved_peers: Vec<(String, u64, LinkTx)> = if is_broadcast {
-        inner
-            .registry
-            .read()
-            .await
-            .all_active_links(Some(src_peer_id))
-            .into_iter()
-            .map(|(pid, lid, _, tx)| (pid, lid, tx))
-            .collect()
-    } else if !peer_targets.is_empty() {
-        inner
-            .registry
-            .read()
-            .await
-            .links_for_peers(peer_targets.iter().copied(), Some(src_peer_id))
-            .into_iter()
-            .map(|(pid, lid, _, tx)| (pid, lid, tx))
-            .collect()
-    } else {
-        Vec::new()
+    let (resolved_peers, blocked) = {
+        let reg = inner.registry.read().await;
+        let mut targets = if is_broadcast {
+            reg.all_active_links(Some(src_peer_id))
+        } else {
+            reg.links_for_peers(peer_targets.iter().copied(), Some(src_peer_id))
+        };
+        let count = targets.len();
+        targets.retain(|(id, ..)| reg.can_relay(src_peer_id, link_tx, id));
+        let blocked = targets.len() != count;
+        (targets, blocked)
     };
 
     let mut pending_peer_opens: Vec<(
@@ -5509,9 +8134,9 @@ async fn handle_stream_open(
         mpsc::Receiver<StreamRelayItem>,
     )> = Vec::with_capacity(resolved_peers.len());
 
-    for (target_peer_id, target_link_id, tx) in resolved_peers {
+    for (target_peer_id, target_link_id, _, tx) in resolved_peers {
         let downstream_stream_id = inner.alloc_stream_id_for_peer(&target_peer_id).await;
-        let fwd_hdr = RouteHeader {
+        let mut fwd_hdr = RouteHeader {
             src: src_peer_id.to_string(),
             dst: target_peer_id.clone(),
             dsts: Vec::new(),
@@ -5520,6 +8145,10 @@ async fn handle_stream_open(
             err_code: None,
             err_msg: None,
         };
+        if is_multipath_file {
+            // An upstream resource cannot pin the downstream scheduler.
+            fwd_hdr.meta.remove("_mp_group");
+        }
         if let Ok(open_frame) =
             Frame::with_json_header(FrameType::StreamOpen, &fwd_hdr, Bytes::new())
         {
@@ -5542,7 +8171,12 @@ async fn handle_stream_open(
     }
 
     if downstream_targets.is_empty() {
-        let (code, msg) = if pc_no_handler && peer_targets.is_empty() && !is_broadcast {
+        let (code, msg) = if blocked {
+            (
+                ErrorCode::InvalidRequest,
+                RELAY_POLICY_MISMATCH.into(),
+            )
+        } else if pc_no_handler && peer_targets.is_empty() && !is_broadcast {
             (
                 ErrorCode::NoHandler,
                 format!("no stream handler registered for channel '{}'", route.ch),
@@ -5565,6 +8199,7 @@ async fn handle_stream_open(
             src_peer_id,
             upstream_stream_id,
             StreamRoute {
+                file_slot: file_slot.map(Box::new),
                 channel: route.ch.clone(),
                 upstream: UpstreamOwner::Peer {
                     peer_id: src_peer_id.to_string(),
@@ -5603,6 +8238,7 @@ async fn handle_stream_open(
                     target_peer_id,
                     downstream_stream_id,
                     route.ch.clone(),
+                    is_multipath_file,
                     tx,
                     None,
                     relay_rx,
@@ -5615,6 +8251,7 @@ async fn handle_stream_open(
                     target_peer_id,
                     downstream_stream_id,
                     route.ch.clone(),
+                    is_multipath_file,
                     tx,
                     Some(returned_open),
                     relay_rx,
@@ -5652,17 +8289,64 @@ async fn handle_stream_open(
     }
 }
 
-async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Frame) {
-    let targets: Vec<DownstreamTarget> = {
+// Reliable paths share one sender. A new session using the same peer and
+// stream ids must not be able to inject bytes or finish an older stream.
+fn owns_stream(route: &StreamRoute, sender: &LinkTx) -> bool {
+    matches!(&route.upstream, UpstreamOwner::Peer { tx, .. } if tx.same_sender(sender))
+}
+
+async fn remove_client_stream(
+    inner: &HubInner,
+    peer_id: &str,
+    stream_id: u32,
+    sender: &LinkTx,
+) -> Option<StreamRoute> {
+    let mut table = inner.stream_table.write().await;
+    let route = table.routes.get(&(peer_id.to_owned(), stream_id))?;
+    if !owns_stream(route, sender) {
+        return None;
+    }
+    table.remove_upstream(peer_id, stream_id)
+}
+
+async fn handle_stream_chunk(
+    inner: &Arc<HubInner>,
+    src_peer_id: &str,
+    sender: &LinkTx,
+    source_group: Option<Arc<str>>,
+    frame: Frame,
+) {
+    let (targets, is_file, is_multipath_file) = {
         let table = inner.stream_table.read().await;
         match table
             .routes
             .get(&(src_peer_id.to_string(), frame.stream_id))
         {
-            Some(route) => route.targets.clone(),
-            None => return, // In-flight chunk for already rejected/closed stream; silently drop.
+            Some(route) if owns_stream(route, sender) => {
+                if let Some(slot) = &route.file_slot {
+                    slot.activity();
+                }
+                let is_file = route.file_slot.is_some();
+                let is_mp = route.file_slot.as_ref().is_some_and(|s| s.is_multipath());
+                (route.targets.clone(), is_file, is_mp)
+            }
+            _ => return, // Closed, rejected or replaced stream.
         }
     };
+
+    if is_file && (frame.payload.len() > DEFAULT_STREAM_CHUNK_SIZE || frame.payload.is_empty()) {
+        let route = remove_client_stream(inner, src_peer_id, frame.stream_id, sender).await;
+        if let Some(route) = route {
+            inner.abort_file_route(
+                src_peer_id.into(),
+                frame.stream_id,
+                route,
+                ErrorCode::InvalidRequest,
+                "Invalid file chunk size",
+            );
+        }
+        return;
+    }
 
     enum DeferredTarget {
         LocalPc {
@@ -5690,9 +8374,12 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
                 abort_state,
                 relay_tx: Some(rtx),
                 ..
-            } => match rtx.try_send(StreamRelayItem::Chunk(frame.payload.clone())) {
+            } => match rtx.try_send(StreamRelayItem::Chunk(
+                frame.payload.clone(),
+                source_group.clone(),
+            )) {
                 Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(StreamRelayItem::Chunk(bytes))) => {
+                Err(mpsc::error::TrySendError::Full(StreamRelayItem::Chunk(bytes, _))) => {
                     deferred.push(DeferredTarget::LocalPc {
                         local_stream_id,
                         abort_state,
@@ -5708,9 +8395,12 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
                 tx,
                 relay_tx: Some(rtx),
                 ..
-            } => match rtx.try_send(StreamRelayItem::Chunk(frame.payload.clone())) {
+            } => match rtx.try_send(StreamRelayItem::Chunk(
+                frame.payload.clone(),
+                source_group.clone(),
+            )) {
                 Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(StreamRelayItem::Chunk(bytes))) => {
+                Err(mpsc::error::TrySendError::Full(StreamRelayItem::Chunk(bytes, _))) => {
                     deferred.push(DeferredTarget::Peer {
                         peer_id,
                         downstream_stream_id,
@@ -5728,7 +8418,10 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
                 relay_tx: None,
             } => {
                 if tx
-                    .try_send(StreamItem::Chunk(frame.payload.clone()))
+                    .try_send(StreamItem::Chunk(
+                        frame.payload.clone(),
+                        source_group.clone(),
+                    ))
                     .is_err()
                 {
                     inner
@@ -5758,14 +8451,56 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
         }
     }
 
-    // Pass 2: wait for all slower targets IN PARALLEL bounded by `slow_consumer_timeout`.
-    // Any target that times out is explicitly pruned with an error so chunks are NEVER silently dropped.
+    // A disk write or checkpoint can briefly fill the bounded relay. Preserve
+    // stream ordering while giving the consumer a short chance to make room.
+    // A stuck file must not hold the shared reader for the ordinary RPC timeout.
+    if is_file && !deferred.is_empty() {
+        let grace = inner.config.slow_consumer_timeout.min(Duration::from_millis(100));
+        let started = tokio::time::Instant::now();
+        let delivered = tokio::time::timeout(grace, async {
+            for item in deferred {
+                let (relay, bytes) = match item {
+                    DeferredTarget::LocalPc { relay_tx, bytes, .. }
+                    | DeferredTarget::Peer { relay_tx, bytes, .. } => (relay_tx, bytes),
+                };
+                relay.send(StreamRelayItem::Chunk(bytes, source_group.clone())).await?;
+            }
+            Ok::<(), mpsc::error::SendError<StreamRelayItem>>(())
+        }).await;
+        let reason = match delivered {
+            Ok(Ok(())) => {
+                tracing::debug!(target: "connekt_file_relay", stream_id = frame.stream_id,
+                    wait_ms = started.elapsed().as_millis(), "File relay resumed after backpressure");
+                return;
+            }
+            Ok(Err(_)) => "File relay closed",
+            Err(_) => "File relay queue full",
+        };
+        let route = remove_client_stream(inner, src_peer_id, frame.stream_id, sender).await;
+        if let Some(route) = route {
+            let code = if is_multipath_file {
+                ErrorCode::StreamCancelled
+            } else {
+                ErrorCode::Timeout
+            };
+            inner.abort_file_route(
+                src_peer_id.into(),
+                frame.stream_id,
+                route,
+                code,
+                reason,
+            );
+        }
+        return;
+    }
+    // Ordinary stream targets retain the configured independent grace period.
     if !deferred.is_empty() {
         let timeout = inner.config.slow_consumer_timeout;
         let mut set = tokio::task::JoinSet::new();
         for item in deferred {
             let inner = inner.clone();
             let src = src_peer_id.to_string();
+            let source_group = source_group.clone();
             set.spawn(async move {
                 match item {
                     DeferredTarget::LocalPc {
@@ -5776,7 +8511,7 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
                     } => {
                         if tokio::time::timeout(
                             timeout,
-                            relay_tx.send(StreamRelayItem::Chunk(bytes)),
+                            relay_tx.send(StreamRelayItem::Chunk(bytes, source_group)),
                         )
                         .await
                         .is_err()
@@ -5805,7 +8540,7 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
                     } => {
                         if tokio::time::timeout(
                             timeout,
-                            relay_tx.send(StreamRelayItem::Chunk(bytes)),
+                            relay_tx.send(StreamRelayItem::Chunk(bytes, source_group)),
                         )
                         .await
                         .is_err()
@@ -5828,7 +8563,12 @@ async fn handle_stream_chunk(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
     }
 }
 
-async fn handle_stream_close(inner: &Arc<HubInner>, src_peer_id: &str, frame: Frame) {
+async fn handle_stream_close(
+    inner: &Arc<HubInner>,
+    src_peer_id: &str,
+    sender: &LinkTx,
+    frame: Frame,
+) {
     let is_error = frame.is_error();
     let error: Option<(ErrorCode, String)> = if is_error {
         let parsed = frame.parse_header::<RouteHeader>().ok();
@@ -5846,25 +8586,29 @@ async fn handle_stream_close(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
     };
 
     // Only a sender can finish a stream normally. Either end can report an error.
-    if !is_error {
-        if crate::protocol::is_hub_stream_id(frame.stream_id) {
+    if crate::protocol::is_hub_stream_id(frame.stream_id) {
+        if !is_error {
             return;
         }
-        let upstream_removed = {
-            let mut table = inner.stream_table.write().await;
-            table.remove_upstream(src_peer_id, frame.stream_id)
-        };
-        if let Some(route) = upstream_removed {
-            inner
-                .deliver_stream_close_to_targets(&route.channel, route.targets, None)
-                .await;
-        }
-        return;
-    }
-
-    if crate::protocol::is_hub_stream_id(frame.stream_id) {
         let exhausted = {
             let mut table = inner.stream_table.write().await;
+            let key = (src_peer_id.to_owned(), frame.stream_id);
+            let owns_target = table
+                .downstream_index
+                .get(&key)
+                .and_then(|upstream| table.routes.get(upstream))
+                .is_some_and(|route| {
+                    route.targets.iter().any(|target| {
+                        matches!(
+                            target,
+                            DownstreamTarget::Peer { downstream_stream_id, tx, .. }
+                                if *downstream_stream_id == frame.stream_id && tx.same_sender(sender)
+                        )
+                    })
+                });
+            if !owns_target {
+                return;
+            }
             match table.remove_downstream_checked(src_peer_id, frame.stream_id) {
                 DownstreamRemoveResult::RemovedExhausted(orig_src, upstream_stream_id, route) => {
                     Some((orig_src, upstream_stream_id, route))
@@ -5882,10 +8626,8 @@ async fn handle_stream_close(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
                 .await;
         }
     } else {
-        let upstream_removed = {
-            let mut table = inner.stream_table.write().await;
-            table.remove_upstream(src_peer_id, frame.stream_id)
-        };
+        let upstream_removed =
+            remove_client_stream(inner, src_peer_id, frame.stream_id, sender).await;
         if let Some(route) = upstream_removed {
             inner
                 .deliver_stream_close_to_targets(&route.channel, route.targets, error)
@@ -5893,3 +8635,7 @@ async fn handle_stream_close(inner: &Arc<HubInner>, src_peer_id: &str, frame: Fr
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pairing_tests.rs"]
+mod pairing_tests;

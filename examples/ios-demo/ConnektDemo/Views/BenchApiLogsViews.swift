@@ -360,7 +360,7 @@ private let apiSections: [ApiSnippetSection] = [
             [
                 ApiEntryItem(signature: "await ConnektHub.create()", summary: "Create a Hub in the Node.js app with @connekt/hub."),
                 ApiEntryItem(signature: "hub.clients / await hub.waitForClient()", summary: "List online Clients or wait for a matching app or tab."),
-                ApiEntryItem(signature: "await ConnektClient.connect({ url })", summary: "Join the Hub from a browser with @connekt/client."),
+                ApiEntryItem(signature: "await ConnektClient.connect({ lan: { url } })", summary: "Join the Hub from a browser with @connekt/client."),
                 ApiEntryItem(signature: "await hub.close()", summary: "Close the Hub when the app exits."),
             ],
             // Python

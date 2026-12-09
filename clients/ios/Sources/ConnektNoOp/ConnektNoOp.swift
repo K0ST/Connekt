@@ -17,6 +17,12 @@ public enum ErrorCode: String, Sendable, Equatable, CaseIterable {
     case internalError = "INTERNAL_ERROR"
     case streamRejected = "STREAM_REJECTED"
     case streamCancelled = "STREAM_CANCELLED"
+    case confirmationUnknown = "CONFIRMATION_UNKNOWN"
+    case queueFull = "QUEUE_FULL"
+    case permissionDenied = "PERMISSION_DENIED"
+    case insufficientStorage = "INSUFFICIENT_STORAGE"
+    case destinationUnavailable = "DESTINATION_UNAVAILABLE"
+    case storageUnsupported = "STORAGE_UNSUPPORTED"
 
     public static func fromWire(_ value: String?) -> ErrorCode {
         guard let value, let code = ErrorCode(rawValue: value) else {
@@ -39,6 +45,8 @@ public struct ConnektError: Error, LocalizedError, Equatable, Sendable {
         "[\(code.rawValue)] \(message)"
     }
 }
+
+internal let noOpOfflineError = ConnektError(.peerOffline, "ConnektClientNoOp is offline")
 
 public struct Payload: Equatable, Sendable {
     public let bytes: Data
@@ -82,6 +90,8 @@ public struct TransportKind: Hashable, Sendable, CustomStringConvertible {
         switch wireName {
         case "adb", "usbmux":
             return 100
+        case "aoa":
+            return 90
         case "lan":
             return 50
         case "relay":
@@ -94,6 +104,8 @@ public struct TransportKind: Hashable, Sendable, CustomStringConvertible {
     public var description: String { wireName }
 
     public static let adb = TransportKind("adb")
+    /// Android accessory connection reported in another peer's metadata.
+    public static let aoa = TransportKind("aoa")
     public static let usbmux = TransportKind("usbmux")
     public static let lan = TransportKind("lan")
     public static let relay = TransportKind("relay")
@@ -191,12 +203,6 @@ public struct IncomingRequest: Sendable {
     public var text: String { payload.text }
 }
 
-public enum LanAutoSwitch: Sendable, Equatable {
-    case hotStandby
-    case onUsbDisconnect
-    case manualOnly
-}
-
 public protocol ConnektLogger: Sendable {
     func debug(_ message: String)
     func info(_ message: String)
@@ -214,6 +220,23 @@ public struct DefaultConnektLogger: ConnektLogger {
 
 private let appIdWhitespace = CharacterSet.whitespacesAndNewlines.subtracting(CharacterSet(charactersIn: "\u{200B}"))
 
+public struct AdvancedConfig: Sendable {
+    public var usbPortRange: ClosedRange<UInt16>? = nil
+    public var enableLanDiscovery: Bool = true
+    public var rememberLastLanUrl: Bool = true
+    public var maxReconnectDelayMs: Int = 5_000
+    public var handshakeTimeoutMs: Int = 5_000
+    public var readTimeoutMs: Int = 35_000
+    public var sessionResumeTimeoutMs: Int = 10_000
+    public var replayMaxBytes: Int = 4 * 1024 * 1024
+    public var ackStallTimeoutMs: Int = 800
+    public var maxTransferBytesPerSec: Int64 = 0
+    public var maxReorderBufferBytes: Int = 8 * 1024 * 1024
+    public var logger: ConnektLogger = DefaultConnektLogger()
+
+    public init() {}
+}
+
 public struct ConnektConfig: Sendable {
     /// Optional product identifier. Leave unset for the shared default Hub.
     public var appId: String? {
@@ -222,34 +245,12 @@ public struct ConnektConfig: Sendable {
             appId = trimmed.isEmpty ? nil : trimmed
         }
     }
-    private var explicitUsbPorts: ClosedRange<UInt16>?
-
-    public var enableUsb: Bool = true
-    public var usbPortRange: ClosedRange<UInt16> {
-        get {
-            if let explicitUsbPorts { return explicitUsbPorts }
-            guard let appId else { return 19530...19539 }
-            // FNV-1a over UTF-8, matching the Hub. The first port is reserved for ADB.
-            let hash = appId.utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
-            let base = UInt16(20_000 + (hash % 4_000) * 11)
-            return (base + 1)...(base + 10)
-        }
-        set { explicitUsbPorts = newValue }
-    }
-    public var enableLan: Bool = false
-    public var lanAutoSwitch: LanAutoSwitch = .hotStandby
-    public var lanServerUrl: String? = nil
-    public var enableLanDiscovery: Bool = true
-    public var rememberLastLanUrl: Bool = true
     public var appName: String? = nil
-    public var maxReconnectDelayMs: Int = 5_000
-    public var handshakeTimeoutMs: Int = 5_000
-    public var defaultRequestTimeoutMs: Int = 5_000
-    public var readTimeoutMs: Int = 35_000
-    public var sessionResumeTimeoutMs: Int = 10_000
-    public var replayMaxBytes: Int = 4 * 1024 * 1024
-    public var ackStallTimeoutMs: Int = 800
-    public var logger: ConnektLogger = DefaultConnektLogger()
+    public var transports: [Transport]? = nil
+    public var lan: LanConfig? = nil
+    public var pairing: PairingConfig? = nil
+    public var requestTimeoutMs: Int = 5_000
+    public var advanced: AdvancedConfig = AdvancedConfig()
 
     public init() {}
 }
@@ -266,13 +267,13 @@ public final class OutboundStream: Sendable {
     }
 
     public func write(_ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func write(_ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func write(_ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
 
     @discardableResult public func tryWrite(_ data: Data) -> Bool { false }
@@ -281,7 +282,7 @@ public final class OutboundStream: Sendable {
 
     @discardableResult
     public func writeFrom(fileURL: URL, chunkSize: Int = defaultStreamChunkSize) async throws -> Int64 {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
 
     public func close() {}
@@ -312,6 +313,8 @@ public final class TransportController: Sendable {
     public func disconnectLan() {}
     public func cachedLanUrls() -> [String] { [] }
     public func clearLanCache() {}
+    public func pairedHubIds() -> [String] { [] }
+    @discardableResult public func forgetHub(_ hubId: String) -> Bool { false }
 }
 
 public final class ConnektChannel: Sendable {
@@ -332,66 +335,66 @@ public final class ConnektChannel: Sendable {
     @discardableResult public func postTo(_ peerIds: [String], _ payload: Payload) -> Bool { false }
 
     public func send(_ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func send(_ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func send(_ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func sendTo(_ peerId: String, _ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func sendTo(_ peerId: String, _ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func sendTo(_ peerId: String, _ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func sendTo(_ peerIds: [String], _ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func sendTo(_ peerIds: [String], _ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func sendTo(_ peerIds: [String], _ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func broadcast(_ data: Data) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func broadcast(_ text: String) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func broadcast(_ payload: Payload) async throws {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
 
     public func request(_ data: Data = Data(), timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func request(_ text: String, timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func request(_ payload: Payload, timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func requestTo(_ peerId: String, _ data: Data = Data(), timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func requestTo(_ peerId: String, _ text: String, timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func requestTo(_ peerId: String, _ payload: Payload, timeoutMs: Int? = nil) async throws -> Payload {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
 
     public func openStream(to: String = Target.pc, meta: [String: String] = [:]) async throws -> OutboundStream {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
     public func openStream(to targets: [String], meta: [String: String] = [:]) async throws -> OutboundStream {
-        throw ConnektError(.peerOffline, "ConnektClientNoOp")
+        throw noOpOfflineError
     }
 
     @discardableResult
@@ -412,11 +415,20 @@ public final class ConnektClient: Sendable {
     public let peerId: String = "noop"
     public let isConnected: Bool = false
     public let state: ConnectionState = .disconnected
+    public let connection = ConnectionInfo(
+        status: "disconnected", active: nil, standby: [], blocked: [], reason: "disconnected"
+    )
     public let peers: [PeerInfo] = []
     public let transports: TransportController = TransportController()
 
     public init(config: ConnektConfig = ConnektConfig()) {
         _ = config
+    }
+
+    public convenience init(_ configure: (inout ConnektConfig) -> Void) {
+        var config = ConnektConfig()
+        configure(&config)
+        self.init(config: config)
     }
 
     public var stateStream: AsyncStream<ConnectionState> {
@@ -425,6 +437,16 @@ public final class ConnektClient: Sendable {
             cont.finish()
         }
     }
+
+    public var connectionStream: AsyncStream<ConnectionInfo> {
+        let snapshot = connection
+        return AsyncStream { cont in
+            cont.yield(snapshot)
+            cont.finish()
+        }
+    }
+
+    public var latestPeersStream: AsyncStream<[PeerInfo]> { peersStream }
 
     public var peersStream: AsyncStream<[PeerInfo]> {
         AsyncStream { cont in
@@ -436,6 +458,11 @@ public final class ConnektClient: Sendable {
     @discardableResult
     public func onStateChanged(_ listener: @escaping @Sendable (ConnectionState) -> Void) -> Subscription {
         Subscription()
+    }
+    @discardableResult
+    public func onConnectionChanged(_ listener: @escaping @Sendable (ConnectionInfo) -> Void) -> Subscription {
+        listener(connection)
+        return Subscription()
     }
     @discardableResult
     public func onPeersChanged(_ listener: @escaping @Sendable ([PeerInfo]) -> Void) -> Subscription {
@@ -453,13 +480,39 @@ public final class ConnektClient: Sendable {
     public func onAnyMessage(_ listener: @escaping @Sendable (IncomingMessage) -> Void) -> Subscription {
         Subscription()
     }
+
+    public func discoverHubs(timeoutMs: Int = 2_500) async throws -> [DiscoveredHubInfo] {
+        _ = timeoutMs
+        return []
+    }
+
+    public func pairWithCode(
+        _ codeOrQr: String,
+        target: DiscoveredHubInfo? = nil,
+        timeoutMs: Int = 15_000
+    ) async throws -> PairedHub {
+        _ = (codeOrQr, target, timeoutMs)
+        throw noOpOfflineError
+    }
+
+    public func requestPairing(
+        hub: DiscoveredHubInfo,
+        onVerificationCode: (@Sendable (String) -> Void)? = nil,
+        timeoutMs: Int = 65_000
+    ) async throws -> PairedHub {
+        _ = (hub, onVerificationCode, timeoutMs)
+        throw noOpOfflineError
+    }
 }
 
 extension ConnektClient {
     private static let shared = ConnektClient()
 
     @discardableResult
-    public static func start(config: ConnektConfig = ConnektConfig()) -> ConnektClient {
+    public static func start() -> ConnektClient { shared }
+
+    @discardableResult
+    public static func start(config: ConnektConfig) -> ConnektClient {
         _ = config
         return shared
     }
@@ -476,14 +529,21 @@ extension ConnektClient {
     public static var peerId: String { shared.peerId }
     public static var isConnected: Bool { shared.isConnected }
     public static var state: ConnectionState { shared.state }
+    public static var connection: ConnectionInfo { shared.connection }
     public static var peers: [PeerInfo] { shared.peers }
     public static var transports: TransportController { shared.transports }
     public static var stateStream: AsyncStream<ConnectionState> { shared.stateStream }
+    public static var connectionStream: AsyncStream<ConnectionInfo> { shared.connectionStream }
     public static var peersStream: AsyncStream<[PeerInfo]> { shared.peersStream }
+    public static var latestPeersStream: AsyncStream<[PeerInfo]> { shared.latestPeersStream }
 
     @discardableResult
     public static func onStateChanged(_ listener: @escaping @Sendable (ConnectionState) -> Void) -> Subscription {
         shared.onStateChanged(listener)
+    }
+    @discardableResult
+    public static func onConnectionChanged(_ listener: @escaping @Sendable (ConnectionInfo) -> Void) -> Subscription {
+        shared.onConnectionChanged(listener)
     }
     @discardableResult
     public static func onPeersChanged(_ listener: @escaping @Sendable ([PeerInfo]) -> Void) -> Subscription {
@@ -497,5 +557,29 @@ extension ConnektClient {
     @discardableResult
     public static func onAnyMessage(_ listener: @escaping @Sendable (IncomingMessage) -> Void) -> Subscription {
         shared.onAnyMessage(listener)
+    }
+
+    public static func discoverHubs(timeoutMs: Int = 2_500) async throws -> [DiscoveredHubInfo] {
+        try await shared.discoverHubs(timeoutMs: timeoutMs)
+    }
+
+    public static func pairWithCode(
+        _ codeOrQr: String,
+        target: DiscoveredHubInfo? = nil,
+        timeoutMs: Int = 15_000
+    ) async throws -> PairedHub {
+        try await shared.pairWithCode(codeOrQr, target: target, timeoutMs: timeoutMs)
+    }
+
+    public static func requestPairing(
+        hub: DiscoveredHubInfo,
+        onVerificationCode: (@Sendable (String) -> Void)? = nil,
+        timeoutMs: Int = 65_000
+    ) async throws -> PairedHub {
+        try await shared.requestPairing(
+            hub: hub,
+            onVerificationCode: onVerificationCode,
+            timeoutMs: timeoutMs
+        )
     }
 }

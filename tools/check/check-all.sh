@@ -62,17 +62,21 @@ if bad:
 print("OK: Web JS syntax valid, 0 non-ASCII lines.")
 PY
 
-echo "==> [2/7] Running Rust server workspace tests (full + headless connekt-hub)..."
+echo "==> [2/7] Running Rust server workspace tests..."
 cargo test --manifest-path server/Cargo.toml --workspace
-cargo test --manifest-path server/Cargo.toml -p connekt-runtime --no-default-features
 
 echo "==> [3/7] Building connekt-hub binary for client tests..."
 cargo build --manifest-path server/Cargo.toml -p connekt-runtime
+# macOS may spend longer than the SDK timeout inspecting a freshly linked
+# debug executable. Check the binary separately before timing SDK startups.
+if [ "$(uname -s)" = "Darwin" ]; then
+  server/target/debug/connekt-hub --version
+fi
 
-echo "==> [4/7] Running JS/TS SDK (Hub, Client, Protocol, Streams & Security) tests..."
+echo "==> [4/7] Running JS/TS SDK (Hub, Client, Protocol, Streams & Security) and Web Demo tests..."
 (cd clients/js && npm test)
-node --check tools/check/e2e-browser.mjs
-node --check tools/check/device-matrix.mjs
+node --experimental-strip-types --test examples/web-demo/test/*.test.ts
+node --experimental-vm-modules tools/check/check-runner-imports.mjs
 node --test tools/check/test_device_lab.mjs
 
 echo "==> [5/7] Running Python SDK and Android device discovery tests..."
@@ -92,6 +96,7 @@ echo "==> [6/7] Running Android SDK unit tests, Lint (API 21 check), No-Op parit
   :demo-app:testAppBDebugUnitTest \
   :demo-app:lintAppADebug \
   :demo-app:lintAppBDebug \
+  :file-lab:assembleDebug \
   :demo-app:assembleAppADebug \
   :demo-app:assembleAppBDebug \
   :demo-app:assembleAppARelease \
@@ -102,6 +107,7 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swift >/dev/null 2>&1; then
   echo "==> [7/7] Running iOS Swift Package (ConnektClient & ConnektClientNoOp) tests..."
   swift test --package-path "$ROOT_DIR"
   swift test --package-path clients/ios
+  python3 tools/check/paired-ios.py --loopback
 else
   echo "==> [7/7] Skipping Apple Swift Package tests (requires macOS / Network.framework)."
 fi

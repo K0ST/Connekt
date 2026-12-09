@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -20,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference
 const val DEFAULT_STREAM_CHUNK_SIZE: Int = 64 * 1024
 
 internal sealed class InboundStreamItem {
-    class Chunk(val bytes: ByteArray) : InboundStreamItem()
+    class Chunk(val bytes: ByteArray, val receivedGroup: String? = null) : InboundStreamItem()
     class Closed(val error: ConnektException? = null) : InboundStreamItem()
 }
 
@@ -41,6 +42,8 @@ class OutboundStream internal constructor(
     private val closeFn: (Int, ErrorCode?, String?) -> Unit,
 ) : Closeable {
     private val effectiveChunkSize: Int = chunkSize.coerceIn(1, ProtocolConstants.DEFAULT_MAX_PAYLOAD_LEN)
+    internal var fileAcks: MutableStateFlow<Long>? = null
+    internal fun chunkCount(size: Int): Int = if (size == 0) 0 else 1 + (size - 1) / effectiveChunkSize
     private val stateLock = Any()
     private val writeMutex = Mutex()
     private var closePending = false
@@ -52,6 +55,12 @@ class OutboundStream internal constructor(
     /** Closed for new writes. A clean close lets previously accepted writes finish. */
     val isClosed: Boolean
         get() = closed
+
+    internal fun ensureOpen() {
+        if (isClosed) {
+            throw terminalError ?: ConnektException(ErrorCode.STREAM_CANCELLED, "Stream is already closed")
+        }
+    }
 
     internal fun onRemoteTerminated(code: ErrorCode, message: String) {
         synchronized(stateLock) {
@@ -65,9 +74,7 @@ class OutboundStream internal constructor(
     // The mutex spans the entire write, but belongs only to this stream.
     private suspend inline fun <T> serializedWrite(block: () -> T): T {
         synchronized(stateLock) {
-            if (isClosed) {
-                throw terminalError ?: ConnektException(ErrorCode.STREAM_CANCELLED, "Stream is already closed")
-            }
+            ensureOpen()
             pendingWrites++
         }
         var succeeded = false
@@ -118,8 +125,26 @@ class OutboundStream internal constructor(
         }
     }
 
+    /**
+     * Internal fast path for callers transferring sole ownership of [data] (must not mutate [data]
+     * after calling). Avoids an extra copy when [data] already fits within [effectiveChunkSize].
+     */
+    internal suspend fun writeOwned(data: ByteArray) = serializedWrite {
+        if (data.isEmpty()) return@serializedWrite
+        if (data.size <= effectiveChunkSize) {
+            writeChunk(data)
+            return@serializedWrite
+        }
+        var offset = 0
+        while (offset < data.size) {
+            val end = offset + minOf(effectiveChunkSize, data.size - offset)
+            writeChunk(data.copyOfRange(offset, end))
+            offset = end
+        }
+    }
+
     /** UTF-8 text overload of [write]. */
-    suspend fun write(text: String) = write(text.toByteArray(Charsets.UTF_8))
+    suspend fun write(text: String) = writeOwned(text.toByteArray(Charsets.UTF_8))
 
     /** [Payload] overload of [write]. */
     suspend fun write(payload: Payload) = write(payload.bytes)
@@ -199,14 +224,16 @@ class OutboundStream internal constructor(
 
     /** Aborts the stream with an error so receivers fail instead of observing a clean EOF. */
     @JvmOverloads
-    fun abort(reason: String = "aborted") {
+    fun abort(reason: String = "aborted") = abortWithCode(ErrorCode.HANDLER_ERROR, reason)
+
+    internal fun abortWithCode(code: ErrorCode, reason: String) {
         synchronized(stateLock) {
             if (isClosed && !closePending) return
             closed = true
             closePending = false
             terminalError = ConnektException(ErrorCode.STREAM_CANCELLED, reason)
         }
-        closeFn(streamId, ErrorCode.HANDLER_ERROR, reason)
+        closeFn(streamId, code, reason)
     }
 }
 
@@ -242,7 +269,10 @@ class InboundStream internal constructor(
      * or `false` if the stream buffer is full so the caller can fail this slow stream without
      * blocking the shared session read loop.
      */
-    internal fun tryEnqueueChunk(bytes: ByteArray): Boolean {
+    internal var currentReadGroup: String? = null
+        private set
+
+    internal fun tryEnqueueChunk(bytes: ByteArray, receivedGroup: String? = null): Boolean {
         if (finished.get() || remoteTerminated.get()) return true
         val len = bytes.size.toLong()
         // Reserve byte budget BEFORE placing the chunk in itemChannel so a fast consumer popping
@@ -256,7 +286,7 @@ class InboundStream internal constructor(
                 break
             }
         }
-        val res = itemChannel.trySend(InboundStreamItem.Chunk(bytes))
+        val res = itemChannel.trySend(InboundStreamItem.Chunk(bytes, receivedGroup))
         if (res.isSuccess) {
             return true
         }
@@ -264,7 +294,7 @@ class InboundStream internal constructor(
         return finished.get() || remoteTerminated.get()
     }
 
-    internal fun bufferedBytesForTest(): Long = bufferedBytes.get()
+    internal val bufferedByteCount: Long get() = bufferedBytes.get()
 
     /**
      * Signals clean EOF independently of [itemChannel] capacity; all already-buffered chunks
@@ -337,6 +367,7 @@ class InboundStream internal constructor(
                             throw terminalError.get()
                                 ?: ConnektException(ErrorCode.STREAM_CANCELLED, "Stream cancelled")
                         }
+                        currentReadGroup = item.receivedGroup
                         emit(item.bytes)
                     }
                     is InboundStreamItem.Closed -> {

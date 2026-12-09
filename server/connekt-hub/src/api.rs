@@ -118,7 +118,6 @@ pub struct HealthResponse {
     pub app_id: String,
     pub status: &'static str,
     pub version: &'static str,
-    pub web_ui: bool,
     pub uptime_ms: u64,
     pub transports: TransportsHealth,
     pub online_peers: usize,
@@ -127,11 +126,15 @@ pub struct HealthResponse {
 
 #[derive(Serialize)]
 pub struct TransportsHealth {
+    pub aoa: AoaHealth,
     pub adb: AdbHealth,
     pub usbmux: UsbmuxHealth,
     pub lan_ws: LanWsHealth,
     pub bonjour: BonjourHealth,
 }
+
+#[derive(Serialize)]
+pub struct AoaHealth { pub enabled: bool }
 
 #[derive(Serialize)]
 pub struct AdbHealth {
@@ -147,6 +150,10 @@ pub struct UsbmuxHealth {
 
 #[derive(Serialize)]
 pub struct LanWsHealth {
+    pub paired_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_hub_id: Option<String>,
+    pub paired_urls: Vec<String>,
     pub enabled: bool,
     pub listen: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -156,6 +163,172 @@ pub struct LanWsHealth {
 #[derive(Serialize)]
 pub struct BonjourHealth {
     pub enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AndroidUsbSelection {
+    id: String,
+}
+
+fn usb_error(err: ConnektError) -> (StatusCode, Json<serde_json::Value>) {
+    use std::io::ErrorKind;
+    let (status, code) = match &err {
+        ConnektError::InvalidArgument(_) => (StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
+        ConnektError::Closed => (StatusCode::SERVICE_UNAVAILABLE, "HUB_CLOSED"),
+        ConnektError::Io(e) if e.kind() == ErrorKind::TimedOut => {
+            (StatusCode::REQUEST_TIMEOUT, "TIMEOUT")
+        }
+        ConnektError::Io(e) if e.kind() == ErrorKind::WouldBlock => {
+            (StatusCode::CONFLICT, "USB_BUSY")
+        }
+        ConnektError::Io(e) if e.kind() == ErrorKind::PermissionDenied => {
+            (StatusCode::FORBIDDEN, "USB_PERMISSION")
+        }
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
+    };
+    (
+        status,
+        Json(serde_json::json!({"err_code":code,"err_msg":err.to_string()})),
+    )
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct CreatePairingCodeBody {
+    pub ttl_ms: Option<u64>,
+    pub max_uses: Option<u32>,
+}
+
+pub async fn create_pairing_code(
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    State(state): State<Arc<DaemonState>>,
+    body: Option<Json<CreatePairingCodeBody>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !remote.ip().to_canonical().is_loopback() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"err_code":"FORBIDDEN","err_msg":"pairing management is loopback-only"})),
+        ));
+    }
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let mut opts = connekt_hub::PairingCodeOptions::default();
+    if let Some(ttl_ms) = req.ttl_ms {
+        opts.ttl = Duration::from_millis(ttl_ms);
+    }
+    if let Some(max_uses) = req.max_uses {
+        opts.max_uses = max_uses;
+    }
+    state
+        .hub
+        .create_pairing_code(opts)
+        .map(|info| Json(serde_json::to_value(info).unwrap()))
+        .map_err(|err| {
+            let (code, msg) = map_error(err);
+            let status = match code {
+                ErrorCode::InvalidRequest => StatusCode::BAD_REQUEST,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (
+                status,
+                Json(serde_json::json!({"err_code": code, "err_msg": msg})),
+            )
+        })
+}
+
+pub async fn cancel_pairing_code(
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !remote.ip().to_canonical().is_loopback() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let cancelled = state
+        .hub
+        .cancel_pairing_code(&id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({ "cancelled": cancelled })))
+}
+
+pub async fn approve_pairing_request(
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !remote.ip().to_canonical().is_loopback() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let resolved = state.pairing_approvals.respond(&id, true).await;
+    if resolved {
+        Ok(Json(serde_json::json!({ "ok": true })))
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
+pub async fn reject_pairing_request(
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !remote.ip().to_canonical().is_loopback() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let resolved = state.pairing_approvals.respond(&id, false).await;
+    if resolved {
+        Ok(Json(serde_json::json!({ "ok": true })))
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
+pub async fn list_pairings(
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !remote.ip().to_canonical().is_loopback() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Json(serde_json::json!({"peers":state.hub.paired_peers()})))
+}
+
+pub async fn forget_pairing(
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::extract::Path(peer_id): axum::extract::Path<String>,
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !remote.ip().to_canonical().is_loopback() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let forgotten = state
+        .hub
+        .forget_peer(&peer_id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({"forgotten":forgotten})))
+}
+
+pub async fn android_usb_devices(
+    State(state): State<Arc<DaemonState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .hub
+        .android_usb_devices()
+        .await
+        .map(|devices| Json(serde_json::json!({"devices":devices})))
+        .map_err(usb_error)
+}
+
+pub async fn connect_android_usb(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<AndroidUsbSelection>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .hub
+        .connect_android_usb(&body.id)
+        .await
+        .map(|mode| Json(serde_json::json!({"mode":mode})))
+        .map_err(usb_error)
 }
 
 pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthResponse> {
@@ -169,9 +342,9 @@ pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthRespons
         app_id: state.hub.app_id().to_owned(),
         status: "ok",
         version: DAEMON_VERSION,
-        web_ui: cfg!(feature = "web-ui"),
         uptime_ms: state.hub.uptime_ms(),
         transports: TransportsHealth {
+            aoa: AoaHealth { enabled: state.hub.aoa_enabled() },
             adb: AdbHealth {
                 enabled: state.config.adb_enabled,
                 reverse_port: state.config.adb_reverse_port,
@@ -184,6 +357,9 @@ pub async fn health(State(state): State<Arc<DaemonState>>) -> Json<HealthRespons
                 ],
             },
             lan_ws: LanWsHealth {
+                paired_enabled: state.hub.paired_lan_enabled(),
+                pairing_hub_id: state.hub.pairing_hub_id(),
+                paired_urls: state.hub.paired_lan_urls(),
                 enabled: state.config.lan_ws_enabled,
                 listen: state.config.listen_addr.clone(),
                 lan_urls,

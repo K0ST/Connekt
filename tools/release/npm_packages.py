@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 CLIENT = ROOT / "clients/js"
 HUB = CLIENT / "hub"
 VERSION = (ROOT / "VERSION").read_text().strip()
+# npm can accept a new package several minutes before it becomes readable.
+# Poll the registry for up to 15 minutes of delays, never repeat the upload.
+VISIBILITY_DELAYS = (5, 10, 15) + (30,) * 29
 TARGETS = {
     "darwin-arm64": "aarch64-apple-darwin",
     "darwin-x64": "x86_64-apple-darwin",
@@ -129,13 +132,17 @@ def publish(out):
     for name, expected in preflight(out).items():
         subprocess.run(["npm", "publish", tarball(out, name), "--access", "public", "--ignore-scripts"],
                        check=True)
-        for attempt in range(7):
-            if attempt:
-                time.sleep(5)
+        for delay in (0, *VISIBILITY_DELAYS):
+            if delay:
+                print(f"Waiting {delay}s for npm to confirm {name}@{VERSION}", flush=True)
+                time.sleep(delay)
             if published(name, expected):
                 break
         else:
-            raise RuntimeError(f"{name}@{VERSION} is still unavailable, stopping npm release")
+            raise RuntimeError(
+                f"{name}@{VERSION} is still unavailable after npm accepted it. "
+                "Wait for it to appear, then re-run failed jobs."
+            )
 
 
 def main(argv=None):

@@ -1,12 +1,12 @@
 # Getting Started
 
-Build a desktop tool that receives a log from an app. You can try it on one computer with a browser tab, or connect a phone over USB.
+Build a desktop tool that connects to mobile apps and browser tabs over USB and Wi-Fi. You can try it on one computer with a browser tab, plug in a phone over USB, or pair wirelessly with a code or QR payload.
 
 ## Choose your SDKs
 
 ### Hub SDK
 
-Use a Hub SDK in the **desktop app that brings the other apps together**. The app creates the Hub, handles messages and closes the Hub when it exits.
+Use a Hub SDK in the **desktop app that brings the other apps together**. The app creates the Hub, handles messages and file transfers, and closes the Hub when it exits.
 
 | Where the Hub runs | Install |
 | --- | --- |
@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 :::
 
-Node.js and Python accept local browser connections by default. In Rust, `create()` enables USB. To connect a browser, [enable WebSocket connections](/sdks/rust#enable-wi-fi-and-web-clients) and use the Web project example below.
+Node.js and Python accept local browser connections by default (see [Start and stop a Hub](/sdks/python#start-and-stop-a-hub) for Python lifecycle options). In Rust, `create()` enables USB and paired encrypted Wi-Fi; to also accept unpaired browser or LAN connections, see the [Rust Hub SDK guide](/sdks/rust).
 
 ### 2. Send from your app
 
@@ -92,7 +92,7 @@ In a web project, install `@connekt/client` and replace the sample URL with the 
 import { ConnektClient } from "@connekt/client";
 
 const url = "ws://127.0.0.1:12345/ws";
-const client = await ConnektClient.connect({ url });
+const client = await ConnektClient.connect({ lan: { url } });
 await client.channel("logs").send("Checkout opened");
 ```
 
@@ -103,7 +103,7 @@ await client.channel("logs").send("Checkout opened");
   import { ConnektClient } from "http://127.0.0.1:12345/sdk/connekt-client.js";
 
   const url = "ws://127.0.0.1:12345/ws";
-  const client = await ConnektClient.connect({ url });
+  const client = await ConnektClient.connect({ lan: { url } });
   await client.channel("logs").send("Checkout opened");
   document.querySelector("#status").textContent = "Sent. Check your terminal.";
   client.disconnect();
@@ -116,10 +116,12 @@ The HTML example loads the Web Client directly from your local Hub. The Hub can 
 
 #### Android or iOS
 
-Connect your phone by USB and install the Client SDK in your app.
+Connect your phone over USB or pair it wirelessly on the local network:
 
-- [**Android**](/sdks/android#install) — Enable USB debugging, accept the prompt and import `dev.mobra.connekt.ConnektClient`. The SDK connects automatically in debug builds.
-- [**iOS**](/sdks/ios#install) — Trust the computer, add `import ConnektClient` and call `ConnektClient.start()` once at app launch.
+- [**Android**](/sdks/android#install) — With USB debugging enabled, plug in the phone, accept the prompt and import `dev.mobra.connekt.ConnektClient`; the SDK connects automatically in debug builds. You can also [connect with USB debugging off](./android-usb.md) using Android Open Accessory (AOA).
+- [**iOS**](/sdks/ios#install) — Trust the computer, add `import ConnektClient` and call `ConnektClient.start()` once at app launch. (For macOS Clients, see [macOS setup](/sdks/ios#macos).)
+
+Connecting over USB once pairs the Hub and mobile app automatically in the background so they reconnect later over encrypted pinned-TLS Wi-Fi with zero IP setup. When no cable is available, pair wirelessly with a 6-digit pairing code or QR payload (`createPairingCode` / `pairWithCode`), or use LAN discovery with 6-digit SAS approval (`discoverHubs` + `requestPairing` / `onPairingRequest`). See [USB pairing and wireless pairing](./architecture.md#usb-pairing) and [Multipath and failover](./architecture.md#multipath-and-failover).
 
 After the app connects, run this line when checkout opens. It works in both Kotlin and Swift.
 
@@ -129,11 +131,14 @@ ConnektClient.channel("logs").post("Checkout opened")
 
 ### Check the result
 
-**Your desktop terminal should print `Checkout opened`.** If the message is missing, check the channel name on both sides and verify the browser address or USB connection. Press Ctrl+C in Node.js or Rust, or Enter in Python, to close the Hub.
+**Your desktop terminal should print `Checkout opened`.** If the message is missing, check the channel name on both sides and verify the browser address, USB connection, or pairing state. Press Ctrl+C in Node.js or Rust, or Enter in Python, to close the Hub.
 
 ## Where to go next
 
 - [Send a request](/api#ids-targeting) when you need a reply from one app.
-- Use a stream to transfer files on [Android](/sdks/android#file-streams), [iOS](/sdks/ios#file-streams) or the [web](/sdks/web#receive-requests-and-files).
+- [Transfer verified files](/file-transfer) with SHA-256 receipts, [USB + Wi-Fi multipath aggregation and automatic resume](/file-transfer#multipath-and-resume), and [platform storage options](./storage-and-webviews.md).
+- Jump straight to file examples in your SDK: [Node.js](/sdks/typescript#send-and-receive-files) · [Python](/sdks/python#send-and-receive-files) · [Rust](/sdks/rust#send-and-receive-files) · [Web](/sdks/web#send-and-receive-files) · [Android](/sdks/android#send-and-receive-files) · [iOS & macOS](/sdks/ios#send-and-receive-files).
+- [Stream live video](./video-stream.md) when a player consumes frames as they arrive.
+- [Connect Android without USB debugging](./android-usb.md) using Android Open Accessory (AOA).
 - [Disable Connekt in release builds](/guide/no-op) if you only use it for debugging.
-- [Try the interactive demos](/guide/demos#build-run) to explore file transfers and live video.
+- [Try the interactive demos](/guide/demos#build-run) to explore verified file transfers, multipath progress, and live video.

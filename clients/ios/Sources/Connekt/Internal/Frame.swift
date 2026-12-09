@@ -10,7 +10,11 @@ internal enum ProtocolConstants {
     static let flagIsError: UInt8 = 0x01
     static let flagHasSeq: UInt8 = 0x02
     static let capReliableFailover: String = "reliable_failover"
-    static let sdkVersion: String = "0.3.0"
+    static let capParallelLinks = "parallel_links_v1"
+    static let capConnectionPolicy = "connection_policy_v1"
+    static let capMultipathV1 = "multipath_v1"
+    static let capPeerListPayload = "peer_list_payload_v1"
+    static let sdkVersion: String = "0.4.0"
 }
 
 internal enum FrameType: UInt8, Sendable {
@@ -37,6 +41,9 @@ internal struct Frame: Sendable {
     let seq: UInt64
     let header: Data
     let payload: Data
+    // Local receive-side information travels through reordering and is never encoded on the wire.
+    var ingress: (link: UInt64, group: String)?
+    var messageReservation: MessageCallbackBudget.Reservation?
 
     init(
         type: FrameType,
@@ -89,10 +96,10 @@ internal struct Frame: Sendable {
         )
     }
 
-    static func ack(_ ackSeq: UInt64) -> Frame {
+    static func ack(_ ackSeq: UInt64, streamId: UInt32 = 0) -> Frame {
         var payload = Data(capacity: ProtocolConstants.seqFieldLen)
         appendUInt64BE(&payload, ackSeq)
-        return Frame(type: .ack, payload: payload)
+        return Frame(type: .ack, streamId: streamId, payload: payload)
     }
 
     func ackSeq() -> UInt64? {
@@ -285,6 +292,12 @@ internal struct HelloHeader: Codable, Sendable {
     let sessionId: String?
     let caps: [String]?
     let lastRxSeq: UInt64?
+    let streamRxSeqs: [String: UInt64]?
+    let pathId: String?
+    let joinHubId: String?
+    let pairingToken: String?
+    let pairingPublicKey: String?
+    let connection: ConnectionPolicy?
 
     init(
         appId: String? = nil,
@@ -302,7 +315,13 @@ internal struct HelloHeader: Codable, Sendable {
         sdkVersion: String,
         sessionId: String? = nil,
         caps: [String]? = nil,
-        lastRxSeq: UInt64? = nil
+        lastRxSeq: UInt64? = nil,
+        streamRxSeqs: [String: UInt64]? = nil,
+        pathId: String? = nil,
+        joinHubId: String? = nil,
+        connection: ConnectionPolicy? = nil,
+        pairingPublicKey: String? = nil,
+        pairingToken: String? = nil
     ) {
         self.appId = appId
         self.peerId = peerId
@@ -318,8 +337,18 @@ internal struct HelloHeader: Codable, Sendable {
         self.transport = transport
         self.sdkVersion = sdkVersion
         self.sessionId = sessionId
-        self.caps = caps
+        self.pairingPublicKey = pairingPublicKey
+        self.pairingToken = pairingToken
+        if pairingPublicKey != nil || pairingToken != nil {
+            self.caps = (caps ?? []).filter { $0 != "usb_pairing_v1" } + ["usb_pairing_v1"]
+        } else {
+            self.caps = caps
+        }
         self.lastRxSeq = lastRxSeq
+        self.streamRxSeqs = streamRxSeqs?.isEmpty == false ? streamRxSeqs : nil
+        self.pathId = pathId
+        self.joinHubId = joinHubId
+        self.connection = connection
     }
 
     enum CodingKeys: String, CodingKey {
@@ -339,6 +368,12 @@ internal struct HelloHeader: Codable, Sendable {
         case sessionId = "session_id"
         case caps
         case lastRxSeq = "last_rx_seq"
+        case streamRxSeqs = "stream_rx_seqs"
+        case pathId = "path_id"
+        case joinHubId = "join_hub_id"
+        case pairingToken = "pairing_token"
+        case pairingPublicKey = "pairing_public_key"
+        case connection
     }
 }
 
@@ -351,7 +386,12 @@ internal struct HelloAckHeader: Codable, Sendable {
     let lanUrls: [String]?
     let caps: [String]?
     let lastRxSeq: UInt64?
+    let streamRxSeqs: [String: UInt64]?
     let resumed: Bool?
+    let connection: ConnectionPolicy?
+    let wiredUsb: Bool?
+    var pairing: HubPairing? = nil
+    let connectionError: String?
 
     init(
         appId: String? = nil,
@@ -362,7 +402,11 @@ internal struct HelloAckHeader: Codable, Sendable {
         lanUrls: [String]? = nil,
         caps: [String]? = nil,
         lastRxSeq: UInt64? = nil,
-        resumed: Bool? = nil
+        streamRxSeqs: [String: UInt64]? = nil,
+        resumed: Bool? = nil,
+        connection: ConnectionPolicy? = nil,
+        wiredUsb: Bool? = nil,
+        connectionError: String? = nil
     ) {
         self.appId = appId
         self.hubId = hubId
@@ -372,11 +416,33 @@ internal struct HelloAckHeader: Codable, Sendable {
         self.lanUrls = lanUrls
         self.caps = caps
         self.lastRxSeq = lastRxSeq
+        self.streamRxSeqs = streamRxSeqs
         self.resumed = resumed
+        self.connection = connection
+        self.wiredUsb = wiredUsb
+        self.connectionError = connectionError
+    }
+
+    var supportsParallelLinks: Bool {
+        supportsReliableFailover && caps?.contains(ProtocolConstants.capParallelLinks) == true
     }
 
     var supportsReliableFailover: Bool {
         caps?.contains(ProtocolConstants.capReliableFailover) == true
+    }
+
+    var supportsMultipath: Bool {
+        supportsReliableFailover && caps?.contains(ProtocolConstants.capMultipathV1) == true
+    }
+
+    var parsedStreamRxSeqs: [UInt32: UInt64] {
+        var out: [UInt32: UInt64] = [:]
+        if let raw = streamRxSeqs {
+            for (k, v) in raw where v > 0 {
+                if let sid = UInt32(k) { out[sid] = v }
+            }
+        }
+        return out
     }
 
     enum CodingKeys: String, CodingKey {
@@ -388,7 +454,12 @@ internal struct HelloAckHeader: Codable, Sendable {
         case lanUrls = "lan_urls"
         case caps
         case lastRxSeq = "last_rx_seq"
+        case streamRxSeqs = "stream_rx_seqs"
         case resumed
+        case connection
+        case wiredUsb = "wired_usb"
+        case pairing
+        case connectionError = "connection_error"
     }
 }
 
@@ -450,6 +521,15 @@ internal struct WirePeerInfo: Codable, Sendable {
 
 internal struct PeerListHeader: Codable, Sendable {
     let peers: [WirePeerInfo]
+
+    static func read(_ frame: Frame) -> PeerListHeader? {
+        if !frame.payload.isEmpty,
+           (try? frame.parseHeader([String: String].self))?["body"] == "peers_json_v1" {
+            guard frame.payload.count <= ProtocolConstants.maxPayloadLen else { return nil }
+            return try? JSONDecoder().decode(Self.self, from: frame.payload)
+        }
+        return try? frame.parseHeader(Self.self)
+    }
 }
 
 internal struct RouteHeader: Codable, Sendable {

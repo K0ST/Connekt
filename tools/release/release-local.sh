@@ -69,28 +69,26 @@ echo "==> [2/6] Packaging Rust connekt-hub crate and building full + headless co
 
 node "$ROOT_DIR/tools/release/build-js.mjs"
 
-cargo package --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-hub --allow-dirty
+cargo package --locked --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-hub --allow-dirty
 CRATE_FILE="$ROOT_DIR/server/target/package/connekt-hub-${VERSION}.crate"
 test -f "$CRATE_FILE"
 cp "$CRATE_FILE" "$STAGE_DIR/rust/"
+bash "$ROOT_DIR/tools/release/verify-rust.sh" "$CRATE_FILE"
 
 if tar -tzf "$STAGE_DIR/rust/connekt-hub-${VERSION}.crate" | grep -q "examples/"; then
   echo "ERROR: connekt-hub.crate unexpectedly contains examples/" >&2
   exit 1
 fi
 
-# Build full release binary (with web-ui)
-cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-runtime --release
+# Build Web Demo binary (connekt-web-demo, archived as full connekt-hub) and pure SDK runtime
+cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-web-demo --release
 FULL_BIN="$STAGE_DIR/rust/connekt-hub-${HOST_OS}-${HOST_ARCH}"
-cp "$ROOT_DIR/server/target/release/connekt-hub" "$FULL_BIN"
+cp "$ROOT_DIR/server/target/release/connekt-web-demo" "$FULL_BIN"
 
-# Build the Headless Hub bundled with the SDKs.
-cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-runtime --release --no-default-features
+# Build the pure headless SDK runtime bundled with the SDKs.
+cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-runtime --release
 HEADLESS_BIN="$STAGE_DIR/rust/connekt-hub-headless-${HOST_OS}-${HOST_ARCH}"
 cp "$ROOT_DIR/server/target/release/connekt-hub" "$HEADLESS_BIN"
-
-# Rebuild full release binary last so server/target/release/connekt-hub stays full-featured
-cargo build --manifest-path "$ROOT_DIR/server/Cargo.toml" -p connekt-runtime --release >/dev/null
 
 python3 - "$HEADLESS_BIN" "$VERSION" <<'PY'
 import json, subprocess, sys, urllib.error, urllib.request
@@ -101,8 +99,7 @@ proc = subprocess.Popen(
         bin_path,
         "--listen", "127.0.0.1:0",
         "--ready-json",
-        "--no-adb",
-        "--no-usbmux",
+        "--transports", "lan",
         "--no-udp-discovery",
         "--no-bonjour",
     ],
@@ -115,14 +112,14 @@ try:
     ready = json.loads(ready_line)
     assert ready["event"] == "ready"
     assert ready["version"] == expected_ver
-    assert ready["web_ui"] is False, f"expected web_ui=False in headless binary, got {ready}"
+    assert "web_ui" not in ready, f"unexpected web_ui field in ready payload: {ready}"
     base = ready["http_url"]
 
     with urllib.request.urlopen(f"{base}/api/v1/health", timeout=3) as resp:
         assert resp.status == 200
         health = json.loads(resp.read().decode("utf-8"))
         assert health["status"] == "ok"
-        assert health["web_ui"] is False
+        assert "web_ui" not in health
         assert health["version"] == expected_ver
 
     with urllib.request.urlopen(f"{base}/sdk/connekt-client.js", timeout=3) as resp:
@@ -143,7 +140,7 @@ finally:
     except subprocess.TimeoutExpired:
         proc.kill()
 
-print("OK: Headless connekt-hub release binary verified (health=ok, web_ui=false, /sdk/connekt-client.js=200, demo routes=404).")
+print("OK: Headless connekt-hub release binary verified (health=ok, /sdk/connekt-client.js=200, demo routes=404).")
 PY
 
 # ------------------------------------------------------------------
@@ -199,10 +196,21 @@ EOF
 
   cat > "$SWIFT_CONSUMER/Sources/ConsumerApp/App.swift" <<'EOF'
 import ConnektClient
+import Foundation
 
 public func verifyConnektApi() -> Bool {
     let payload = Payload.of("hello")
-    let client = ConnektClient(config: ConnektConfig())
+    var config = ConnektConfig()
+    config.transports = [.lan, .usb]
+    config.pairing = PairingConfig(mode: .optional)
+    let client = ConnektClient(config: config)
+    guard client.connection.active == nil else { return false }
+    let options = FileSendOptions(meta: ["purpose": "test"])
+    let subscription = client.channel("files").onFile { file in
+        guard file.meta == options.meta else { return await file.reject() }
+        let _: URL = try await file.save(maxBytes: 1024)
+    }
+    subscription.cancel()
     return payload.text == "hello" && Target.pc == "pc" && Target.all == "*" && !client.isConnected
 }
 EOF
@@ -212,7 +220,16 @@ import ConnektClientNoOp
 
 public func verifyNoOpApi() -> Bool {
     let payload = Payload.of("noop")
+    var config = ConnektConfig()
+    config.transports = [.usb]
+    guard ConnektClient(config: config).connection.active == nil else { return false }
     let ch = ConnektClient.channel("demo")
+    let options = FileSendOptions(meta: ["purpose": "test"])
+    let subscription = ch.onFile { file in
+        guard file.meta == options.meta else { return await file.reject() }
+        _ = try await file.save(maxBytes: 1024)
+    }
+    subscription.cancel()
     return payload.text == "noop" && !ch.post("ignored") && !ConnektClient.isConnected
 }
 EOF
@@ -248,7 +265,12 @@ fi
 echo ""
 echo "==> [5/6] Packing @connekt/hub, @connekt/client and the local Headless Hub..."
 python3 tools/release/npm_packages.py pack "$STAGE_DIR/npm" --headless "$HEADLESS_BIN"
-python3 tools/release/verify-npm.py "$STAGE_DIR/npm" --full-hub "$FULL_BIN"
+# Point at an installed TypeScript toolchain to also compile both external consumers.
+npm_verify=(python3 tools/release/verify-npm.py "$STAGE_DIR/npm" --full-hub "$FULL_BIN")
+if [[ -n "${CONNEKT_TYPE_TOOLS:-}" ]]; then
+  npm_verify+=(--type-tools "$CONNEKT_TYPE_TOOLS")
+fi
+"${npm_verify[@]}"
 
 # ------------------------------------------------------------------
 # [6/6] Python: Build platform wheel + clean venv install & E2E smoke test
@@ -269,7 +291,7 @@ with zipfile.ZipFile(sys.argv[1]) as zf:
     names = zf.namelist()
 
 assert not any(n.startswith("tests/") for n in names), f"Wheel must not contain tests/: {names}"
-for req in ("connekt_hub/__init__.py", "connekt_hub/hub.py", "connekt_hub/_process.py", "connekt_hub/bin/connekt-hub-headless"):
+for req in ("connekt_hub/__init__.py", "connekt_hub/hub.py", "connekt_hub/_process.py", "connekt_hub/_files.py", "connekt_hub/bin/connekt-hub-headless"):
     assert req in names, f"Wheel missing {req}: {names}"
 assert any(n.endswith(".dist-info/METADATA") for n in names)
 assert any(n.endswith(".dist-info/LICENSE") for n in names)
@@ -280,24 +302,7 @@ PY_VENV="$TMP_VERIFY_DIR/py-venv"
 python3 -m venv "$PY_VENV"
 "$PY_VENV/bin/pip" install --quiet --no-index --no-deps "$PY_WHL"
 
-PATH="" CONNEKT_EXPECTED_VERSION="$VERSION" "$PY_VENV/bin/python" - <<'PY'
-import os
-import connekt_hub
-from connekt_hub import Payload, Target, ConnektHub
-
-expected_ver = os.environ["CONNEKT_EXPECTED_VERSION"]
-assert connekt_hub.__version__ == expected_ver, f"unexpected __version__: {connekt_hub.__version__}"
-assert Target.PC == "pc" and Target.ALL == "*"
-assert Payload.of("ok").text == "ok"
-
-with ConnektHub.create(usb=False) as hub:
-    health = hub.health()
-    assert health["status"] == "ok"
-    assert health["web_ui"] is False
-    assert health["version"] == expected_ver
-
-print("OK: Installed Python wheel passed clean venv import and real Hub smoke test.")
-PY
+PATH="" "$PY_VENV/bin/python" -I "$ROOT_DIR/tools/release/verify-python.py" "$VERSION"
 
 # ------------------------------------------------------------------
 # Generate SHA256SUMS.txt & MANIFEST.json

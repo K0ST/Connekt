@@ -7,6 +7,10 @@ import android.database.Cursor
 import android.net.Uri
 import dev.mobra.connekt.ConnektClient
 import dev.mobra.connekt.ConnektConfig
+import dev.mobra.connekt.LanConfig
+import dev.mobra.connekt.PairingConfig
+import dev.mobra.connekt.PairingMode
+import dev.mobra.connekt.Transport
 
 /**
  * Automatic zero-code initializer invoked by Android during process startup.
@@ -14,9 +18,8 @@ import dev.mobra.connekt.ConnektConfig
  * Applications may customize or disable auto-initialization via `<meta-data>` entries:
  * - `dev.mobra.connekt.auto_init` (boolean, default `true`)
  * - `dev.mobra.connekt.app_id` (string, optional)
- * - `dev.mobra.connekt.adb_reverse_port` (integer, derived from app ID or `19527` when omitted)
- * - `dev.mobra.connekt.enable_lan` (boolean, default `false`)
- * - `dev.mobra.connekt.lan_url` (string, optional)
+ * - `dev.mobra.connekt.transports` (string, optional comma-separated `usb,lan`, `lan,usb`, `usb`, `lan`)
+ * - `dev.mobra.connekt.lan_url` (string, optional explicit LAN URL)
  */
 class ConnektInitProvider : ContentProvider() {
     override fun onCreate(): Boolean {
@@ -30,18 +33,30 @@ class ConnektInitProvider : ContentProvider() {
         val autoInit = meta?.getBoolean(META_AUTO_INIT, true) ?: true
         if (!autoInit) return true
 
+        @Suppress("DEPRECATION")
         val appId = meta?.get(META_APP_ID)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-        val reversePort = meta?.takeIf { it.containsKey(META_ADB_REVERSE_PORT) }
-            ?.getInt(META_ADB_REVERSE_PORT)?.takeIf { it in 1..65535 }
-        val enableLan = meta?.getBoolean(META_ENABLE_LAN, false) ?: false
-        val lanUrl = meta?.getString(META_LAN_URL)?.takeIf { it.isNotBlank() }
+        val transports = meta?.getString(META_TRANSPORTS)?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            raw.split(",").mapNotNull { token ->
+                when (token.trim().lowercase()) {
+                    "usb" -> Transport.USB
+                    "lan" -> Transport.LAN
+                    else -> null
+                }
+            }.distinct().takeIf { it.isNotEmpty() }
+        }
+        val lanUrl = meta?.getString(META_LAN_URL)?.trim()?.takeIf { it.isNotEmpty() }
+        val allowLan = transports == null || Transport.LAN in transports
+        val pairing = if (allowLan && lanUrl != null && lanUrl.startsWith("ws://", ignoreCase = true)) {
+            PairingConfig(mode = PairingMode.OPTIONAL)
+        } else {
+            null
+        }
 
         val config = ConnektConfig(
-            enableAdb = true,
             appId = appId,
-            adbReversePort = reversePort,
-            enableLan = enableLan || lanUrl != null,
-            lanServerUrl = lanUrl,
+            transports = transports,
+            lan = if (allowLan && lanUrl != null) LanConfig(url = lanUrl) else null,
+            pairing = pairing,
         )
         ConnektClient.initAuto(ctx, config)
         return true
@@ -68,8 +83,7 @@ class ConnektInitProvider : ContentProvider() {
     companion object {
         const val META_AUTO_INIT = "dev.mobra.connekt.auto_init"
         const val META_APP_ID = "dev.mobra.connekt.app_id"
-        const val META_ADB_REVERSE_PORT = "dev.mobra.connekt.adb_reverse_port"
-        const val META_ENABLE_LAN = "dev.mobra.connekt.enable_lan"
+        const val META_TRANSPORTS = "dev.mobra.connekt.transports"
         const val META_LAN_URL = "dev.mobra.connekt.lan_url"
     }
 }

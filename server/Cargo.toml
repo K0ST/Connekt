@@ -3,10 +3,12 @@ resolver = "2"
 members = [
     "connekt-core",
     "connekt-hub",
+    "../examples/web-demo",
+    "../tools/check/paired-ios-hub",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/K0ST/Connekt"

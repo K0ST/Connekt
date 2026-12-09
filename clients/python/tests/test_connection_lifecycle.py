@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,6 +18,7 @@ from connekt_hub import ConnektError
 from connekt_hub._process import spawn_daemon
 from connekt_hub._ws import SimpleWebSocket, WebSocketUpgradeError
 
+from _mock_daemon import make_mock_daemon
 from _mock_ws_server import MockControlWsServer, MockWsConnection
 
 
@@ -29,6 +31,110 @@ def _pid_alive(pid: int) -> bool:
 
 
 class ConnectionLifecycleTest(unittest.TestCase):
+    def test_file_registration_ownership_and_native_confirmation_loss(self):
+        binary = Path(__file__).resolve().parents[3] / "server/target/debug/connekt-hub"
+        if not binary.is_file():
+            self.skipTest("build the local Hub binary for registration verification")
+        with spawn_daemon(str(binary), listen="127.0.0.1:0", transports=["lan"],
+                          enable_bonjour=False, enable_udp_discovery=False) as hub:
+            second = ControlConnection(base_url=hub.ready["http_url"], token=hub.ready.get("auth_token"))
+            try:
+                second.connect()
+                owner = hub.client.channel("file_send")
+                candidate = second.channel("file_send")
+                owner.on_file(lambda f: f.reject())
+                owner.wait_for_registration("file", 1000)
+                candidate.on_file(lambda f: f.reject())
+                with self.assertRaises(ConnektError) as failure:
+                    candidate.wait_for_registration("file", 1000)
+                self.assertEqual(failure.exception.code, "NO_HANDLER")
+                self.assertTrue(second._can_use_native_file_send())
+            finally:
+                second.close()
+
+        entered = threading.Event()
+        control = ControlConnection()
+        control._ws = mock.Mock()
+        control._ws.send_text.side_effect = lambda _raw: entered.set()
+        errors = []
+        def send():
+            try:
+                control.send_file_native("peer", "f", "source", id="a", name="source")
+            except ConnektError as error:
+                errors.append(error.code)
+        sender = threading.Thread(target=send)
+        sender.start()
+        self.assertTrue(entered.wait(1))
+        control.close()
+        sender.join(1)
+        self.assertEqual(errors, ["CONFIRMATION_UNKNOWN"])
+
+    def test_managed_hub_releases_explicit_pairing_directory_after_hard_host_exit(self):
+        binary = Path(__file__).resolve().parents[3] / "server/target/debug/connekt-hub"
+        if not binary.is_file():
+            self.skipTest("build the local Hub binary for this process test")
+        with tempfile.TemporaryDirectory() as directory:
+            script = (
+                "import os, sys; from connekt_hub._process import spawn_daemon; "
+                "hub=spawn_daemon(sys.argv[1], listen='127.0.0.1:0', transports=['lan'], "
+                "pairing_mode='required', pairing_dir=sys.argv[2], enable_bonjour=False, enable_udp_discovery=False); "
+                "print(hub.process.pid, flush=True); os._exit(17)"
+            )
+            host = subprocess.run([sys.executable, "-c", script, str(binary), directory],
+                                  capture_output=True, text=True, timeout=10)
+            self.assertEqual(host.returncode, 17, host.stderr)
+            pid = int(host.stdout.strip())
+            deadline = time.monotonic() + 4
+            try:
+                while _pid_alive(pid) and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                self.assertFalse(_pid_alive(pid))
+                with spawn_daemon(str(binary), listen="127.0.0.1:0", transports=["lan"],
+                                  pairing_mode="required", pairing_dir=directory,
+                                  enable_bonjour=False, enable_udp_discovery=False) as replacement:
+                    self.assertIsNone(replacement.process.poll())
+            finally:
+                if _pid_alive(pid):
+                    os.kill(pid, 15)
+
+    def test_close_cancels_cooperating_request_while_message_listener_is_blocked(self):
+        client = ControlConnection()
+        client._ws = mock.Mock()
+        entered, release, request_done = threading.Event(), threading.Event(), threading.Event()
+        other_message = threading.Event()
+        client.channel("other").on_message(lambda _msg: other_message.set())
+        requests = []
+        handling = threading.Event()
+
+        def slow_message(_msg):
+            entered.set()
+            release.wait(2)
+        def request(req):
+            requests.append(req)
+            handling.set()
+            req.cancelled.wait(2)
+            request_done.set()
+            return "done"
+
+        client.channel("m").on_message(slow_message)
+        client.channel("r").on_request(request)
+        try:
+            client._handle_event({"event": "message", "ch": "m"})
+            self.assertTrue(entered.wait(1))
+            client._handle_event({"event": "message", "ch": "other"})
+            self.assertTrue(other_message.wait(1))
+            for _ in range(1025):
+                client._handle_event({"event": "message", "ch": "m"})
+            self.assertEqual(client.message_handler_rejections, 1)
+            client._handle_event({"event": "request", "ch": "r", "req_id": 1})
+            self.assertTrue(handling.wait(1))
+            client.close()
+            self.assertTrue(request_done.wait(1))
+            self.assertTrue(requests[0].cancelled.is_set())
+        finally:
+            release.set()
+            client.close()
+
     def test_refresh_does_not_replace_live_peer_changes_or_expose_the_cache(self) -> None:
         client = ControlConnection()
 
@@ -263,6 +369,27 @@ class ConnectionLifecycleTest(unittest.TestCase):
             finally:
                 client.close()
 
+    def test_unexpected_control_close_clears_cached_peers_and_notifies_hub(self) -> None:
+        drop = threading.Event()
+        offline = threading.Event()
+
+        def handle(conn):
+            conn.send_json({"event": "peer_list", "peers": [{"peer_id": "old", "transports": ["lan"]}]})
+            drop.wait(2)
+            conn.close_clean(1000)
+
+        with MockControlWsServer(handle) as srv:
+            client = ControlConnection(base_url=srv.base_url)
+            client.on_peers_changed(lambda peers: offline.set() if not peers else None)
+            try:
+                client.connect(timeout=2)
+                self.assertEqual([p.peer_id for p in client.peers], ["old"])
+                drop.set()
+                self.assertTrue(offline.wait(2))
+                self.assertEqual(client.peers, [])
+            finally:
+                client.close()
+
     def test_connect_fails_when_ws_closes_cleanly_before_peer_list(self) -> None:
         def _handler(conn: MockWsConnection) -> None:
             time.sleep(0.01)
@@ -370,22 +497,13 @@ class ConnectionLifecycleTest(unittest.TestCase):
                 client.close()
 
     def _mock_daemon(self) -> Path:
-        # macOS may spend seconds checking a newly written executable on first launch.
-        # Do that once, outside the deadline for the WebSocket handshake under test.
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        script = Path(folder.name) / "hub"
-        script.write_text(
-            '#!/bin/sh\n'
-            'if [ "$1" = "--warmup" ]; then exit 0; fi\n'
+        return make_mock_daemon(
+            self,
             'echo $$ > "$0.pid"\n'
             'printf "%s\\n" "$@" > "$0.args"\n'
             'cat "$0.ready"\n'
             'exec sleep 30\n'
         )
-        script.chmod(0o700)
-        subprocess.run([str(script), "--warmup"], check=True, timeout=15)
-        return script
 
     @staticmethod
     def _point_daemon_at(script: Path, srv: MockControlWsServer, **extra) -> None:

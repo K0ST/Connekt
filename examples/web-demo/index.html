@@ -1383,7 +1383,7 @@
     };
     const transportName = (t) => {
       const s = String(t || '').toLowerCase();
-      if (s === 'adb' || s === 'usbmux') return 'USB';
+      if (s === 'adb' || s === 'usbmux' || s === 'aoa') return 'USB';
       if (s === 'lan') return 'LAN';
       return s.toUpperCase();
     };
@@ -4040,7 +4040,7 @@
           ts: [
             ['await ConnektHub.create()', 'Create a Hub in the Node.js app with @connekt/hub.'],
             ['hub.clients / await hub.waitForClient()', 'List online Clients or wait for a matching app or tab.'],
-            ['await ConnektClient.connect({ url })', 'Join the Hub from a browser with @connekt/client.'],
+            ['await ConnektClient.connect({ lan: { url } })', 'Join the Hub from a browser with @connekt/client.'],
             ['await hub.close()', 'Close the Hub when the app exits.'],
           ],
           python: [

@@ -1,5 +1,6 @@
 package dev.mobra.connekt.transport
 
+import dev.mobra.connekt.AdvancedConfig
 import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.NoopConnektLogger
@@ -152,22 +153,29 @@ class WebSocketTransportTest {
 
     @Test
     fun cachedUrlReusedByOtherAppIsSkippedBeforeAnyDataOrHintsAreAccepted() {
-        val stale = ServerSocket(0).apply { soTimeout = 5_000 }
-        val current = ServerSocket(0).apply { soTimeout = 5_000 }
-        val staleUrl = "ws://127.0.0.1:${stale.localPort}/ws"
-        val currentUrl = "ws://127.0.0.1:${current.localPort}/ws"
+        val (tls, _, cert) = WebSocketTlsSecurityTest().createTlsContexts("Hub", emptyList(), emptyList())
+        val dir = java.nio.file.Files.createTempDirectory("connekt-reused-address").toFile()
+        val pairings = dev.mobra.connekt.internal.HubPairings.open(dir, "a", "dev/app")
+        val stale = tls.serverSocketFactory.createServerSocket(0).apply { soTimeout = 5_000 }
+        val current = tls.serverSocketFactory.createServerSocket(0).apply { soTimeout = 5_000 }
+        val staleUrl = "wss://127.0.0.1:${stale.localPort}/ws"
+        val currentUrl = "wss://127.0.0.1:${current.localPort}/ws"
         val store = LanEndpointStore(persist = false, appId = "a")
         store.remember(listOf(staleUrl, currentUrl))
+        pairings.remember(dev.mobra.connekt.internal.HubPairing("hub", dev.mobra.connekt.internal.HubPairing.sha256(cert.encoded),
+            "ab".repeat(32), listOf(staleUrl, currentUrl)))
         val transport = LanWsTransportClient(
             enableUdpDiscovery = false,
             appId = "a",
             candidateUrlsProvider = store::load,
+            pairings = pairings,
         )
         val session = SessionManager(
             LocalIdentity("dev/app", "dev", "app", "App", "app", 123, "phone", "model", "15"),
-            ConnektConfig(appId = "a", logger = NoopConnektLogger),
+            ConnektConfig(appId = "a", advanced = AdvancedConfig(logger = NoopConnektLogger)),
             listOf(transport),
             lanEndpointStore = store,
+            pairings = pairings,
         )
         val messages = LinkedBlockingQueue<String>()
         session.onAnyMessage { messages.offer(it.text) }
@@ -203,6 +211,7 @@ class WebSocketTransportTest {
             }
         } finally {
             session.stop()
+            dir.deleteRecursively()
             stale.close()
             current.close()
         }
@@ -270,7 +279,7 @@ class WebSocketTransportTest {
             }
         }
 
-        val conn = WebSocketFrameConnection.fromSocketForTest(stalledSocket, TransportKind.LAN)
+        val conn = WebSocketFrameConnection(stalledSocket, TransportKind.LAN)
         val executor = Executors.newSingleThreadExecutor()
         try {
             val writeFuture = executor.submit<Throwable?> {
@@ -316,7 +325,7 @@ class WebSocketTransportTest {
             override fun getInputStream() = ByteArrayInputStream(wire.toByteArray())
             override fun getOutputStream() = ByteArrayOutputStream()
         }
-        val conn = WebSocketFrameConnection.fromSocketForTest(socket, TransportKind.LAN, maxPayloadLen = 1)
+        val conn = WebSocketFrameConnection(socket, TransportKind.LAN, maxPayloadLen = 1)
         assertEquals(frame, conn.readFrame())
         conn.close()
     }
@@ -332,7 +341,7 @@ class WebSocketTransportTest {
             override fun getInputStream() = ByteArrayInputStream(wire.toByteArray())
             override fun getOutputStream() = ByteArrayOutputStream()
         }
-        val conn = WebSocketFrameConnection.fromSocketForTest(socket, TransportKind.LAN, maxPayloadLen = 1)
+        val conn = WebSocketFrameConnection(socket, TransportKind.LAN, maxPayloadLen = 1)
         val error = runCatching { conn.readFrame() }.exceptionOrNull()
         assertTrue("Unexpected error: $error", error is ConnektException)
         assertTrue(socket.isClosed)

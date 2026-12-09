@@ -1,6 +1,8 @@
 use crate::error::{ConnektError, Result};
 use crate::protocol::TransportKind;
-use crate::transport::{into_stream_frame_connection, ConnectionMeta, InboundConnection, Transport};
+use crate::transport::{
+    into_stream_frame_connection, ConnectionMeta, InboundConnection, Transport,
+};
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -299,7 +301,16 @@ impl Drop for PortReleaseGuard {
 
 struct DeviceTaskHandle {
     serial: String,
+    wired_usb: bool,
     cancel: CancellationToken,
+}
+
+// USB evidence belongs to one attachment on one Listen stream. Replacing the
+// attachment or leaving the session (including a read error) revokes it.
+impl Drop for DeviceTaskHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 async fn dial_device_port(
@@ -335,6 +346,7 @@ async fn run_device_prober(
     config: UsbmuxConfig,
     device_id: u32,
     serial: String,
+    wired_usb: bool,
     active_ports: Arc<Mutex<HashSet<(u32, u16)>>>,
     inbound_tx: mpsc::Sender<InboundConnection>,
     device_cancel: CancellationToken,
@@ -388,6 +400,8 @@ async fn run_device_prober(
                         key: (device_id, port),
                     });
                     let meta = ConnectionMeta {
+                        adb_pairing: false,
+                        wired_usb,
                         transport: TransportKind::Usbmux,
                         serial: if serial.is_empty() {
                             None
@@ -408,8 +422,9 @@ async fn run_device_prober(
                         port = port,
                         "usbmuxd tunnel connected to iOS app"
                     );
-                    if inbound_tx.send(conn).await.is_err() {
-                        return;
+                    tokio::select! {
+                        _ = device_cancel.cancelled() => return,
+                        sent = inbound_tx.send(conn) => if sent.is_err() { return; },
                     }
                 }
             }
@@ -481,19 +496,11 @@ impl UsbmuxTransport {
 
         loop {
             let next_pkt = tokio::select! {
-                _ = shutdown.cancelled() => {
-                    for (_, dev) in devices.drain() {
-                        dev.cancel.cancel();
-                    }
-                    return Ok(());
-                }
+                _ = shutdown.cancelled() => return Ok(()),
                 pkt = read_plist_packet(&mut stream) => pkt?,
             };
 
             let Some((_, xml)) = next_pkt else {
-                for (_, dev) in devices.drain() {
-                    dev.cancel.cancel();
-                }
                 return Err(ConnektError::Protocol(
                     "usbmuxd Listen stream closed".into(),
                 ));
@@ -507,6 +514,7 @@ impl UsbmuxTransport {
                 } => {
                     if let Some(ref ct) = connection_type {
                         if !ct.eq_ignore_ascii_case("USB") {
+                            devices.remove(&device_id);
                             debug!(
                                 device_id = device_id,
                                 serial = %serial,
@@ -516,7 +524,19 @@ impl UsbmuxTransport {
                             continue;
                         }
                     }
-                    if devices.contains_key(&device_id) {
+                    // A repeated ID can describe a different device or lose its USB type.
+                    // Keep an unchanged attachment, replace any other prober and its links.
+                    let wired_usb = connection_type.is_some()
+                        && self.config.socket_addr.as_deref().is_none_or(|addr| {
+                            addr.starts_with('/')
+                                || addr
+                                    .parse::<std::net::SocketAddr>()
+                                    .is_ok_and(|a| a.ip().is_loopback())
+                        });
+                    if devices
+                        .get(&device_id)
+                        .is_some_and(|dev| dev.serial == serial && dev.wired_usb == wired_usb)
+                    {
                         continue;
                     }
                     info!(
@@ -527,6 +547,7 @@ impl UsbmuxTransport {
                     let dev_cancel = shutdown.child_token();
                     let handle = DeviceTaskHandle {
                         serial: serial.clone(),
+                        wired_usb,
                         cancel: dev_cancel.clone(),
                     };
                     devices.insert(device_id, handle);
@@ -535,7 +556,8 @@ impl UsbmuxTransport {
                     let ports = active_ports.clone();
                     let tx = inbound_tx.clone();
                     tokio::spawn(async move {
-                        run_device_prober(cfg, device_id, serial, ports, tx, dev_cancel).await;
+                        run_device_prober(cfg, device_id, serial, wired_usb, ports, tx, dev_cancel)
+                            .await;
                     });
                 }
                 UsbmuxEvent::Detached { device_id } => {
@@ -545,7 +567,6 @@ impl UsbmuxTransport {
                             serial = %dev.serial,
                             "iOS USB device detached"
                         );
-                        dev.cancel.cancel();
                     }
                 }
                 UsbmuxEvent::Result(_) | UsbmuxEvent::Other => {}
@@ -556,6 +577,10 @@ impl UsbmuxTransport {
 
 #[async_trait]
 impl Transport for UsbmuxTransport {
+    fn kind(&self) -> Option<TransportKind> {
+        Some(TransportKind::Usbmux)
+    }
+
     fn configure_app(&mut self, app_id: &str) {
         if !self.fixed_ports
             && self.config.port_range == (DEFAULT_USBMUX_PORT_START..=DEFAULT_USBMUX_PORT_END)
@@ -611,7 +636,10 @@ mod tests {
         let cfg = UsbmuxConfig::default();
         assert_eq!(*cfg.port_range.start(), 19530);
         assert_eq!(*cfg.port_range.end(), 19539);
-        assert_eq!(TransportKind::Usbmux.priority(), TransportKind::Adb.priority());
+        assert_eq!(
+            TransportKind::Usbmux.priority(),
+            TransportKind::Adb.priority()
+        );
         assert_eq!(TransportKind::Usbmux.as_str(), "usbmux");
     }
 
@@ -676,6 +704,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn attachment_changes_and_listen_errors_revoke_wired_usb() {
+        async fn accept(listener: &TcpListener, expected: &str) -> TcpStream {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (tag, xml) = read_plist_packet(&mut socket).await.unwrap().unwrap();
+            assert_eq!(
+                extract_plist_tag_value(&xml, "MessageType", "string"),
+                Some(expected)
+            );
+            let ok = "<dict><key>MessageType</key><string>Result</string><key>Number</key><integer>0</integer></dict>";
+            write_plist_packet(&mut socket, tag, ok).await.unwrap();
+            socket
+        }
+
+        async fn attach(socket: &mut TcpStream, serial: &str, kind: Option<&str>) {
+            let kind = kind
+                .map(|s| format!("<key>ConnectionType</key><string>{s}</string>"))
+                .unwrap_or_default();
+            let xml = format!("<dict><key>MessageType</key><string>Attached</string><key>DeviceID</key><integer>9</integer><key>Properties</key><dict><key>SerialNumber</key><string>{serial}</string>{kind}</dict></dict>");
+            write_plist_packet(socket, 0, &xml).await.unwrap();
+        }
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let transport = UsbmuxTransport::new(UsbmuxConfig {
+                socket_addr: Some(listener.local_addr().unwrap().to_string()),
+                port_range: 19530..=19530,
+                probe_interval: Duration::from_millis(20),
+                ..UsbmuxConfig::default()
+            });
+            let (tx, mut rx) = mpsc::channel(1);
+            let runner = tokio::spawn(async move {
+                transport
+                    .run_listen_session(&tx, &CancellationToken::new())
+                    .await
+            });
+            let mut listen = accept(&listener, "Listen").await;
+            attach(&mut listen, "A", Some("USB")).await;
+            // No Detached event between these announcements for the same device ID.
+            for (serial, wired, next_serial, next_type) in [
+                ("A", true, "B", Some("USB")),
+                ("B", true, "B", None),
+                ("B", false, "B", Some("USB")),
+                ("B", true, "B", Some("Network")),
+            ] {
+                let _app = accept(&listener, "Connect").await;
+                let link = rx.recv().await.unwrap();
+                assert_eq!(link.meta.serial.as_deref(), Some(serial));
+                assert_eq!(link.meta.wired_usb, wired);
+                attach(&mut listen, next_serial, next_type).await;
+                link.disconnect.cancelled().await;
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(75), listener.accept())
+                    .await
+                    .is_err()
+            );
+            attach(&mut listen, "C", Some("USB")).await;
+            let _app = accept(&listener, "Connect").await;
+            let link = rx.recv().await.unwrap();
+            assert!(link.meta.wired_usb);
+            // A malformed length returns Err, bypassing the ordinary EOF path.
+            listen.write_all(&[0; USBMUX_HEADER_LEN]).await.unwrap();
+            assert!(runner.await.unwrap().is_err());
+            assert!(link.disconnect.is_cancelled());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn mock_usbmuxd_attaches_connects_forwards_frame_and_detaches() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -692,8 +790,8 @@ mod tests {
                     let Some((tag, req_xml)) = read_plist_packet(&mut sock).await.unwrap() else {
                         return;
                     };
-                    let msg_type = extract_plist_tag_value(&req_xml, "MessageType", "string")
-                        .unwrap_or("");
+                    let msg_type =
+                        extract_plist_tag_value(&req_xml, "MessageType", "string").unwrap_or("");
                     if msg_type == "Listen" {
                         let ok = "<plist><dict><key>MessageType</key><string>Result</string><key>Number</key><integer>0</integer></dict></plist>";
                         write_plist_packet(&mut sock, tag, ok).await.unwrap();
@@ -706,10 +804,11 @@ mod tests {
                         let _ = write_plist_packet(&mut sock, 0, det).await;
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     } else if msg_type == "Connect" {
-                        let port_be: u16 = extract_plist_tag_value(&req_xml, "PortNumber", "integer")
-                            .unwrap()
-                            .parse()
-                            .unwrap();
+                        let port_be: u16 =
+                            extract_plist_tag_value(&req_xml, "PortNumber", "integer")
+                                .unwrap()
+                                .parse()
+                                .unwrap();
                         let port = u16::from_be(port_be);
                         if port == 19531 {
                             let ok = "<plist><dict><key>MessageType</key><string>Result</string><key>Number</key><integer>0</integer></dict></plist>";
@@ -731,6 +830,7 @@ mod tests {
                                 session_id: String::new(),
                                 caps: Vec::new(),
                                 last_rx_seq: 0,
+                                stream_rx_seqs: Default::default(),
                             };
                             let frame =
                                 Frame::with_json_header(FrameType::Hello, &hello, &[][..]).unwrap();
@@ -763,6 +863,7 @@ mod tests {
             .unwrap();
         assert_eq!(conn.meta.transport, TransportKind::Usbmux);
         assert_eq!(conn.meta.serial.as_deref(), Some("IPHONE-UDID-9"));
+        assert!(conn.meta.wired_usb);
         assert_eq!(conn.meta.remote_addr.as_deref(), Some("usbmux://9:19531"));
 
         let hello_frame = tokio::time::timeout(Duration::from_secs(2), conn.reader.read_frame())

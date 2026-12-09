@@ -23,6 +23,8 @@ android {
         jvmTarget = "17"
     }
 
+    sourceSets["main"].java.srcDir(rootProject.file("file-api/src"))
+    sourceSets["main"].java.srcDir(rootProject.file("connection-api/src"))
     sourceSets["test"].java.srcDir(rootProject.file("api-parity-contract/src"))
 }
 
@@ -36,7 +38,7 @@ dependencies {
 }
 
 val sdkGroup = providers.gradleProperty("CONNEKT_GROUP").orElse("dev.mobra").get()
-val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.3.0").get()
+val sdkVersion = providers.gradleProperty("CONNEKT_VERSION").orElse("0.4.0").get()
 val stagingDir = providers.gradleProperty("connektStagingDir").orNull
 val hasSigningCredentials =
     providers.gradleProperty("signingInMemoryKey").isPresent ||

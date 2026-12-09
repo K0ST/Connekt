@@ -10,6 +10,12 @@ public enum ErrorCode: String, Sendable, Equatable, CaseIterable {
     case internalError = "INTERNAL_ERROR"
     case streamRejected = "STREAM_REJECTED"
     case streamCancelled = "STREAM_CANCELLED"
+    case confirmationUnknown = "CONFIRMATION_UNKNOWN"
+    case queueFull = "QUEUE_FULL"
+    case permissionDenied = "PERMISSION_DENIED"
+    case insufficientStorage = "INSUFFICIENT_STORAGE"
+    case destinationUnavailable = "DESTINATION_UNAVAILABLE"
+    case storageUnsupported = "STORAGE_UNSUPPORTED"
 
     public static func fromWire(_ value: String?) -> ErrorCode {
         guard let value, let code = ErrorCode(rawValue: value) else {

@@ -1,0 +1,16 @@
+[package]
+name = "connekt-paired-ios-fixture"
+publish = false
+description = "Local test harness Hub for tools/check/paired-ios.py"
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+workspace = "../../../server"
+
+[[bin]]
+name = "paired_ios_test_hub"
+path = "src/main.rs"
+
+[dependencies]
+connekt-hub = { path = "../../../server/connekt-core" }
+tokio = { version = "1", features = ["full"] }

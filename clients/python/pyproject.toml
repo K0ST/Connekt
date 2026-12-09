@@ -5,7 +5,7 @@ backend-path = ["."]
 
 [project]
 name = "connekt-hub"
-version = "0.3.0"
+version = "0.4.0"
 description = "Run a Connekt Hub in a Python app and exchange messages and files with connected devices"
 readme = "README.md"
 requires-python = ">=3.9"

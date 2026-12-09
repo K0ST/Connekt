@@ -1,9 +1,9 @@
 package dev.mobra.connekt.session
 
+import dev.mobra.connekt.AdvancedConfig
 import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektLogger
 import dev.mobra.connekt.DEFAULT_STREAM_CHUNK_SIZE
-import dev.mobra.connekt.LanAutoSwitch
 import dev.mobra.connekt.internal.LocalIdentity
 import dev.mobra.connekt.internal.ReliableSession
 import dev.mobra.connekt.internal.SessionManager
@@ -182,11 +182,10 @@ class ReliableFailoverTest {
         lanQueue.put(lanConn)
 
         val config = ConnektConfig(
-            enableAdb = true,
-            enableLan = true,
-            lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-            ackStallTimeoutMs = 250L,
-            logger = silentLogger,
+            advanced = AdvancedConfig(
+                ackStallTimeoutMs = 250L,
+                logger = silentLogger,
+            ),
         )
         val session = SessionManager(
             testIdentity(),
@@ -290,11 +289,10 @@ class ReliableFailoverTest {
         lanQueue.put(lanConn)
 
         val config = ConnektConfig(
-            enableAdb = true,
-            enableLan = true,
-            lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-            ackStallTimeoutMs = 250L,
-            logger = silentLogger,
+            advanced = AdvancedConfig(
+                ackStallTimeoutMs = 250L,
+                logger = silentLogger,
+            ),
         )
         val session = SessionManager(
             testIdentity(),
@@ -362,11 +360,10 @@ class ReliableFailoverTest {
         adbQueue.put(adbConn)
 
         val config = ConnektConfig(
-            enableAdb = true,
-            enableLan = true,
-            lanAutoSwitch = LanAutoSwitch.HOT_STANDBY,
-            sessionResumeTimeoutMs = 3_000L,
-            logger = silentLogger,
+            advanced = AdvancedConfig(
+                sessionResumeTimeoutMs = 3_000L,
+                logger = silentLogger,
+            ),
         )
         val session = SessionManager(
             testIdentity(),
@@ -467,7 +464,7 @@ class ReliableFailoverTest {
 
         val session = SessionManager(
             testIdentity(),
-            ConnektConfig(enableAdb = true, enableLan = true, logger = silentLogger),
+            ConnektConfig(advanced = AdvancedConfig(logger = silentLogger)),
             listOf(
                 ScriptedTransport(TransportKind.ADB, adbQueue),
                 ScriptedTransport(TransportKind.LAN, lanQueue),

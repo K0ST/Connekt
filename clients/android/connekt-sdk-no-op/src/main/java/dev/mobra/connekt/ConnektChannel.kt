@@ -1,9 +1,161 @@
 package dev.mobra.connekt
 
+import android.net.Uri
+import java.io.File
 import dev.mobra.connekt.protocol.IncomingMessage
 import dev.mobra.connekt.protocol.IncomingRequest
 
 class ConnektChannel internal constructor(val name: String) {
+    /** Receive one offer at a time per sender. Cancel the subscription to stop receiving. */
+    fun onFile(handler: suspend (IncomingFile) -> Unit): Subscription =
+        Subscription {}
+
+    private fun offlineFileResults(to: Collection<String>): List<FileResult> =
+        to.distinct().map { peerId ->
+            FileResult(
+                peerId = peerId,
+                status = FileResult.STATUS_FAILED,
+                error = ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op"),
+            )
+        }
+
+    private fun offlineBroadcastResults(): List<FileResult> =
+        listOf(
+            FileResult(
+                peerId = Target.PC,
+                status = FileResult.STATUS_FAILED,
+                error = ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op"),
+            ),
+        )
+
+    suspend fun sendFile(
+        source: File,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): FileReceipt = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
+
+    suspend fun sendFile(
+        source: File,
+        options: FileSendOptions,
+    ): FileReceipt = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
+
+    suspend fun sendFileTo(
+        to: String,
+        source: File,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): FileReceipt = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
+
+    suspend fun sendFileTo(
+        to: String,
+        source: File,
+        options: FileSendOptions,
+    ): FileReceipt = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
+
+    suspend fun sendFileTo(
+        to: Collection<String>,
+        source: File,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): List<FileResult> = offlineFileResults(to)
+
+    suspend fun sendFileTo(
+        to: Collection<String>,
+        source: File,
+        options: FileSendOptions,
+    ): List<FileResult> = offlineFileResults(to)
+
+    suspend fun broadcastFile(
+        source: File,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): List<FileResult> = offlineBroadcastResults()
+
+    suspend fun broadcastFile(
+        source: File,
+        options: FileSendOptions,
+    ): List<FileResult> = offlineBroadcastResults()
+
+    suspend fun sendFile(
+        source: Uri,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): FileReceipt = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
+
+    suspend fun sendFile(
+        source: Uri,
+        options: FileSendOptions,
+    ): FileReceipt = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
+
+    suspend fun sendFileTo(
+        to: String,
+        source: Uri,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): FileReceipt = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
+
+    suspend fun sendFileTo(
+        to: String,
+        source: Uri,
+        options: FileSendOptions,
+    ): FileReceipt = throw ConnektException(ErrorCode.PEER_OFFLINE, "connekt-client-no-op")
+
+    suspend fun sendFileTo(
+        to: Collection<String>,
+        source: Uri,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): List<FileResult> = offlineFileResults(to)
+
+    suspend fun sendFileTo(
+        to: Collection<String>,
+        source: Uri,
+        options: FileSendOptions,
+    ): List<FileResult> = offlineFileResults(to)
+
+    suspend fun broadcastFile(
+        source: Uri,
+        id: String? = null,
+        name: String? = null,
+        mime: String? = null,
+        timeoutMs: Long = 30_000L,
+        meta: Map<String, String> = emptyMap(),
+        onProgress: ((FileProgress) -> Unit)? = null,
+    ): List<FileResult> = offlineBroadcastResults()
+
+    suspend fun broadcastFile(
+        source: Uri,
+        options: FileSendOptions,
+    ): List<FileResult> = offlineBroadcastResults()
+
     fun post(data: ByteArray): Boolean = false
     fun post(data: String): Boolean = false
     fun post(data: Payload): Boolean = false

@@ -1,3 +1,5 @@
+mod common;
+
 #[cfg(unix)]
 mod unix_signals {
     use serde_json::Value;
@@ -50,9 +52,10 @@ mod unix_signals {
             .args([
                 "--listen",
                 "127.0.0.1:0",
-                "--no-adb",
-                "--no-usbmux",
-                "--no-lan-ws",
+                "--transports",
+                "lan",
+                "--no-udp-discovery",
+                "--no-bonjour",
                 "--ready-json",
             ])
             .stdin(Stdio::null())
@@ -66,7 +69,7 @@ mod unix_signals {
         let stdout = child.stdout.take().expect("stdout pipe");
         let mut reader = BufReader::new(stdout);
         let mut ready_line = String::new();
-        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut ready_line))
+        tokio::time::timeout(super::common::READY_TIMEOUT, reader.read_line(&mut ready_line))
             .await
             .expect("ready line timeout")
             .expect("read ready line");
@@ -88,16 +91,18 @@ mod unix_signals {
         assert_eq!(status.code(), Some(0));
     }
 
-    /// Graceful `SIGTERM` shutdown MUST terminate and reap spawned Bonjour advertiser children
-    /// (e.g. `/usr/bin/dns-sd` on macOS or `avahi-publish-service` on Linux) before exiting.
+    /// Paired Bonjour uses a native dns-sd child on macOS; it must be gone at exit.
+    /// Linux paired discovery runs in-process and must shut down within the same deadline.
     #[tokio::test]
     async fn sigterm_reaps_bonjour_advertiser_child_process() {
+        let pairing=tempfile::tempdir().expect("private test identity");
         let mut child = Command::new(env!("CARGO_BIN_EXE_connekt-hub"))
+            .arg("--pairing-dir").arg(pairing.path())
             .args([
                 "--listen",
                 "0.0.0.0:0",
-                "--no-adb",
-                "--no-usbmux",
+                "--transports",
+                "lan",
                 "--no-udp-discovery",
                 "--ready-json",
             ])
@@ -112,13 +117,14 @@ mod unix_signals {
         let stdout = child.stdout.take().expect("stdout pipe");
         let mut reader = BufReader::new(stdout);
         let mut ready_line = String::new();
-        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut ready_line))
+        tokio::time::timeout(super::common::READY_TIMEOUT, reader.read_line(&mut ready_line))
             .await
             .expect("ready line timeout")
             .expect("read ready line");
 
         let ready: Value = serde_json::from_str(ready_line.trim()).expect("valid ready json");
         assert_eq!(ready["event"], "ready");
+        assert_eq!(ready["paired_lan_enabled"], true);
         assert_eq!(ready["bonjour_enabled"], true);
 
         // On macOS, wait briefly for `/usr/bin/dns-sd` child to spawn so we explicitly verify it is reaped.
@@ -166,13 +172,23 @@ async fn loopback_ready_urls_are_reachable_and_not_advertised() {
             continue;
         }
         let mut child = Command::new(env!("CARGO_BIN_EXE_connekt-hub"))
-            .args(["--listen", addr, "--no-adb", "--no-usbmux", "--ready-json"])
+            .args([
+                "--listen",
+                addr,
+                "--transports",
+                "lan",
+                "--pairing-mode",
+                "optional",
+                "--no-bonjour",
+                "--no-udp-discovery",
+                "--ready-json",
+            ])
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+        let line = tokio::time::timeout(common::READY_TIMEOUT, lines.next_line())
             .await
             .unwrap()
             .unwrap()

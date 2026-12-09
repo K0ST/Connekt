@@ -1,6 +1,8 @@
 package dev.mobra.connekt.transport
 
 import android.net.wifi.WifiManager
+import dev.mobra.connekt.internal.HubPairing
+import dev.mobra.connekt.internal.HubPairings
 import dev.mobra.connekt.protocol.TransportKind
 import dev.mobra.connekt.protocol.readAppId
 import kotlinx.coroutines.Dispatchers
@@ -22,10 +24,13 @@ internal data class DiscoveredHub(
     val wsPort: Int,
     val hubName: String,
     val lanUrls: List<String> = emptyList(),
+    val pairingHubId: String = "",
+    val pairingMethods: Set<String> = emptySet(),
 ) {
     fun toWsUrl(wsPath: String = "/ws"): String {
         val normalizedPath = if (wsPath.startsWith("/")) wsPath else "/$wsPath"
-        return "ws://$host:$wsPort$normalizedPath"
+        val scheme = if (pairingHubId.isEmpty()) "ws" else "wss"
+        return "$scheme://$host:$wsPort$normalizedPath"
     }
 
     /** Returns ordered candidate WebSocket URLs preferring sender IP + advertised `lan_urls`. */
@@ -63,7 +68,23 @@ internal data class DiscoveredHub(
                 } else {
                     emptyList()
                 }
-                DiscoveredHub(host = senderHost, wsPort = port, hubName = name, lanUrls = urls)
+                val methodsArr = obj.optJSONArray("pairing_methods")
+                val methods = if (methodsArr != null && methodsArr.length() > 0) {
+                    (0 until methodsArr.length())
+                        .map { i -> methodsArr.optString(i, "").trim().lowercase() }
+                        .filter { it.isNotEmpty() }
+                        .toSet()
+                } else {
+                    emptySet()
+                }
+                DiscoveredHub(
+                    host = senderHost,
+                    wsPort = port,
+                    hubName = name,
+                    lanUrls = urls,
+                    pairingHubId = obj.optString("pairing_hub_id"),
+                    pairingMethods = methods,
+                )
             }.getOrNull()
         }
     }
@@ -77,7 +98,7 @@ internal data class DiscoveredHub(
  *    passive broadcast listener on port `19528` with automatic `WifiManager.MulticastLock`).
  */
 internal class LanWsTransportClient(
-    private val serverUrl: String? = null,
+    val serverUrl: String? = null,
     private val enableUdpDiscovery: Boolean = (serverUrl == null),
     private val discoveryPort: Int = 19528,
     private val wsPath: String = "/ws",
@@ -88,37 +109,29 @@ internal class LanWsTransportClient(
     private val appId: String = "",
     private val multicastLockProvider: (() -> WifiManager.MulticastLock?)? = null,
     private val fastConnectTimeoutMs: Int = 1_800,
+    private val pairings: HubPairings? = null,
+    private val pairingRequired: Boolean = true,
 ) : FrameTransportClient {
 
     override suspend fun connect(): FrameConnection = withContext(Dispatchers.IO) {
-        // 1. Explicit URL configured (e.g. QR scan or explicit config) takes absolute priority.
-        if (serverUrl != null) {
-            return@withContext WebSocketFrameConnection.connect(
-                url = serverUrl,
-                transport = kind,
-                connectTimeoutMs = connectTimeoutMs,
-                readTimeoutMs = readTimeoutMs,
-            )
+        if (serverUrl != null) return@withContext open(serverUrl, connectTimeoutMs, explicit = true)
+        val saved = pairings?.all().orEmpty()
+        if (pairingRequired && saved.isEmpty()) {
+            throw IOException("Connect this app over USB to pair with a Hub")
         }
-
-        // 2. Try cached / USB-delivered candidate URLs first (fast direct TCP, bypasses broadcast limits).
-        val candidates = LinkedHashSet<String>()
-        candidateUrlsProvider().forEach { u ->
-            val trimmed = u.trim()
-            if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) {
-                candidates.add(trimmed)
-            }
+        val pairedCandidates = (candidateUrlsProvider() + saved.flatMap { it.urls })
+            .filter(HubPairing::isPairedUrl)
+            .distinct()
+        val plainCandidates = if (!pairingRequired) {
+            candidateUrlsProvider().filterNot(HubPairing::isPairedUrl).distinct()
+        } else {
+            emptyList()
         }
-
+        val candidates = pairedCandidates + plainCandidates
         var lastError: Exception? = null
         for (url in candidates) {
             try {
-                return@withContext WebSocketFrameConnection.connect(
-                    url = url,
-                    transport = kind,
-                    connectTimeoutMs = fastConnectTimeoutMs,
-                    readTimeoutMs = readTimeoutMs,
-                )
+                return@withContext open(url, fastConnectTimeoutMs)
             } catch (e: Exception) {
                 lastError = e
             }
@@ -134,18 +147,43 @@ internal class LanWsTransportClient(
 
         for (url in discovered.candidateWsUrls(wsPath)) {
             try {
-                return@withContext WebSocketFrameConnection.connect(
-                    url = url,
-                    transport = kind,
-                    connectTimeoutMs = connectTimeoutMs,
-                    readTimeoutMs = readTimeoutMs,
-                )
+                return@withContext open(url, connectTimeoutMs, hubId = discovered.pairingHubId.takeIf { it.isNotEmpty() })
             } catch (e: Exception) {
                 lastError = e
             }
         }
         throw lastError ?: IOException("Discovered LAN hub '${discovered.hubName}' was unreachable")
     }
+
+    private fun open(url: String, timeout: Int, hubId: String? = null, explicit: Boolean = false): FrameConnection {
+        val known = pairings?.all().orEmpty().filter { hubId == null || it.id == hubId }
+        if (HubPairing.isPairedUrl(url) && known.isNotEmpty()) {
+            val store = checkNotNull(pairings)
+            val socket = WebSocketFrameConnection.connect(
+                url, kind, timeout, readTimeoutMs,
+                pinnedCertificates = known.map { it.pin }.toSet(),
+            )
+            try {
+                val pair = known.single { it.pin == socket.verifiedPin }
+                return PairedFrameConnection(socket, pair, store).also { store.register(pair, it) }
+            } catch (e: Throwable) {
+                socket.close()
+                throw e
+            }
+        }
+        if (!pairingRequired) {
+            return WebSocketFrameConnection.connect(url, kind, timeout, readTimeoutMs)
+        }
+        if (explicit && isLoopbackUrl(url)) {
+            return WebSocketFrameConnection.connect(url, kind, timeout, readTimeoutMs)
+        }
+        throw IOException("A paired Hub and a wss address are required")
+    }
+
+    private fun isLoopbackUrl(url: String): Boolean = runCatching {
+        val host = java.net.URI(url).host?.lowercase().orEmpty()
+        host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+    }.getOrDefault(false)
 
     private fun discoverViaUdp(port: Int, timeoutMs: Int): DiscoveredHub? {
         val lock = runCatching { multicastLockProvider?.invoke() }.getOrNull()
@@ -166,7 +204,7 @@ internal class LanWsTransportClient(
             }
 
             // Actively broadcast a lightweight discover probe so an already-running PC replies in <20ms.
-            sendActiveProbe(socket, port)
+            sendActiveProbe(socket, port, appId)
 
             val buffer = ByteArray(2048)
             val deadline = System.currentTimeMillis() + timeoutMs
@@ -178,7 +216,12 @@ internal class LanWsTransportClient(
                 val senderHost = packet.address?.hostAddress ?: continue
                 val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
                 val hub = DiscoveredHub.parseBeacon(text, senderHost, appId)
-                if (hub != null) return hub
+                if (hub != null) {
+                    val isKnownPaired = hub.pairingHubId.isNotEmpty() &&
+                        pairings?.all()?.any { it.id == hub.pairingHubId } == true
+                    val isOpenLan = !pairingRequired && hub.pairingHubId.isEmpty()
+                    if (isKnownPaired || isOpenLan) return hub
+                }
             }
             null
         } catch (_: Exception) {
@@ -189,35 +232,110 @@ internal class LanWsTransportClient(
         }
     }
 
-    private fun sendActiveProbe(socket: DatagramSocket, port: Int) {
-        val probeBytes = probePayload(appId).toByteArray(Charsets.UTF_8)
-        val targets = LinkedHashSet<InetAddress>()
-        runCatching {
-            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
-            while (ifaces.hasMoreElements()) {
-                val iface = ifaces.nextElement()
-                if (!iface.isUp || iface.isLoopback) continue
-                for (ia in iface.interfaceAddresses) {
-                    val addr = ia.address
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        ia.broadcast?.let { targets.add(it) }
+    companion object {
+        internal fun discoverAllViaUdp(
+            port: Int,
+            appId: String,
+            timeoutMs: Long,
+            multicastLockProvider: (() -> WifiManager.MulticastLock?)? = null,
+        ): List<DiscoveredHub> {
+            val lock = runCatching { multicastLockProvider?.invoke() }.getOrNull()
+            runCatching {
+                lock?.setReferenceCounted(false)
+                lock?.acquire()
+            }
+            val socket = DatagramSocket(null)
+            val found = LinkedHashMap<String, DiscoveredHub>()
+            return try {
+                socket.reuseAddress = true
+                socket.broadcast = true
+                try {
+                    socket.bind(InetSocketAddress(port))
+                } catch (_: Exception) {
+                    socket.bind(InetSocketAddress(0))
+                }
+                val start = System.currentTimeMillis()
+                val deadline = start + timeoutMs.coerceIn(300L, 15_000L)
+                var secondProbeSent = false
+                sendActiveProbe(socket, port, appId)
+                val buffer = ByteArray(2048)
+                while (System.currentTimeMillis() < deadline) {
+                    val now = System.currentTimeMillis()
+                    if (!secondProbeSent && now - start >= 350L) {
+                        secondProbeSent = true
+                        runCatching { sendActiveProbe(socket, port, appId) }
+                    }
+                    val remaining = (deadline - now).toInt().coerceIn(50, 350)
+                    socket.soTimeout = remaining
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (_: java.net.SocketTimeoutException) {
+                        continue
+                    }
+                    val senderHost = packet.address?.hostAddress ?: continue
+                    val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                    val hub = DiscoveredHub.parseBeacon(text, senderHost, appId) ?: continue
+                    if (hub.pairingHubId.isEmpty()) continue
+                    val prev = found[hub.pairingHubId]
+                    if (prev == null) {
+                        found[hub.pairingHubId] = hub
+                    } else {
+                        found[hub.pairingHubId] = prev.copy(
+                            hubName = hub.hubName.ifBlank { prev.hubName },
+                            lanUrls = (prev.lanUrls + hub.lanUrls).distinct(),
+                            pairingMethods = prev.pairingMethods + hub.pairingMethods,
+                        )
+                    }
+                }
+                found.values.toList()
+            } catch (_: Exception) {
+                found.values.toList()
+            } finally {
+                runCatching { socket.close() }
+                runCatching { if (lock?.isHeld == true) lock.release() }
+            }
+        }
+
+        private fun sendActiveProbe(socket: DatagramSocket, port: Int, appId: String) {
+            val probeBytes = probePayload(appId).toByteArray(Charsets.UTF_8)
+            val targets = LinkedHashSet<InetAddress>()
+            runCatching {
+                val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+                while (ifaces.hasMoreElements()) {
+                    val iface = ifaces.nextElement()
+                    if (!iface.isUp || iface.isLoopback) continue
+                    for (ia in iface.interfaceAddresses) {
+                        val addr = ia.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            ia.broadcast?.let { targets.add(it) }
+                        }
                     }
                 }
             }
-        }
-        runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
-        for (dst in targets) {
-            runCatching {
-                socket.send(DatagramPacket(probeBytes, probeBytes.size, dst, port))
+            runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
+            for (dst in targets) {
+                runCatching {
+                    socket.send(DatagramPacket(probeBytes, probeBytes.size, dst, port))
+                }
             }
         }
-    }
 
-    companion object {
         internal fun probePayload(appId: String): String = JSONObject().apply {
             put("magic", "connekt")
             put("kind", "discover")
             if (appId.isNotEmpty()) put("app_id", appId)
         }.toString()
+    }
+}
+
+internal class PairedFrameConnection(
+    private val socket: WebSocketFrameConnection,
+    val pairing: HubPairing,
+    private val store: HubPairings,
+) : FrameConnection by socket {
+    override fun close() {
+        socket.close()
+        store.unregister(this)
     }
 }

@@ -1,6 +1,11 @@
 package dev.mobra.connekt.transport
 
 import dev.mobra.connekt.protocol.Frame
+import dev.mobra.connekt.internal.HubPairing
+import dev.mobra.connekt.internal.HubPairings
+import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import dev.mobra.connekt.protocol.FrameType
 import dev.mobra.connekt.protocol.TransportKind
 import org.junit.Assert.assertEquals
@@ -41,6 +46,61 @@ import javax.net.ssl.TrustManagerFactory
  * (zero external dependencies, compatible with Android API 21+ and standard JVM 17).
  */
 class WebSocketTlsSecurityTest {
+
+    @Test
+    fun usbPinAuthenticatesNewAddressAndForgetClosesEstablishedSocket() = runBlocking {
+        val (serverContext, _, cert) = createTlsContexts("usb-paired-hub", listOf("usb-paired-hub"), emptyList())
+        val root = Files.createTempDirectory("connekt-pair-test").toFile()
+        val store = HubPairings.open(root, "photos", "peer")
+        val executor = Executors.newSingleThreadExecutor()
+        val server = serverContext.serverSocketFactory.createServerSocket(0) as SSLServerSocket
+        val url = "wss://127.0.0.1:${server.localPort}/ws"
+        val pair = HubPairing("our-hub", HubPairing.sha256(cert.encoded), "ad".repeat(32), listOf(url))
+        try {
+            val task = executor.submit {
+                server.accept().use { socket ->
+                    socket.soTimeout = 4000
+                    val input = BufferedInputStream(socket.getInputStream())
+                    completeServerWsUpgrade(input, socket.getOutputStream())
+                    assertEquals(-1, input.read())
+                }
+            }
+            store.remember(pair)
+            val conn = LanWsTransportClient(serverUrl = url, pairings = store).connect() as PairedFrameConnection
+            assertEquals(pair.token, conn.pairing.token)
+            assertTrue(store.forget(pair.id))
+            task.get(5, TimeUnit.SECONDS)
+            assertFalse(store.forget(pair.id))
+            assertTrue(runCatching { LanWsTransportClient(serverUrl = url, pairings = store).connect() }.isFailure)
+        } finally {
+            server.close()
+            executor.shutdownNow()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unknownCertificateFailsBeforeWebSocketUpgrade() {
+        val (serverContext, _, _) = createTlsContexts("other", emptyList(), listOf("127.0.0.1"))
+        val server = serverContext.serverSocketFactory.createServerSocket(0) as SSLServerSocket
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val task = executor.submit<Boolean> {
+                server.accept().use { socket ->
+                    socket.soTimeout = 4000
+                    runCatching { socket.getInputStream().read() }.getOrDefault(-1) == -1
+                }
+            }
+            assertTrue(runCatching {
+                WebSocketFrameConnection.connect("wss://127.0.0.1:${server.localPort}/ws", TransportKind.LAN,
+                    pinnedCertificates = setOf("11".repeat(32)))
+            }.isFailure)
+            assertTrue(task.get(5, TimeUnit.SECONDS))
+        } finally {
+            server.close()
+            executor.shutdownNow()
+        }
+    }
 
     @Test
     fun wssConnectSucceedsWhenTrustedCertificateMatchesTargetHost() {
@@ -282,11 +342,11 @@ class WebSocketTlsSecurityTest {
         output.flush()
     }
 
-    private fun createTlsContexts(
+    internal fun createTlsContexts(
         commonName: String,
         dnsSans: List<String>,
         ipSans: List<String>,
-    ): Pair<SSLContext, SSLContext> {
+    ): Triple<SSLContext, SSLContext, X509Certificate> {
         val (keyPair, cert) = generateSelfSignedCert(commonName, dnsSans, ipSans)
         val password = "changeit".toCharArray()
 
@@ -311,7 +371,7 @@ class WebSocketTlsSecurityTest {
         val clientCtx = SSLContext.getInstance("TLS").apply {
             init(null, tmf.trustManagers, null)
         }
-        return serverCtx to clientCtx
+        return Triple(serverCtx, clientCtx, cert)
     }
 
     private fun generateSelfSignedCert(

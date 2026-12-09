@@ -92,6 +92,8 @@ async fn connect_reliable_pipe(
 
     let conn = InboundConnection {
         meta: ConnectionMeta {
+            adb_pairing: false,
+            wired_usb: false,
             transport: transport.clone(),
             serial: if transport == TransportKind::Adb {
                 Some("SER-USB-01".into())
@@ -129,6 +131,7 @@ async fn connect_reliable_pipe(
         session_id: session_id.to_string(),
         caps: vec![CAP_RELIABLE_FAILOVER.to_string()],
         last_rx_seq,
+        stream_rx_seqs: Default::default(),
     };
     let hello_frame =
         Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).expect("encode hello");

@@ -4,8 +4,9 @@ import { once } from 'node:events';
 import { createConnection, createServer } from 'node:net';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
+import { lanProxy, pathEvidence } from './lan-paths.mjs';
 import {
-  androidDevices, appPort, bridgePort, iPhoneFile, mapping, packages, selectPhones, usbSwitch, verifyReceipts,
+  androidDevices, appPort, bridgePort, iPhoneFile, mapping, packages, selectPhones, usbEndpoints, usbSwitch, verifyReceipts,
 } from './device-lab.mjs';
 
 const serials = ['one', 'two'];
@@ -17,6 +18,71 @@ const ios = {
   serial: 'three', platform: 'ios', package_name: 'dev.mobra.connekt.demo',
   peer_id: 'ios', active_transport: 'usbmux', transports: ['usbmux', 'lan'],
 };
+
+test('file path evidence requires both paths before completion and reconciles file bytes', () => {
+  const progress = (stage, usb, lan, resumedBytes = 0) => ({
+    stage, bytes: usb + lan + resumedBytes, totalBytes: 100, resumedBytes,
+    byPath: { usb: { bytes: usb }, lan: { bytes: lan } },
+  });
+  const evidence = pathEvidence();
+  evidence.observe(progress('sending', 25, 0));
+  evidence.observe(progress('saved', 50, 50));
+  assert.throws(() => evidence.verify('dual', 100));
+  evidence.observe(progress('sending', 30, 10));
+  assert.deepEqual(evidence.verify('dual', 100), { usb: 50, lan: 50, resumed: 0 });
+  assert.throws(() => evidence.verify('usb', 100));
+  assert.throws(() => evidence.verify('lan', 100));
+  assert.throws(() => evidence.verify('resume', 101));
+  evidence.observe(progress('saved', 10, 40, 50));
+  assert.equal(evidence.verify('resume', 100).resumed, 50);
+});
+
+test('Wi-Fi interruption closes established sockets and refuses new traffic until restored', { timeout: 5000 }, async t => {
+  const echo = createServer(socket => socket.pipe(socket));
+  echo.listen(0, '127.0.0.1');
+  await once(echo, 'listening');
+  t.after(() => echo.close());
+  const proxy = await lanProxy('ws://127.0.0.1:' + echo.address().port + '/ws?run=test');
+  t.after(() => proxy.close());
+  const url = new URL(proxy.url);
+  assert.equal(url.pathname + url.search, '/ws?run=test');
+  const connect = () => {
+    const sock = createConnection(Number(url.port), '127.0.0.1');
+    t.after(() => sock.destroy());
+    return sock;
+  };
+  const open = connect();
+  open.write('first');
+  assert.equal(String((await once(open, 'data'))[0]), 'first');
+  assert.equal(proxy.connections, 1);
+  const closed = once(open, 'close');
+  proxy.pause();
+  await closed;
+  const refused = connect();
+  await once(refused, 'close');
+  assert.equal(proxy.accepted, 1);
+  proxy.resume();
+  const restored = connect();
+  restored.write('second');
+  assert.equal(String((await once(restored, 'data'))[0]), 'second');
+  assert.equal(proxy.accepted, 2);
+  assert.equal(proxy.downloaded, 11);
+  proxy.limitDownload(16 * 1024);
+  const start = performance.now();
+  const limited = once(restored, 'data');
+  restored.write(Buffer.alloc(4096, 7));
+  assert.equal((await limited)[0].length, 4096);
+  assert(performance.now() - start >= 200, "The Wi-Fi cap must delay data on an existing connection");
+  proxy.limitDownload(0);
+  proxy.limitUpload(16 * 1024);
+  const uploadStart = performance.now();
+  const uploadEcho = once(restored, 'data');
+  restored.write(Buffer.alloc(4096, 9));
+  assert.equal((await uploadEcho)[0].length, 4096);
+  assert(performance.now() - uploadStart >= 200, "The independent upload cap must delay outbound phone data");
+  assert.equal(proxy.uploaded, 11 + 2 * 4096);
+  proxy.limitUpload(0);
+});
 
 test('only the two USB phones may be online when the Hub takes over the ADB ports', () => {
   const one = 'one device usb:0-1\ntwo offline usb:0-2';
@@ -85,12 +151,14 @@ test('each intended receiver must confirm this exact transfer once', () => {
   }
 });
 
-test('USB interruption drops real TCP connections, allows reconnect and preserves a new owner', { timeout: 5000 }, async t => {
+test('USB interruption drops data and pairing connections, allows reconnect and preserves a new owner', { timeout: 5000 }, async t => {
   const echo = createServer(socket => socket.pipe(socket));
   echo.listen(0, '127.0.0.1');
   await once(echo, 'listening');
   t.after(() => echo.close());
-  const forwards = new Map([['tcp:' + bridgePort, 'tcp:' + echo.address().port]]);
+  const destinations = usbEndpoints(bridgePort);
+  const sources = usbEndpoints(appPort);
+  const forwards = new Map(destinations.map(endpoint => [endpoint, 'tcp:' + echo.address().port]));
   const fake = (serial, cmd, flag, source, target) => {
     assert.equal(cmd, 'reverse');
     if (flag === '--list') return [...forwards].map(([s, d]) => 'UsbFfs ' + s + ' ' + d).join('\n');
@@ -99,9 +167,10 @@ test('USB interruption drops real TCP connections, allows reconnect and preserve
     assert(!forwards.has(source));
     forwards.set(source, target);
   };
-  const relay = await usbSwitch('mock', fake);
-  const connect = async () => {
-    const port = mapping(fake('', 'reverse', '--list'), appPort).slice(4);
+  const start = () => usbSwitch('mock', fake, { appPort, bridgePort }, true);
+  const relay = await start();
+  const connect = async endpoint => {
+    const port = mapping(fake('', 'reverse', '--list'), endpoint).slice(4);
     const sock = createConnection(Number(port), '127.0.0.1');
     t.after(() => sock.destroy());
     sock.write('ping');
@@ -109,20 +178,21 @@ test('USB interruption drops real TCP connections, allows reconnect and preserve
     return sock;
   };
   try {
-    const dropped = once(await connect(), 'close');
+    const connected = await Promise.all(sources.map(connect));
+    const dropped = connected.map(socket => once(socket, 'close'));
     relay.pause();
-    await dropped;
+    await Promise.all(dropped);
     relay.resume();
-    await connect();
-    forwards.set('tcp:' + appPort, 'tcp:1');
+    await Promise.all(sources.map(connect));
+    forwards.set(sources[1], 'tcp:1');
   } finally {
     relay.close();
   }
-  assert.equal(forwards.get('tcp:' + appPort), 'tcp:1');
-  const failed = usbSwitch('mock', fake);
-  await assert.rejects(failed);
-  assert.equal(forwards.get('tcp:' + appPort), 'tcp:1');
-  forwards.delete('tcp:' + appPort);
-  (await usbSwitch('mock', fake)).close();
-  assert.equal(forwards.size, 1);
+  assert.equal(forwards.get(sources[1]), 'tcp:1');
+  await assert.rejects(start());
+  assert.equal(forwards.has(sources[0]), false);
+  assert.equal(forwards.get(sources[1]), 'tcp:1');
+  forwards.delete(sources[1]);
+  (await start()).close();
+  assert.deepEqual([...forwards.keys()], destinations);
 });

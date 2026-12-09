@@ -125,10 +125,15 @@ class WorkflowTest(unittest.TestCase):
                 if step.get("id") not in ("plan", "release_site"):
                     self.assertNotIn("if", step)
         steps = "\n".join(s.get("run", "") for s in packages["steps"])
-        for command in ("verify-npm.py", "build-python.py", "hub.health()", "release_preflight.py",
+        for command in ("verify-npm.py", "--type-tools", "build-python.py", "verify-python.py", "release_preflight.py",
                         "npm_packages.py preflight"):
             self.assertIn(command, steps)
         self.assertIn("npm_packages.py publish", npm["steps"][-1]["run"])
+
+    def test_packaged_sdks_are_checked_before_publish(self):
+        for job, script in [("verify", "verify-rust.sh"), ("build-android-demo", "verify-android.sh")]:
+            commands = [step.get("run", "") for step in self.jobs[job]["steps"]]
+            self.assertTrue(any(f"bash tools/release/{script}" in command for command in commands), job)
 
     def test_documentation_waits_for_the_matching_release(self):
         verify = self.jobs["verify"]["steps"]
@@ -182,7 +187,7 @@ esac
         swift = self.jobs["verify-swift"]["steps"]
         commands = "\n".join(s.get("run", "") for s in swift)
         self.assertIn("make ios-sim", commands)
-        self.assertIn("node tools/check/e2e-browser.mjs", commands)
+        self.assertIn("make check-browser", commands)
         android = self.jobs["build-android-demo"]["steps"]
         commands = "\n".join(s.get("run", "") for s in android)
         for task in ("assembleAppADebug", "assembleAppBDebug"):

@@ -67,6 +67,8 @@ async fn connect_peer(
     let (r, w) = tokio::io::split(hub_side);
     let conn = InboundConnection {
         meta: ConnectionMeta {
+            adb_pairing: false,
+            wired_usb: false,
             transport: transport.clone(),
             serial: if transport == TransportKind::Adb {
                 Some(format!("ser-{peer_id}"))
@@ -103,6 +105,7 @@ async fn connect_peer(
         session_id: String::new(),
         caps: Vec::new(),
         last_rx_seq: 0,
+        stream_rx_seqs: Default::default(),
     };
     let hello_frame =
         Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).expect("hello");

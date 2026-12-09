@@ -158,7 +158,7 @@ struct ConnectSheetView: View {
 
                         FieldLabel("Hub WebSocket URL")
                         Spacer().frame(height: 6)
-                        ConnektTextField(text: $manualUrl, placeholder: "ws://192.168.1.10:9527/ws", mono: true)
+                        ConnektTextField(text: $manualUrl, placeholder: "wss://computer:port/ws", mono: true)
 
                         Spacer().frame(height: 12)
                         PrimaryButton(title: "Connect over Wi-Fi", systemImage: "wifi", enabled: !manualUrl.trimmingCharacters(in: .whitespaces).isEmpty) {
@@ -225,7 +225,7 @@ struct ConnectSheetView: View {
                     #if targetEnvironment(simulator)
                     manualUrl = store.cachedLanUrls.first ?? "ws://127.0.0.1:9527/ws"
                     #else
-                    manualUrl = store.cachedLanUrls.first ?? "ws://192.168.1.100:9527/ws"
+                    manualUrl = store.cachedLanUrls.first(where: { $0.hasPrefix("wss://") }) ?? ""
                     #endif
                 }
             }

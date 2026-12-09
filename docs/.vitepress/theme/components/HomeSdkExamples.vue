@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { withBase } from 'vitepress'
 import { preview, previewNote } from '../../sdks'
 import { actions, clients, example, hubs, type Action } from './homeData'
 import HomeSdkPane from './HomeSdkPane.vue'
@@ -17,7 +18,8 @@ const instructions = {
   connect: 'Your desktop app creates the Hub. Clients join it.',
   send: 'Listen on the Hub first, then send a message from the Client.',
   request: 'Register a handler on the Hub. The Client sends “ping” and gets “ping” back.',
-  stream: 'Send a small text file from the Client. The Hub prints the number of bytes received.',
+  stream: 'Send live JPEG frames from your camera. The Hub prints the size of each video chunk.',
+  file: 'Start the receiver on a trusted Client, then send a verified poster to its private inbox.',
 }
 
 function moveTab(event: KeyboardEvent) {
@@ -55,7 +57,11 @@ function moveTab(event: KeyboardEvent) {
         </div>
       </div>
       <div id="ck-pair" role="tabpanel" :aria-labelledby="'ck-op-' + action">
-        <p class="ck-instruction">{{ instructions[action] }}</p>
+        <p class="ck-instruction">
+          {{ instructions[action] }}
+          <a v-if="action === 'stream'" :href="withBase('/guide/video-stream')">Capture and play video</a>
+          <a v-if="action === 'file'" :href="withBase('/file-transfer')">File guide</a>
+        </p>
         <div class="ck-panes">
           <HomeSdkPane v-model="hub" title="Hub SDK" :options="hubs" :snippet="snippets[0]" :action="action" />
           <HomeSdkPane v-model="client" title="Client SDK" :options="clients" :snippet="snippets[1]" :action="action" />

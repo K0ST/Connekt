@@ -38,6 +38,8 @@ impl MockPeerClient {
 
         let disconnect = CancellationToken::new();
         let meta = ConnectionMeta {
+            adb_pairing: false,
+            wired_usb: false,
             transport: transport.clone(),
             serial: serial.map(str::to_string),
             remote_addr: Some(remote_addr.to_string()),
@@ -61,6 +63,7 @@ impl MockPeerClient {
             session_id: String::new(),
             caps: Vec::new(),
             last_rx_seq: 0,
+            stream_rx_seqs: Default::default(),
         };
         let hello_frame =
             Frame::with_json_header(FrameType::Hello, &hello, Bytes::new()).unwrap();
@@ -545,6 +548,8 @@ async fn handshake_validation_timeouts_and_same_transport_replacement() {
         hub.accept_connection(into_tcp_frame_connection(
             server,
             ConnectionMeta {
+                adb_pairing: false,
+                wired_usb: false,
                 transport: TransportKind::Adb,
                 serial: Some("S1".into()),
                 remote_addr: None,
@@ -574,6 +579,8 @@ async fn handshake_validation_timeouts_and_same_transport_replacement() {
         hub.accept_connection(into_tcp_frame_connection(
             server,
             ConnectionMeta {
+                adb_pairing: false,
+                wired_usb: false,
                 transport: TransportKind::Lan,
                 serial: None,
                 remote_addr: None,
@@ -606,6 +613,8 @@ async fn handshake_validation_timeouts_and_same_transport_replacement() {
         hub.accept_connection(into_tcp_frame_connection(
             server,
             ConnectionMeta {
+                adb_pairing: false,
+                wired_usb: false,
                 transport: TransportKind::Lan,
                 serial: None,
                 remote_addr: None,
@@ -631,6 +640,7 @@ async fn handshake_validation_timeouts_and_same_transport_replacement() {
             session_id: String::new(),
             caps: Vec::new(),
             last_rx_seq: 0,
+            stream_rx_seqs: Default::default(),
         };
         write_frame(
             &mut bad,

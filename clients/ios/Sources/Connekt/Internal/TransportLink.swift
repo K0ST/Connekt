@@ -5,10 +5,15 @@ import Network
 internal protocol FrameLink: AnyObject, Sendable {
     var linkId: UInt64 { get }
     var kind: TransportKind { get }
+    var resourceGroup: String { get }
     var isOpen: Bool { get }
     func sendFrame(_ frame: Frame) throws
     func sendFrameAsync(_ frame: Frame) async throws
     func close()
+}
+
+extension FrameLink {
+    var resourceGroup: String { physicalGroup(kind) }
 }
 
 /// Persistent storage for last known PC Hub LAN WebSocket URLs and stable peer identity.
@@ -337,6 +342,8 @@ internal final class WebSocketFrameLink: FrameLink, @unchecked Sendable {
     let kind: TransportKind = .lan
 
     private let task: URLSessionWebSocketTask
+    let pairing: HubPairing?
+    private let pinnedSession: URLSession?
     private let lock = NSLock()
     private var open = true
     private let onFrame: @Sendable (FrameLink, Frame) -> Void
@@ -345,11 +352,15 @@ internal final class WebSocketFrameLink: FrameLink, @unchecked Sendable {
     init(
         linkId: UInt64,
         task: URLSessionWebSocketTask,
+        pairing: HubPairing? = nil,
+        pinnedSession: URLSession? = nil,
         onFrame: @escaping @Sendable (FrameLink, Frame) -> Void,
         onClosed: @escaping @Sendable (FrameLink) -> Void
     ) {
         self.linkId = linkId
         self.task = task
+        self.pairing = pairing
+        self.pinnedSession = pinnedSession
         self.onFrame = onFrame
         self.onClosed = onClosed
     }
@@ -397,6 +408,7 @@ internal final class WebSocketFrameLink: FrameLink, @unchecked Sendable {
         lock.unlock()
         if shouldClose {
             task.cancel(with: .normalClosure, reason: nil)
+            pinnedSession?.invalidateAndCancel()
             onClosed(self)
         }
     }
@@ -432,18 +444,28 @@ internal final class BonjourHubBrowser: @unchecked Sendable {
     private let lock = NSLock()
     private var browser: NWBrowser?
     private let appId: String?
-    private let onDiscoveredUrls: @Sendable ([String]) -> Void
+    private let pairingRequired: Bool
+    private let onDiscoveredUrls: @Sendable (String?, [String]) -> Void
+    private let onPermissionDenied: @Sendable () -> Void
 
-    init(appId: String?, onDiscoveredUrls: @escaping @Sendable ([String]) -> Void) {
+    init(appId: String?, pairingRequired: Bool = true, onPermissionDenied: @escaping @Sendable () -> Void,
+         onDiscoveredUrls: @escaping @Sendable (String?, [String]) -> Void) {
+        self.onPermissionDenied = onPermissionDenied
         self.appId = appId
+        self.pairingRequired = pairingRequired
         self.onDiscoveredUrls = onDiscoveredUrls
     }
 
-    static func urls(from record: NWTXTRecord, appId: String?) -> [String] {
+    static func urls(from record: NWTXTRecord, appId: String?, pairingRequired: Bool = true) -> [String] {
         guard appIdsMatch(appId, record["app_id"]), let urls = record["lan_urls"] else { return [] }
-        return urls.split(separator: ",")
+        let id = record["pairing_hub_id"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let parsed = urls.split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { $0.hasPrefix("ws://") || $0.hasPrefix("wss://") }
+        if !id.isEmpty {
+            return parsed.filter(HubPairing.secureURL)
+        }
+        guard !pairingRequired else { return [] }
+        return parsed.filter { $0.hasPrefix("ws://") || $0.hasPrefix("wss://") }
     }
 
     func start() {
@@ -460,14 +482,22 @@ internal final class BonjourHubBrowser: @unchecked Sendable {
 
         newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
             guard let self else { return }
-            var foundUrls: [String] = []
             for result in results {
                 if case .bonjour(let txtRecord) = result.metadata {
-                    foundUrls.append(contentsOf: Self.urls(from: txtRecord, appId: self.appId))
+                    let urls = Self.urls(from: txtRecord, appId: self.appId, pairingRequired: self.pairingRequired)
+                    if !urls.isEmpty {
+                        let rawId = txtRecord["pairing_hub_id"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        self.onDiscoveredUrls(rawId.isEmpty ? nil : rawId, urls)
+                    }
                 }
             }
-            if !foundUrls.isEmpty {
-                self.onDiscoveredUrls(foundUrls)
+        }
+        newBrowser.stateUpdateHandler = { [weak self] state in
+            if case .waiting(let error) = state {
+                switch error {
+                case .dns(-65570), .posix(.EACCES), .posix(.EPERM): self?.onPermissionDenied()
+                default: break
+                }
             }
         }
         newBrowser.start(queue: queue)

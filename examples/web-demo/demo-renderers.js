@@ -21,7 +21,7 @@ function escSvg(s) {
 
 function transportLabel(t) {
   const s = String(t || 'lan').toLowerCase();
-  if (s === 'adb' || s === 'usbmux') return 'USB';
+  if (s === 'adb' || s === 'usbmux' || s === 'aoa') return 'USB';
   if (s === 'lan') return 'LAN';
   return s.toUpperCase().slice(0, 5);
 }

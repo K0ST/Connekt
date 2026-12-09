@@ -42,7 +42,7 @@ onUnmounted(() => visibility?.disconnect())
         <p class="ck-eyebrow"><span aria-hidden="true" />Cross-device SDKs</p>
         <h1>One Hub.<br />Every device<span>.</span></h1>
         <p class="ck-lede">
-          Use the Hub SDK in your desktop app. Add a Client SDK to each app or browser tab that joins it. Send messages and files over USB or Wi-Fi.
+          Use the Hub SDK in your desktop app. Add a Client SDK to each app or browser tab that joins it. Send messages, stream live video, and transfer verified files over USB and Wi-Fi.
         </p>
         <div class="ck-actions">
           <a class="ck-primary" :href="withBase('/guide/getting-started')">

@@ -25,13 +25,13 @@ pub type StreamHandler = Arc<dyn Fn(InboundStream) -> BoxStreamFuture + Send + S
 
 #[derive(Debug, Clone)]
 pub(crate) enum StreamItem {
-    Chunk(Bytes),
+    Chunk(Bytes, Option<Arc<str>>),
     Closed(Option<(ErrorCode, String)>),
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum StreamRelayItem {
-    Chunk(Bytes),
+    Chunk(Bytes, Option<Arc<str>>),
     Closed(Option<(ErrorCode, String)>),
 }
 
@@ -200,6 +200,7 @@ impl DownstreamTarget {
 }
 
 pub(crate) struct StreamRoute {
+    pub(crate) file_slot: Option<Box<crate::file::admission::Slot>>,
     pub(crate) channel: String,
     pub(crate) upstream: UpstreamOwner,
     pub(crate) targets: Vec<DownstreamTarget>,
@@ -460,13 +461,17 @@ impl OutboundStream {
     /// Reliably writes bytes to the stream with full backpressure.
     /// Concurrent calls on this stream never interleave chunks from different writes.
     pub async fn write(&self, data: impl Into<Bytes>) -> Result<()> {
-        let bytes = data.into();
+        self.write_counted(data.into()).await.map(|_| ())
+    }
+
+    /// Count exactly the chunk frames enqueued by this write, even with a custom chunk size.
+    pub(crate) async fn write_counted(&self, bytes: Bytes) -> Result<u64> {
         let _write = self.write_lock.lock().await;
         if self.close_state.is_terminated() {
             return Err(self.close_state.current_error());
         }
         if bytes.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
 
         let mut offset = 0usize;
@@ -486,7 +491,7 @@ impl OutboundStream {
                 return Err(self.close_state.current_error());
             }
         }
-        Ok(())
+        Ok(bytes.len().div_ceil(self.chunk_size) as u64)
     }
 
     /// Non-blocking write mirroring `post()`: atomically reserves capacity across all active
@@ -624,6 +629,12 @@ impl InboundStream {
     /// Returns `None` on clean EOF, `Some(Ok(chunk))` on data, or `Some(Err(...))` if the sender
     /// aborted/disconnected mid-stream or this consumer timed out.
     pub async fn recv(&mut self) -> Option<Result<Bytes>> {
+        self.recv_with_group()
+            .await
+            .map(|result| result.map(|(bytes, _)| bytes))
+    }
+
+    pub(crate) async fn recv_with_group(&mut self) -> Option<Result<(Bytes, Option<Arc<str>>)>> {
         if self.finished {
             return None;
         }
@@ -641,7 +652,7 @@ impl InboundStream {
             }
             item = self.rx.recv() => {
                 match item {
-                    Some(StreamItem::Chunk(bytes)) => Some(Ok(bytes)),
+                    Some(StreamItem::Chunk(bytes, group)) => Some(Ok((bytes,group))),
                     Some(StreamItem::Closed(None)) => {
                         self.finished = true;
                         None
@@ -767,6 +778,7 @@ mod tests {
             PEER_PC.to_string(),
             10,
             StreamRoute {
+                file_slot: None,
                 channel: "files".to_string(),
                 upstream: UpstreamOwner::LocalPc {
                     close_state: Arc::new(OutboundCloseState::new()),

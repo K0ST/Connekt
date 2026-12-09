@@ -1,5 +1,6 @@
 package dev.mobra.connekt.session
 
+import dev.mobra.connekt.AdvancedConfig
 import dev.mobra.connekt.ConnektConfig
 import dev.mobra.connekt.ConnektException
 import dev.mobra.connekt.ConnektLogger
@@ -107,9 +108,7 @@ class QosPrioritySchedulingTest {
         )
         val config = ConnektConfig(
             appName = "Demo",
-            enableAdb = true,
-            enableLan = false,
-            logger = silentLogger,
+            advanced = AdvancedConfig(logger = silentLogger),
         )
         val session = SessionManager(identity, config, listOf(SingleShotTransport(conn)))
         session.start()

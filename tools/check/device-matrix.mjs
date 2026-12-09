@@ -10,7 +10,7 @@ import { spawnDaemon } from '../../clients/js/hub/dist/sidecar.js';
 import { ConnektClient } from '../../clients/js/dist/client.js';
 import {
   adb, androidDevices, appPort, bridgePort, command, iPhoneFile, isActive, mapping, packages,
-  selectAndroid, selectPhones, usbSwitch, verifyReceipts, waitFor,
+  selectAndroid, selectPhones, usbEndpoints, usbSwitch, verifyReceipts, waitFor,
 } from './device-lab.mjs';
 
 const { values: options } = parseArgs({ options: {
@@ -27,8 +27,8 @@ function preflight() {
   const serials = androidDevices(command('adb', 'devices', '-l'), process.env.ANDROIDS?.split(','));
   for (const serial of serials) {
     const list = adb(serial, 'reverse', '--list');
-    for (const port of [appPort, bridgePort]) {
-      assert(!mapping(list, port), serial + ': USB port ' + port + ' is in use. Stop the other Hub first.');
+    for (const endpoint of [appPort, bridgePort].flatMap(usbEndpoints)) {
+      assert(!mapping(list, endpoint), serial + ': USB endpoint ' + endpoint + ' is in use. Stop the other Hub first.');
     }
   }
   return serials;
@@ -296,7 +296,7 @@ async function checkOutage({ client }, switches, serials) {
 }
 
 async function checkMixed({ client, ready }, switches, serials) {
-  const web = new ConnektClient({ autoReconnect: false, persistIdentity: false, packageName: 'matrix.web' });
+  const web = new ConnektClient({ packageName: 'matrix.web', advanced: { autoReconnect: false, persistIdentity: false } });
   web.channel('echo').onRequest(req => 'web-echo:' + req.text);
   try {
     await web.connect(ready.device_ws_url);
@@ -316,11 +316,12 @@ async function checkMixed({ client, ready }, switches, serials) {
 
 async function withHub(serials, config, verify) {
   const daemon = await spawnDaemon({ binaryPath: binary, adbReversePort: bridgePort,
-    noUdpDiscovery: true, noBonjour: true, ...config });
+    enableUdpDiscovery: false, enableBonjour: false, ...config });
   const switches = [];
+  const allowLan = !config.transports || config.transports.includes('lan');
   try {
     assert.equal(daemon.ready.version, version, 'Hub version does not match VERSION');
-    for (const serial of serials) switches.push(await usbSwitch(serial));
+    for (const serial of serials) switches.push(await usbSwitch(serial, adb, { appPort, bridgePort }, allowLan));
     await verify(daemon, switches, serials);
   } finally {
     try {
@@ -344,8 +345,8 @@ try {
     process.exit(1);
   }, options.unplug ? 480000 : 180000);
   watchdog.unref();
-  await withHub(serials, { noLanWs: true, noUsbmux: true }, checkOutage);
-  await withHub(serials, { listen: '0.0.0.0:0' }, checkMixed);
+  await withHub(serials, { transports: ['usb'] }, checkOutage);
+  await withHub(serials, { listen: '0.0.0.0:0', pairing: { mode: 'optional' } }, checkMixed);
   console.log('[PASS] Device matrix complete. iPhone cable:', options.unplug ? 'physically replugged' : 'not exercised (UNPLUG=1).');
 } catch (error) {
   console.error('[FAIL]', error.message);

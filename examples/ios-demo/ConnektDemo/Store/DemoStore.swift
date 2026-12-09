@@ -124,15 +124,13 @@ final class DemoStore: ObservableObject {
         let chosenName = myName
         ConnektClient.start { cfg in
             cfg.appId = ProcessInfo.processInfo.environment["CONNEKT_APP_ID"]
-            cfg.enableUsb = true
-            cfg.enableLan = true
-            cfg.lanAutoSwitch = .hotStandby
-            cfg.enableLanDiscovery = true
-            cfg.rememberLastLanUrl = true
             cfg.appName = chosenName
             #if targetEnvironment(simulator)
             // On iOS Simulator, 127.0.0.1 routes directly to the host Mac's connekt-hub.
-            if cfg.appId == nil { cfg.lanServerUrl = "ws://127.0.0.1:9527/ws" }
+            if cfg.appId == nil {
+                cfg.pairing = PairingConfig(mode: .optional)
+                cfg.lan = LanConfig(url: "ws://127.0.0.1:9527/ws")
+            }
             #endif
         }
 

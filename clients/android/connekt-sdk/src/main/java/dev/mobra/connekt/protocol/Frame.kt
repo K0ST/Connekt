@@ -18,6 +18,10 @@ internal object ProtocolConstants {
     const val FLAG_IS_ERROR: Int = 0x01
     const val FLAG_HAS_SEQ: Int = 0x02
     const val CAP_RELIABLE_FAILOVER: String = "reliable_failover"
+    const val CAP_CONNECTION_POLICY: String = "connection_policy_v1"
+    const val CAP_PARALLEL_LINKS: String = "parallel_links_v1"
+    const val CAP_MULTIPATH_V1: String = "multipath_v1"
+    const val CAP_PEER_LIST_PAYLOAD_V1: String = "peer_list_payload_v1"
     const val PEER_PC: String = "pc"
     const val PEER_BROADCAST: String = "*"
 }
@@ -60,6 +64,9 @@ internal data class Frame(
     val header: ByteArray = ByteArray(0),
     val payload: ByteArray = ByteArray(0),
 ) {
+    // Local receive metadata survives in-memory reordering and is never encoded on the wire.
+    internal var receivedGroup: String? = null
+
     val isError: Boolean
         get() = (flags and ProtocolConstants.FLAG_IS_ERROR) != 0
 
@@ -156,12 +163,12 @@ internal data class Frame(
     }
 
     companion object {
-        fun ack(ackSeq: Long): Frame {
+        fun ack(ackSeq: Long, streamId: Int = 0): Frame {
             val payload = ByteBuffer.allocate(ProtocolConstants.SEQ_FIELD_LEN)
                 .order(ByteOrder.BIG_ENDIAN)
                 .putLong(ackSeq)
                 .array()
-            return Frame(type = FrameType.ACK, payload = payload)
+            return Frame(type = FrameType.ACK, streamId = streamId, payload = payload)
         }
 
         fun withJsonHeader(
