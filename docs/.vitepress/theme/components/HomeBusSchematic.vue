@@ -3,8 +3,8 @@ import { withBase } from 'vitepress'
 
 // Each branch starts at the hub and ends under its platform tile.
 const platforms = [
-  { name: 'Android', icon: 'si-android', x: 134, y: 129, route: 'M260 217 230 200H195L134 165V147', mobile: true },
-  { name: 'iOS', icon: 'si-apple', x: 563, y: 108, route: 'M438 219 470 201V170L563 117', mobile: true },
+  { name: 'Android', icon: 'si-android', x: 134, y: 129, route: 'M260 217 230 200H195L134 165V147', wifiRoute: 'M268 207 235 188H199L146 158V143' },
+  { name: 'iOS', icon: 'si-apple', x: 563, y: 108, route: 'M438 219 470 201V170L563 117', wifiRoute: 'M431 208 458 192V163L550 110' },
   { name: 'macOS', icon: 'ck-monitor', x: 127, y: 364, route: 'M267 317 217 345H164L127 366' },
   { name: 'Web', icon: 'lu-globe', x: 559, y: 363, route: 'M438 319 463 333H506L559 363' },
 ]
@@ -12,7 +12,7 @@ const platforms = [
 
 <template>
   <svg class="ck-schematic" viewBox="0 0 700 492" role="img"
-    aria-label="Android, iOS, macOS and web Clients connected to a desktop Hub. The phones switch between USB and Wi-Fi.">
+    aria-label="Android, iOS, macOS and web apps connect to one Hub. Both phones can transfer over USB and Wi-Fi together, or keep one link ready to take over.">
     <defs>
       <linearGradient id="ck-metal" x2=".24" y2="1">
         <stop stop-color="var(--tile-light)" /><stop offset="1" stop-color="var(--tile)" />
@@ -55,6 +55,16 @@ const platforms = [
       <path id="ck-side" d="M-137.5 0V22Q-137.5 28-127 34L-21 94Q0 106 21 94L127 34Q137.5 28 137.5 22V0Z" />
       <path id="ck-rim" d="M-137.5 0Q-137.5 6-127 12L-21 72Q0 84 21 72L127 12Q137.5 6 137.5 0" />
       <path id="ck-plus" d="M-5 0H5M0-5V5" stroke="currentColor" />
+      <g id="ck-usb-key" class="ck-transport-key">
+        <path d="M-73 0h18m-14 0 4-5h5m-5 5 4 5h3m0-7 4 2-4 2" stroke-width="2" />
+        <circle cx="-73" r="2.3" fill="currentColor" />
+        <text x="-48" y="5">USB</text>
+      </g>
+      <g id="ck-wifi-key" class="ck-transport-key">
+        <path d="M11-3q9-8 18 0m-15 4q6-5 12 0m-9 4q3-2.6 6 0" stroke-width="2.2" />
+        <circle cx="20" cy="8" r="1.2" fill="currentColor" />
+        <text x="35" y="5">Wi-Fi</text>
+      </g>
       <symbol id="ck-monitor" viewBox="0 0 24 24">
         <rect x="1" y="2.5" width="22" height="15.5" rx="2.5" />
         <rect x="3" y="4.5" width="18" height="11" rx="1" fill="var(--tile-light)" />
@@ -81,27 +91,26 @@ const platforms = [
     </g>
     <g v-for="(node, index) in platforms" :key="node.name" :class="{ 'ck-ios': node.name === 'iOS' }"
       fill="none" stroke-linecap="round" stroke-linejoin="round" :style="{ '--offset': index * -.54 + 's' }">
-      <path :d="node.route" transform="translate(0 -9)" stroke="var(--trace)" stroke-width="1.2" />
+      <path v-if="node.wifiRoute" :d="node.wifiRoute" stroke="var(--trace-dark)" stroke-width="1.4" stroke-dasharray="2 5" />
+      <path v-else :d="node.route" transform="translate(0 -9)" stroke="var(--trace)" stroke-width="1.2" />
       <path :d="node.route" stroke="var(--trace)" stroke-width="1.2" />
-      <g :class="{ 'ck-usb': node.mobile }" stroke="var(--signal-color)">
-        <path :d="node.route" opacity=".55" stroke-width="2" />
-        <path :d="node.route" class="ck-signal" pathLength="100" />
-        <g v-if="node.mobile" :transform="'translate(' + node.x + ' ' + (node.y - 58) + ')'">
-          <path d="M-33 0h19m-15 0 4-5h5m-5 5 4 5h3m0-7 4 2-4 2" stroke-width="2" />
-          <circle cx="-33" r="2.3" fill="var(--signal-color)" />
-          <text x="-5" y="5">USB</text>
+      <g v-if="node.wifiRoute" :transform="'translate(' + node.x + ' ' + (node.y - 60) + ')'" color="var(--idle-key)">
+        <use href="#ck-usb-key" />
+        <use href="#ck-wifi-key" />
+        <g stroke="currentColor" stroke-width="1.65" transform="translate(-1 0)">
+          <path class="ck-parallel-mark" d="M-4 0H4M0-4V4" />
+          <path class="ck-handoff-mark" d="M-5-2H5L2-5M5 2H-5l3 3" />
         </g>
       </g>
-      <g v-if="node.mobile" class="ck-wifi" stroke="var(--wifi)">
-        <g transform="translate(0 -9)">
-          <path :d="node.route" opacity=".6" stroke-width="2" />
-          <path :d="node.route" class="ck-signal" pathLength="100" />
-        </g>
-        <g :transform="'translate(' + node.x + ' ' + (node.y - 58) + ')'">
-          <path d="M-41-4q9-8 18 0m-15 4q6-5 12 0m-9 4q3-2.6 6 0" stroke-width="2.4" />
-          <circle cx="-32" cy="7" r="1.3" fill="var(--wifi)" />
-          <text x="-16" y="5">Wi-Fi</text>
-        </g>
+      <g :class="{ 'ck-usb': node.wifiRoute }" stroke="var(--signal-color)">
+        <path :d="node.route" opacity=".65" stroke-width="2" />
+        <path :d="node.route" class="ck-signal" pathLength="100" />
+        <use v-if="node.wifiRoute" href="#ck-usb-key" :x="node.x" :y="node.y - 60" />
+      </g>
+      <g v-if="node.wifiRoute" class="ck-wifi" stroke="var(--wifi)">
+        <path :d="node.wifiRoute" opacity=".75" stroke-width="2" stroke-dasharray="3 4" />
+        <path :d="node.wifiRoute" class="ck-signal" pathLength="100" />
+        <use href="#ck-wifi-key" :x="node.x" :y="node.y - 60" />
       </g>
     </g>
 
@@ -174,6 +183,7 @@ const platforms = [
   --edge-dark: #a3a5ab;
   --trace: #d2d4d7;
   --trace-dark: #a4a6ac;
+  --idle-key: #757780;
   --shadow: #3e4046;
   width: 100%;
   height: auto;
@@ -187,6 +197,7 @@ const platforms = [
   --edge-dark: #0a0b0c;
   --trace: #34353b;
   --trace-dark: #65656e;
+  --idle-key: #93969e;
   --shadow: #000;
 }
 text {
@@ -205,25 +216,43 @@ text {
 }
 .ck-solid-icon { fill: currentColor; }
 .ck-outline-icon { stroke: currentColor; stroke-width: 1.9; fill: none; }
-.ck-usb text { fill: #bc3f0c; }
-.dark .ck-usb text { fill: #ff925c; }
-.ck-wifi text { fill: var(--wifi); }
-.ck-wifi, .ck-ios .ck-usb { opacity: 0; }
-.ck-ios .ck-wifi { opacity: 1; }
+.ck-transport-key { stroke: currentColor; }
+.ck-transport-key text { fill: currentColor; }
+.ck-usb { color: #b34012; }
+.dark .ck-usb { color: #ff925c; }
+.ck-wifi { color: #066f83; }
+.dark .ck-wifi { color: var(--wifi); }
+.ck-handoff-mark, .ck-ios .ck-parallel-mark, .ck-ios .ck-wifi { opacity: 0; }
+.ck-ios .ck-handoff-mark { opacity: 1; }
 .ck-signal { stroke-width: 4; stroke-dasharray: 16 84; stroke-dashoffset: -45; }
+.ck-wifi .ck-signal { stroke-dasharray: 10 40; stroke-dashoffset: -20; }
 @media (prefers-reduced-motion: no-preference) {
   .ck-signal { animation: ck-travel 1.9s linear var(--offset) infinite; }
-  .ck-ios { --phase: -5.25s; }
-  .ck-usb { animation: ck-wired 8.4s var(--phase, 0s) infinite; }
-  .ck-wifi { animation: ck-wireless 8.4s var(--phase, 0s) infinite; }
+  .ck-wifi .ck-signal { animation-name: ck-radio-travel; }
+  /* Offset the phones so parallel transfer and handoff can be compared at a glance. */
+  .ck-ios { --phase: -6s; }
+  .ck-usb, .ck-wifi, .ck-parallel-mark, .ck-handoff-mark { animation: 12s linear var(--phase, 0s) infinite; }
+  .ck-usb { animation-name: ck-wired; }
+  .ck-wifi { animation-name: ck-wireless; }
+  .ck-parallel-mark { animation-name: ck-parallel; }
+  .ck-handoff-mark { animation-name: ck-handoff; }
 }
 @keyframes ck-travel { to { stroke-dashoffset: -145; } }
+@keyframes ck-radio-travel { to { stroke-dashoffset: -120; } }
 @keyframes ck-wired {
-  0%, 55%, 100% { opacity: 1; }
-  58%, 97% { opacity: 0; }
+  0%, 75%, 100% { opacity: 1; }
+  77%, 98% { opacity: 0; }
 }
 @keyframes ck-wireless {
-  0%, 55%, 100% { opacity: 0; }
-  58%, 97% { opacity: 1; }
+  0%, 48%, 75%, 100% { opacity: 1; }
+  50%, 73% { opacity: 0; }
+}
+@keyframes ck-parallel {
+  0%, 48%, 100% { opacity: 1; }
+  50%, 98% { opacity: 0; }
+}
+@keyframes ck-handoff {
+  0%, 48%, 100% { opacity: 0; }
+  50%, 98% { opacity: 1; }
 }
 </style>

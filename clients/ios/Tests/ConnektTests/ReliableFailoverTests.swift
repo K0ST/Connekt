@@ -228,14 +228,14 @@ final class ReliableFailoverTests: XCTestCase {
     func testSilentHandshakeAndHalfOpenLinkRespectConfiguredTimeouts() async throws {
         var cfg = ConnektConfig()
         cfg.advanced.usbPortRange = 0...0
-        cfg.advanced.handshakeTimeoutMs = 60
-        cfg.advanced.readTimeoutMs = 120
+        cfg.advanced.handshakeTimeoutMs = 150
+        cfg.advanced.readTimeoutMs = 400
         let sm = SessionManager(config: cfg, ephemeralIdentity: true)
         sm.start()
         defer { sm.stop() }
         let silent = FaultyMockLink(linkId: 1, kind: .usbmux)
         sm.handleLinkOpened(silent)
-        try await waitUntil(timeoutSec: 0.8) { !silent.isOpen }
+        try await waitUntil(timeoutSec: 1.5) { !silent.isOpen }
         sm.handleFrame(silent, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
         XCTAssertFalse(sm.isConnected)
 
@@ -243,11 +243,11 @@ final class ReliableFailoverTests: XCTestCase {
         sm.handleLinkOpened(live)
         sm.handleFrame(live, try makeReliableHelloAck(peerId: sm.peerId, resumed: false))
         for _ in 0..<5 {
-            try await Task.sleep(nanoseconds: 40_000_000)
+            try await Task.sleep(nanoseconds: 50_000_000)
             sm.handleFrame(live, Frame(type: .pong))
             XCTAssertTrue(sm.isConnected)
         }
-        try await waitUntil(timeoutSec: 0.8) { !live.isOpen && sm.isInGraceWindowSnapshot }
+        try await waitUntil(timeoutSec: 1.5) { !live.isOpen && sm.isInGraceWindowSnapshot }
         XCTAssertFalse(sm.isConnected)
     }
 

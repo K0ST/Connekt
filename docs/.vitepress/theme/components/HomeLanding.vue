@@ -61,8 +61,8 @@ onUnmounted(() => visibility?.disconnect())
       </button>
     </section>
 
-    <HomeSdkExamples />
     <HomeWorkflows />
+    <HomeSdkExamples />
     <HomeDemo />
     <HomeStart />
   </main>

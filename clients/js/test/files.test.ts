@@ -19,6 +19,20 @@ import { webFileHandler, webFiles } from "../src/web-files.ts";
 
 function sha(data: Uint8Array) { return createHash("sha256").update(data).digest("hex"); }
 
+async function waitUntil(check: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for condition");
+    await delay(10);
+  }
+}
+
+async function waitFileRegistered(hub: HubControl, channel: string): Promise<void> {
+  const wire = `__connekt.file.v1/${channel}`;
+  await hub._waitForRegistration(wire, "request");
+  await hub._waitForRegistration(wire, "stream");
+}
+
 async function setup(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), "connekt-files-"));
   const hub = await spawnDaemon({
@@ -32,7 +46,14 @@ async function setup(t: TestContext) {
     await rm(dir, { recursive: true, force: true });
   });
   await Promise.all(clients.map(c => c.connect(hub.ready.device_ws_url)));
-  return { dir, hub: hub.client, url: hub.ready.device_ws_url, a: clients[0], b: clients[1] };
+  const [a, b] = clients;
+  await waitUntil(() => {
+    const hubPeers = new Set(hub.client.peers.map(p => p.peer_id));
+    const aPeers = new Set(a.peers.map(p => p.peer_id));
+    const bPeers = new Set(b.peers.map(p => p.peer_id));
+    return hubPeers.has(a.peerId) && hubPeers.has(b.peerId) && aPeers.has(b.peerId) && bPeers.has(a.peerId);
+  });
+  return { dir, hub: hub.client, url: hub.ready.device_ws_url, a, b };
 }
 
 function destination(name: string, slow = 0) {
@@ -122,6 +143,7 @@ test("file IDs and attempts are nonblank and limited to 256 UTF-8 bytes", { time
   const maxId = "\u6587".repeat(85) + "a", maxAttempt = "\u{1f4be}".repeat(64);
   let offers = 0;
   hub.channel("identity").onFile(f => { offers++; f.reject("seen"); });
+  await waitFileRegistered(hub, "identity");
   const offer = async (id: string, attempt: string) => (await wire.request(JSON.stringify({
     op: "offer", id, attempt, name: "sample", size: 0,
   }))).json<{status: string; reason: string}>();
@@ -142,6 +164,7 @@ test("lost receipt retries never create a second copy while the saved ID is cach
   const meta = { id: "doc", attempt: "1" };
   let offers = 0;
   hub.channel("receipt").onFile(f => { offers++; return f.saveTo(dir); });
+  await waitFileRegistered(hub, "receipt");
   const rpc = async (op: string, fields = {}) => (await wire.request(JSON.stringify({
     op, ...meta, ...fields,
   }))).json<{ status: string; name: string }>();
@@ -167,6 +190,7 @@ test("lost receipt retries never create a second copy while the saved ID is cach
   assert.equal(await readFile(join(dir, next.name), "utf8"), "other");
   assert.equal((await b.channel("receipt").sendFile(another, { id: "doc" })).name, "a (2).txt");
   hub.channel("other").onFile(f => f.saveTo(dir));
+  await waitFileRegistered(hub, "other");
   assert.equal((await a.channel("other").sendFile(another, { id: "doc" })).name, "a (3).txt");
 });
 
@@ -184,6 +208,9 @@ test("real Hub exchanges files both ways, preserving business stream and request
   pc.onStream(async stream => {
     for await (const chunk of stream) normal.resolve(chunk.text);
   });
+  await waitFileRegistered(hub, "files");
+  await hub._waitForRegistration("files", "request");
+  await hub._waitForRegistration("files", "stream");
   const stages = new Set<string>();
   const [up, down] = await Promise.all([
     web.sendFile(new File([new Uint8Array(data)], "sample.bin"), {
@@ -208,6 +235,7 @@ test("real Hub exchanges files both ways, preserving business stream and request
   const empty = await web.sendFile(new Blob([]), { name: "empty.bin" });
   assert.equal(empty.sha256, sha(Buffer.alloc(0)));
   sub.cancel();
+  await assert.rejects(hub._waitForRegistration("__connekt.file.v1/files", "stream"), { code: "NO_HANDLER" });
   await assert.rejects(web.sendFile(new Blob([])), /handler|NO_HANDLER/i);
 });
 
@@ -263,6 +291,7 @@ test("separate recipients, mixed outcomes and a broadcast forwarded by the Hub",
   first.onFile(f => f.reject("declined"));
   second.onFile(f => f.saveAs(sink.handle));
   pc.onFile(f => f.saveTo(dir));
+  await waitFileRegistered(hub, "fanout");
   const results = await pc.sendFileTo([a.peerId, b.peerId, a.peerId, "missing"], path);
   assert.deepEqual(results.map(r => r.status), ["rejected", "saved", "failed"]);
   assert.deepEqual(sink.content(), bytes);
@@ -280,6 +309,7 @@ test("cancelling a queued or active file cleans up without overwriting existing 
   const file = new File([new Uint8Array(2 ** 20)], "x");
   const accepted = Promise.withResolvers<void>();
   const received = pc.onFile(f => f.saveTo(dir));
+  await waitFileRegistered(hub, "queue");
   const task = web.sendFile(file, {
     signal: controller.signal,
     onProgress(p) { if (p.bytes >= 65536) accepted.resolve(); },
@@ -314,6 +344,7 @@ test("corruption, forged stream metadata, and mismatched commit never publish a 
     },
   });
   receiver.receive(f => f.saveTo(dir, { maxBytes: 3 }));
+  await waitFileRegistered(hub, "check");
   const ch = a.channel("__connekt.file.v1/check");
   const meta = { id: "id", attempt: "check-1" };
   const rpc = async (op: string, fields = {}) => (await ch.request(JSON.stringify({ op, ...meta, ...fields }))).json<{status:string}>();
@@ -436,6 +467,7 @@ test("offer metadata is bounded, snapshotted and independent of internal stream 
     assert.deepEqual(file.meta, { a: "\u00e9".repeat(4092) });
     return file.saveTo(dir);
   });
+  await waitFileRegistered(hub, "meta");
   await up.sendFile(new Blob(["abc"]), { meta: { a: "\u00e9".repeat(4092) } });
   const wire = a.channel("__connekt.file.v1/meta");
   for (const invalid of [true, null, [], { nested: {} }, { numeric: 12 }, { a: "\ud800" }, { "\udc00": "x" }, { a: "\u00e9".repeat(4093) }]) {
@@ -523,6 +555,7 @@ test("maxBytes enforces known and streaming sizes and ignores a remote path", { 
   const ask = async (op: string, fields = {}) =>
     (await ch.request(JSON.stringify({ op, ...file, ...fields }))).json<{status:string}>();
   inbox.onFile(f => f.saveTo(dir, { maxBytes: 3 }));
+  await waitFileRegistered(hub, "limits");
   assert.equal((await ask("offer", { name: "sample", size: null, meta: { path: "../leak" } })).status, "accepted");
   const s = ch.openStream("pc", { ...file, file: "1" });
   await s.write("1234");
